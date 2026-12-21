@@ -68,12 +68,32 @@ prepare(){
     fi
 }
 
+change_password()(
+    local first again tmp
+    exec 9>/run/abt-install.lock
+    flock -n 9 || die "Installazione in corso."
+    IFS= read -rs -p "Nuova password della GUI: " first
+    echo
+    [[ $first =~ [^[:space:]] && ! $first =~ [[:cntrl:]] ]] || die "Password non valida."
+    IFS= read -rs -p "Ripeti la password: " again
+    echo
+    [[ $first == "$again" ]] || die "Le password non coincidono."
+    tmp=$(mktemp "$cfg/.password.XXXXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    printf '%s\n' "$first" > "$tmp"
+    chown root:abt-sim "$tmp"
+    chmod 640 "$tmp"
+    mv -fT "$tmp" "$cfg/password"
+    systemctl restart abt-gui.service
+    echo "Password aggiornata. Accedi di nuovo alla GUI."
+)
+
 case "${1:-}" in
     setup) setup ;;
+    passwd) change_password ;;
     access)
         echo "GUI https://$(cat "$addr"):47891/"
-        echo "Utente abt"
-        echo "Password $(cat "$cfg/password")"
+        printf 'Utente %s\nPassword %s\n' "$(cat "$cfg/username")" "$(cat "$cfg/password")"
         openssl x509 -in "$cfg/cert.pem" -noout -fingerprint -sha256
         ;;
     pair|unpair)
@@ -99,5 +119,5 @@ case "${1:-}" in
             rm -f -- "$cfg/client"
         fi
         ;;
-    *) echo "Uso: abt-manager access | pair IP_CLIENT | unpair"; exit 2 ;;
+    *) echo "Uso: abt-manager access | passwd | pair IP_CLIENT | unpair"; exit 2 ;;
 esac

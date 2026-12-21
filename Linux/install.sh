@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.0
-digest=ddfe0a8e4c73e595f930872d0a4345d2ef1eff0cc0013849adc28921b305847e
+version=0.1.1
+digest=769f7a8b4e7e82d80140b2477524f437cc1b5541236fefe81baee63083280938
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -128,12 +128,39 @@ UNIT
     chmod 644 "$units"/abt-{setup,gui,helper}.service
 }
 
+credentials(){
+    local file
+    for file in username password pair-token; do
+        [[ ! -L $cfg/$file ]] || die "Configurazione non valida: $file"
+        [[ ! -e $cfg/$file || ( -f $cfg/$file && -s $cfg/$file ) ]] ||
+            die "Configurazione incompleta: $file"
+    done
+    if [[ ! -e $cfg/password ]]; then
+        [[ -z $old && ! -e $cfg/username && ! -e $cfg/pair-token ]] ||
+            die "Password GUI mancante. Ripristinare la configurazione prima di aggiornare."
+        (umask 077; printf 'admin\n' > "$cfg/username"; printf 'admin\n' > "$cfg/password")
+    elif [[ ! -e $cfg/username ]]; then
+        # La versione 0.1.0 usava il nome fisso abt.
+        [[ -z $old || $old == "$app/0.1.0-"* ]] || die "Utente GUI mancante."
+        (umask 077; printf 'abt\n' > "$cfg/username")
+    fi
+    if [[ ! -e $cfg/pair-token ]]; then
+        (umask 077; openssl rand -hex 32 | tr 'a-f' 'A-F' > "$cfg/pair-token")
+    fi
+    for file in username password pair-token; do
+        chown root:abt-sim "$cfg/$file"
+        chmod 640 "$cfg/$file"
+    done
+}
+
 healthy(){
-    local url
+    local url token
+    [[ -s $cfg/username && -s $cfg/password ]] || return 1
     url="https://$(cat /run/abt-address/ip):47891"
+    token=$(printf '%s:%s' "$(cat "$cfg/username")" "$(cat "$cfg/password")" | openssl base64 -A)
     systemctl is-active --quiet abt-helper && systemctl is-active --quiet abt-gui &&
-        printf 'user = "abt:%s"\n' "$(cat "$cfg/password")" |
-        curl -q --config - --noproxy '*' -fsS --max-time 10 --cacert "$cfg/cert.pem" \
+        printf 'Authorization: Basic %s\n' "$token" |
+        curl -q -H @- --noproxy '*' -fsS --max-time 10 --cacert "$cfg/cert.pem" \
             -H "Origin: $url" -H 'X-ABT: 1' -H 'Content-Type: application/json' \
             -d '{"op":"status"}' "$url/api" | grep -F "\"version\":\"$version\"" >/dev/null
 }
@@ -141,15 +168,23 @@ healthy(){
 finish(){
     echo "ABT Simulation Manager Linux $version pronto su https://$(cat /run/abt-address/ip):47891/"
     echo "Credenziali e impronta TLS con sudo abt-manager access"
+    if [[ $(cat "$cfg/password") == admin ]]; then
+        echo "Password GUI predefinita. Cambiala con sudo abt-manager passwd prima di usare una rete condivisa."
+    fi
+}
+
+check_host(){
+    [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] ||
+        die "Questo pacchetto richiede Linux x86_64."
+    getconf GNU_LIBC_VERSION >/dev/null 2>&1 || die "Questo pacchetto richiede glibc."
+    ! command -v pveversion >/dev/null || die "Usare una VM o una macchina dedicata. Installazione sul nodo Proxmox esclusa."
+    [[ -d /run/systemd/system ]] || die "È necessario systemd."
 }
 
 main(){
-    [[ $EUID == 0 ]] || die "Eseguire con sudo nella VM Debian."
+    [[ $EUID == 0 ]] || die "Eseguire con sudo sulla macchina Linux."
     . /etc/os-release
-    [[ $ID == debian && $VERSION_ID == 12 && $(dpkg --print-architecture) == amd64 ]] ||
-        die "Questo pacchetto richiede Debian 12 amd64."
-    ! command -v pveversion >/dev/null || die "Eseguire nella VM Debian, non sul nodo Proxmox."
-    [[ -d /run/systemd/system ]] || die "È necessario systemd."
+    check_host
     umask 022
     exec 9>/run/abt-install.lock
     flock -n 9 || die "Installazione già in corso."
@@ -185,13 +220,7 @@ main(){
         die "Account abt-sim già in uso."
     install -d -m 700 -o abt-sim -g abt-sim "$state"
     install -d -m 750 -o root -g abt-sim "$cfg"
-    for file in password pair-token; do
-        if [[ ! -e $cfg/$file ]]; then
-            (umask 077; openssl rand -hex 32 | tr 'a-f' 'A-F' > "$cfg/$file")
-        fi
-        chown root:abt-sim "$cfg/$file"
-        chmod 640 "$cfg/$file"
-    done
+    credentials
     cd /
     runuser -u abt-sim -- "$dest/abt-sim" --self-test </dev/null
     for unit in "${services[@]}"; do

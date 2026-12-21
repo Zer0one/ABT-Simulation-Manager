@@ -19,7 +19,11 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 
 ## Primo accesso
 
-1. Esegui `sudo abt-manager access` sul server. Apri nel browser l’URL indicato, confronta l’impronta del certificato autofirmato e usa le credenziali mostrate. La GUI ascolta sull’IPv4 di gestione, porta HTTPS 47891. Riserva un IP stabile e usa una rete di gestione fidata.
+La GUI parte automaticamente al boot, anche senza desktop. Dalla versione 0.1.1 le nuove installazioni accettano l’utente **admin** con password **admin** su `https://IP_DI_GESTIONE:47891/`. Chiunque possa raggiungere la GUI e conosca queste credenziali può gestire le simulazioni. Usa una rete fidata e cambia subito la password dalla shell Linux con `sudo abt-manager passwd`. Il comando riavvia soltanto la GUI.
+
+Gli aggiornamenti mantengono le credenziali esistenti. Se provieni dalla 0.1.0, l’utente rimane `abt` con la password già assegnata. L’accesso remoto diretto all’Helper resta disabilitato finché non viene associata una GUI remota.
+
+1. Esegui `sudo abt-manager access` sul server. Apri nel browser l’URL indicato, confronta l’impronta del certificato autofirmato e usa le credenziali mostrate. Riserva un IP stabile.
 2. In **Simulatore** importa il file `.abtruntime` esportato dalla GUI Windows. Linux installa soltanto base, kernel e catalogo del simulatore, scartando i binari Windows. Inserisci la chiave della base. Resta in memoria fino al riavvio dell’Helper o alla successiva importazione.
 3. Usa **Apri archivio** per selezionare un progetto `.ABTArchive`. Il server conserva le informazioni delle stazioni dell’ultimo progetto e rimuove l’archivio temporaneo. Lo stesso file ritrova i suoi dischi anche se cambia nome. Un archivio con contenuto diverso identifica un nuovo progetto.
 4. Avvia una stazione con assegnazione automatica o prenota una TAP. **Sessioni e riserve** permette di gestire le simulazioni rimaste aperte quando cambi progetto. **Ripristina** elimina il disco differenziale della singola AS ferma.

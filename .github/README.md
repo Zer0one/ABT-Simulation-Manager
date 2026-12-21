@@ -11,6 +11,8 @@ curl -fsSL https://raw.githubusercontent.com/Zer0one/ABT-Simulation-Manager/main
 sudo abt-manager access
 ```
 
+La GUI parte al boot ed è raggiungibile su HTTPS alla porta 47891. Dalla 0.1.1 le nuove installazioni usano **admin** / **admin**. Usa una rete fidata e cambia la password con `sudo abt-manager passwd`. Gli aggiornamenti mantengono le credenziali esistenti.
+
 Il pacchetto Linux ha una serie di release separata. Il primo collaudo è su Debian 12 con TAP su un bridge interno isolato. Leggi [requisiti, configurazione e limiti della versione Linux](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux).
 
 ## Windows x64 · Installazione

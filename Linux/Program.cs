@@ -50,6 +50,16 @@ internal static class Program
     internal static readonly string Inbox=Path.Combine(Local.Root,"Incoming");
     static bool Equal(string a,string b)=>CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a),Encoding.UTF8.GetBytes(b));
 
+    static string GuiAuthorization(string directory)
+    {
+        string Read(string name)=>File.ReadAllText(Path.Combine(directory,name)).TrimEnd('\r','\n');
+        var user=Read("username");
+        var password=Read("password");
+        Local.Require(!string.IsNullOrWhiteSpace(user) && !user.Contains(':') && !user.Any(char.IsControl) &&
+            !string.IsNullOrWhiteSpace(password) && !password.Any(char.IsControl), "Credenziali GUI non valide.");
+        return "Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(user+":"+password));
+    }
+
     static async Task<int> Main(string[] args)
     {
         if(args is ["--self-test"]) {
@@ -63,7 +73,7 @@ internal static class Program
         var ip=IPAddress.Parse(File.ReadAllText("/run/abt-address/ip").Trim());
         using var cert=X509Certificate2.CreateFromPemFile(Config+"cert.pem",Config+"key.pem");
         string? paired=File.Exists(Config+"client") ? IPAddress.Parse(File.ReadAllText(Config+"client").Trim()).ToString() : null;
-        var auth=gui ? "Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes("abt:"+File.ReadAllText(Config+"password").Trim()))
+        var auth=gui ? GuiAuthorization(Config)
             : "Bearer "+File.ReadAllText(Config+"pair-token").Trim();
         var builder=WebApplication.CreateSlimBuilder(Array.Empty<string>());
         builder.Logging.ClearProviders();
@@ -98,7 +108,7 @@ internal static class Program
                 }
                 if(req.Headers.Authorization.Count!=1||!Equal(auth,req.Headers.Authorization.ToString())){
                     res.StatusCode=401;
-                    if(gui) res.Headers.WWWAuthenticate="Basic realm=\"ABT Simulation Manager\"";
+                    if(gui) res.Headers.WWWAuthenticate="Basic realm=\"ABT Simulation Manager\", charset=\"UTF-8\"";
                     return;
                 }
             }
