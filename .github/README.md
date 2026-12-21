@@ -19,6 +19,8 @@ sudo abt-manager access
 
 La GUI parte al boot ed è raggiungibile su HTTPS alla porta 47891. Dalla 0.1.1 le nuove installazioni usano **admin** / **admin**. Usa una rete fidata e cambia la password con `sudo abt-manager passwd`. Gli aggiornamenti mantengono le credenziali esistenti.
 
+Da Linux 0.1.3 la GUI permette di configurare **Accesso remoto a questo Helper** e di selezionare un Helper locale o remoto, Windows o Linux. I progetti si aprono da archivio oppure dalla GUI remota autorizzata. La GUI headless parte già in HTTPS sulla porta 47891. L’Helper richiede un abbinamento distinto.
+
 Il pacchetto Linux ha una serie di release separata. Il primo collaudo è su Debian 12 con TAP su un bridge interno isolato. Leggi [requisiti, configurazione e limiti della versione Linux](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux).
 
 ## Windows x64 · Installazione

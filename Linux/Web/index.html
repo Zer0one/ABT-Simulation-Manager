@@ -10,92 +10,249 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-<div class="workspace">
-  <header>
-    <div class="brand">
-      <img src="/icon.ico" width="40" height="40" alt="">
-      <div>
-        <h1>ABT Simulation Manager</h1>
-        <p id="version">Linux</p>
+  <div class="workspace">
+    <header>
+      <div class="titlebar">
+        <div class="identity">
+          <img width="40" height="40" src="/icon.ico" alt="">
+          <div>
+            <h1>ABT Simulation Manager</h1>
+            <div class="sub" id="project-name">Simulazione locale</div>
+          </div>
+        </div>
+        <div class="project">
+          <label for="asm-project">Progetto</label>
+          <select id="asm-project" disabled>
+            <option value="">Nessun progetto</option>
+          </select>
+          <button type="button" id="browse" disabled>Apri archivio…</button>
+          <input type="file" id="archive" accept=".ABTArchive" hidden>
+        </div>
+        <button id="asm-helper" type="button" class="helper" data-mode="checking"
+                aria-expanded="false" aria-controls="connection">
+          <span aria-live="polite">
+            <span id="helper-status">Helper in verifica</span>
+            <span id="helper-address" hidden></span>
+          </span>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
+               stroke-width="1.5" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
+        </button>
+      </div>
+      <div id="connection" class="bar" hidden>
+        <form id="connection-settings" class="connection-fields" aria-label="Connessione all’Helper" autocomplete="off">
+          <label>Helper
+            <select id="helper-mode" disabled>
+              <option value="local">Locale</option>
+              <option value="remote">Remoto</option>
+            </select>
+          </label>
+          <label id="helper-ip-field" hidden>Indirizzo IPv4
+            <input id="helper-ip" type="text" inputmode="decimal" maxlength="15" spellcheck="false"
+                   autocomplete="off" placeholder="192.0.2.10" required disabled>
+          </label>
+          <label id="helper-port-field" hidden>Porta
+            <input id="helper-port" type="number" min="1024" max="65535" step="1" value="47890"
+                   autocomplete="off" required disabled>
+          </label>
+          <label id="helper-code-field" hidden>Codice di abbinamento
+            <input id="helper-code" type="password" autocomplete="one-time-code" spellcheck="false"
+                   aria-describedby="pairing-note" required disabled>
+          </label>
+          <button type="button" id="pair-again" hidden>Abbina di nuovo</button>
+          <button type="submit" class="accent" id="helper-connect" disabled>Connetti</button>
+          <button id="refresh" type="button">Verifica ora</button>
+        </form>
+        <p class="sub" id="pairing-note" hidden>Sul PC dell’Helper apri la GUI in modalità Locale. Nel pannello Helper scegli Accesso remoto a questo Helper e poi Copia codice.</p>
+        <p class="sub" id="remote-note" hidden>Il server della GUI legge il progetto. L’Helper remoto riceve i dati delle stazioni e gestisce le VM, i dischi e le interfacce di rete.</p>
+        <output id="connection-result" role="status"></output>
+        <span class="sub" id="version"></span>
+        <span class="sub" id="detail"></span>
+        <div id="storage-folder" role="group" aria-labelledby="storage-label" hidden>
+          <strong id="storage-label">Cartella dati Helper</strong>
+          <span id="storage-path" dir="ltr"></span>
+        </div>
+        <details id="lan">
+          <summary>Accesso remoto a questa GUI</summary>
+          <form id="lan-settings" class="connection-fields" aria-label="Accesso remoto a questa GUI" aria-describedby="lan-note" autocomplete="off">
+            <label>IPv4 della GUI
+              <select id="lan-ip" required disabled></select>
+            </label>
+            <label>Porta
+              <input id="lan-port" type="number" min="1024" max="65535" step="1" value="47891" required disabled>
+            </label>
+            <label>Utente
+              <input id="lan-user" type="text" maxlength="64" required disabled autocomplete="off" spellcheck="false">
+            </label>
+            <label>Password
+              <input id="lan-password" type="password" minlength="8" maxlength="256" autocomplete="new-password"
+                     aria-describedby="lan-password-note" disabled>
+            </label>
+            <button type="submit" class="accent" id="lan-apply" disabled>Applica</button>
+          </form>
+          <p id="lan-note" class="sub">La GUI Linux è sempre attiva su HTTPS. Dopo aver modificato le credenziali dovrai accedere di nuovo.</p>
+          <p id="lan-password-note" class="sub"></p>
+          <p id="lan-status" class="sub" role="status"></p>
+          <code id="lan-url" hidden></code>
+          <div id="lan-cert" class="sub" hidden>
+            Certificato autofirmato. Al primo accesso verifica che l’impronta SHA-256 nel browser corrisponda a questa.
+            <code id="lan-fingerprint"></code>
+          </div>
+          <output id="lan-result" role="status"></output>
+        </details>
+        <details id="access" hidden>
+          <summary>Accesso remoto a questo Helper</summary>
+          <form id="access-settings" class="connection-fields" aria-label="Accesso remoto a questo Helper" autocomplete="off">
+            <label class="access-check"><input id="access-enabled" type="checkbox" disabled> Abilita</label>
+            <label>IPv4 Helper
+              <select id="access-ip" disabled required></select>
+            </label>
+            <label>Porta
+              <input id="access-port" type="number" min="1024" max="65535" step="1" value="47890"
+                     autocomplete="off" required disabled>
+            </label>
+            <label>IPv4 GUI autorizzata
+              <input id="access-client" type="text" inputmode="decimal" maxlength="15" spellcheck="false"
+                     autocomplete="off" placeholder="192.0.2.11" required disabled>
+            </label>
+            <button type="submit" class="accent" id="access-apply" disabled>Applica</button>
+            <button type="button" id="access-cancel" hidden>Annulla modifiche</button>
+            <button type="button" id="access-copy" disabled>Copia codice</button>
+            <button type="button" id="access-rotate" disabled>Sostituisci codice</button>
+          </form>
+          <p class="sub" id="access-status" role="status"></p>
+          <output id="access-result" role="status"></output>
+          <div id="access-manual" hidden>
+            <label for="access-code">Copia manuale · Premi Ctrl+C entro 30 secondi</label>
+            <input id="access-code" type="text" readonly autocomplete="off" spellcheck="false">
+            <button type="button" id="access-hide">Nascondi</button>
+          </div>
+        </details>
+      </div>
+    </header>
+    <div class="view-tools">
+      <nav class="tabs" aria-label="Gestione simulazioni">
+        <button type="button" aria-pressed="true" data-view="stations" aria-controls="stations">Stazioni</button>
+        <button type="button" aria-pressed="false" data-view="interfaces" aria-controls="interfaces">Interfacce di rete</button>
+        <button type="button" aria-pressed="false" data-view="keys" aria-controls="keys">Chiavi Siemens</button>
+      </nav>
+      <div id="station-filter-tools">
+        <label for="station-filter">Filtro AS</label>
+        <div class="filter-field">
+          <input id="station-filter" type="search" autocomplete="off" spellcheck="false"
+                 aria-controls="station-list" placeholder="Nome o descrizione" disabled>
+          <button id="clear-filter" type="button" aria-label="Cancella filtro AS" title="Cancella filtro (Esc)" hidden>
+            <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>
+          </button>
+        </div>
+        <output id="station-count" class="sub" for="station-filter" aria-label="AS visibili su totali"></output>
       </div>
     </div>
-    <div class="project">
-      <label for="project">Progetto</label>
-      <select id="project" disabled>
-        <option value="">Nessun progetto</option>
-        <option value="sessions">Sessioni e riserve</option>
-      </select>
-      <button id="open" class="control" disabled>Apri archivio…</button>
-      <input type="file" id="archive" accept=".ABTArchive" hidden>
-    </div>
-    <button id="helper" title="Verifica ora la connessione all’Helper">Helper in verifica</button>
-  </header>
-  <nav aria-label="Sezioni">
-    <button aria-pressed="true" aria-controls="stations">Stazioni</button>
-    <button aria-pressed="false" aria-controls="interfaces">Interfacce TAP</button>
-    <button aria-pressed="false" aria-controls="simulator">Simulatore</button>
-  </nav>
-  <section id="stations" aria-label="Stazioni">
-    <div class="toolbar">
-      <input type="search" id="filter" placeholder="Filtra per nome o descrizione" aria-label="Filtra per nome o descrizione" autocomplete="off">
-      <span id="counts"></span>
-    </div>
-    <div class="scroll">
-      <table id="station-table" hidden>
-        <thead><tr>
-          <th>Stazione</th><th>Descrizione</th><th>VM QEMU</th>
-          <th>Associazione</th><th>TAP effettiva</th><th>Comandi</th>
-        </tr></thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <div class="empty" id="empty">
-        <h2 id="empty-title">Connessione all’Helper…</h2>
-        <p id="empty-info"></p>
-        <button id="empty-action" class="accent" hidden></button>
+    <div class="banner" id="stale" role="status">Connessione all’Helper in corso…</div>
+    <main>
+      <noscript>Per usare ABT Simulation Manager attiva JavaScript nel browser.</noscript>
+      <section id="stations" aria-label="Stazioni">
+        <div id="linux-network" role="group" aria-label="Rete di simulazione" hidden>
+          <strong>Collegamento predefinito</strong>
+          <span>TAP su br-abt</span>
+          <span class="sub">Bridge isolato dalla rete fisica. La verifica BACnet non è disponibile.</span>
+        </div>
+        <div id="network-settings" role="group" aria-label="Collegamento delle AS di tutti i progetti" hidden>
+          <label for="network-mode">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <rect x="8" y="2" width="8" height="6" rx="1.5"/>
+              <rect x="2" y="16" width="8" height="6" rx="1.5"/>
+              <rect x="14" y="16" width="8" height="6" rx="1.5"/>
+              <path d="M12 8v4M6 16v-4h12v4"/>
+            </svg>
+            Collegamento predefinito
+          </label>
+          <select id="network-mode" aria-describedby="network-info" disabled>
+            <option value="tap">TAP</option>
+            <option value="npcap">Npcap</option>
+          </select>
+          <label for="network-device">Interfaccia Npcap</label>
+          <select id="network-device" aria-describedby="network-info" disabled></select>
+          <div class="network-actions">
+            <button type="button" class="accent" id="network-apply" disabled>Applica</button>
+            <button type="button" id="network-cancel" hidden>Annulla</button>
+          </div>
+          <span id="network-info" class="sub" role="status"></span>
+        </div>
+        <div id="no-project" class="empty">
+          <h2>Progetti ABT Site</h2>
+          <p>Apri un archivio .ABTArchive o seleziona il progetto della GUI remota.</p>
+        </div>
+        <div id="station-table" hidden>
+          <div class="row head">
+            <div>Stazione</div><div>Descrizione</div><div>VM QEMU</div><div>Associazione</div>
+            <div>Collegamento effettivo</div><div>Comandi</div>
+          </div>
+          <div id="station-list"></div>
+        </div>
+      </section>
+      <section id="interfaces" aria-label="Interfacce di rete" hidden>
+        <div class="bar">
+          <span id="interfaces-note">Interfacce gestite · Tutti i progetti</span>
+          <button type="button" class="accent" data-op="createTap" disabled>+ Crea TAP</button>
+        </div>
+        <div class="row head taprow">
+          <div>Interfaccia</div><div>Stato</div><div>Stazione</div><div id="tap-action-title">Gestione</div>
+        </div>
+        <div id="tap-list"></div>
+      </section>
+      <section id="keys" aria-label="Chiavi Siemens" hidden>
+        <div class="bar" id="key-heading">
+          <div>
+            <h2>Chiave comune dei simulatori</h2>
+            <p class="sub" id="key-scope">L’Helper conserva la chiave in memoria fino al riavvio del servizio o a una nuova importazione.</p>
+          </div>
+        </div>
+        <div id="key-list" hidden>
+          <div class="key-line">
+            <div><span class="sub">Immagine di base</span><strong id="image-name"></strong></div>
+            <div id="key-status" role="status"></div>
+            <form class="key-edit" id="key-edit" autocomplete="off">
+              <label class="key-field">Chiave del simulatore
+                <input id="asm-key-entry" type="password" maxlength="2560" placeholder="Inserisci la chiave"
+                       autocomplete="off" spellcheck="false" disabled required>
+              </label>
+              <button type="submit" id="save-key" class="accent" disabled>Applica</button>
+              <button type="button" id="clear-key" disabled>Pulisci</button>
+            </form>
+            <p class="sub" id="key-note">Pulisci elimina la chiave per tutti i modelli collegati.</p>
+          </div>
+          <div id="model-list"></div>
+        </div>
+        <section class="bar" id="runtime" aria-labelledby="runtime-title" hidden>
+          <div>
+            <h2 id="runtime-title">Pacchetto del simulatore</h2>
+            <p class="sub" id="runtime-note">Importa il pacchetto .abtruntime esportato da Windows.
+              Linux usa il kernel, la base e il catalogo dei modelli. Ferma tutte le VM prima di importare.</p>
+          </div>
+          <div class="actions">
+            <input type="file" id="runtime-file" accept=".abtruntime" hidden>
+            <button type="button" data-op="deployRuntime" aria-describedby="runtime-note" disabled>Importa simulatore</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <footer>
+      <output id="message" aria-live="polite"></output>
+      <span class="sub" id="summary"></span>
+    </footer>
+  </div>
+  <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p class="target" id="confirm-target"></p>
+      <p id="confirm-body"></p>
+      <div class="actions">
+        <button value="cancel" autofocus>Annulla</button>
+        <button id="confirm" value="confirm" class="danger">Conferma</button>
       </div>
-    </div>
-  </section>
-  <section id="interfaces" aria-label="Interfacce TAP" hidden>
-    <div class="toolbar">
-      <span>Le TAP sono collegate al bridge isolato <strong>br-abt</strong>.</span>
-      <span id="tap-count"></span>
-    </div>
-    <div class="scroll">
-      <table>
-        <thead><tr><th>Interfaccia</th><th>Stato</th><th>Stazione</th><th>Progetto</th><th>Associazione</th></tr></thead>
-        <tbody id="taps"></tbody>
-      </table>
-    </div>
-  </section>
-  <section id="simulator" aria-label="Simulatore" hidden>
-    <div class="scroll">
-      <article>
-        <h2>Simulatore Siemens</h2>
-        <p>Importa il pacchetto .abtruntime esportato dalla GUI Windows. Le stazioni devono essere ferme.</p>
-        <div class="line">
-          <button id="import" class="control" disabled>Importa simulatore…</button>
-          <input type="file" id="runtime" accept=".abtruntime" hidden>
-          <span id="installed"></span>
-        </div>
-        <p id="models"></p>
-      </article>
-      <article>
-        <h2>Chiave del simulatore</h2>
-        <p>L’Helper conserva la chiave in memoria fino al riavvio del servizio o a una nuova importazione.</p>
-        <div class="line">
-          <input id="key" class="control" type="password" maxlength="2560" placeholder="Inserisci la chiave" aria-label="Chiave del simulatore" autocomplete="off" spellcheck="false" disabled>
-          <button id="save" class="control accent" disabled>Applica</button>
-          <button id="clear" class="control" disabled>Pulisci</button>
-        </div>
-        <p id="key-state"></p>
-      </article>
-    </div>
-  </section>
-  <footer>
-    <output id="message" role="status"></output>
-    <span>br-abt · Rete isolata · Stato QEMU senza verifica BACnet</span>
-  </footer>
-</div>
-<noscript>Per gestire le simulazioni è necessario abilitare JavaScript.</noscript>
+    </form>
+  </dialog>
 </body>
 </html>

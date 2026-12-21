@@ -48,17 +48,6 @@ internal static class Program
     const long UploadLimit=2200L*1024*1024;
     internal const int ApiLimit=2*1024*1024;
     internal static readonly string Inbox=Path.Combine(Local.Root,"Incoming");
-    static bool Equal(string a,string b)=>CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(a),Encoding.UTF8.GetBytes(b));
-
-    static string GuiAuthorization(string directory)
-    {
-        string Read(string name)=>File.ReadAllText(Path.Combine(directory,name)).TrimEnd('\r','\n');
-        var user=Read("username");
-        var password=Read("password");
-        Local.Require(!string.IsNullOrWhiteSpace(user) && !user.Contains(':') && !user.Any(char.IsControl) &&
-            !string.IsNullOrWhiteSpace(password) && !password.Any(char.IsControl), "Credenziali GUI non valide.");
-        return "Basic "+Convert.ToBase64String(Encoding.UTF8.GetBytes(user+":"+password));
-    }
 
     static async Task<int> Main(string[] args)
     {
@@ -72,9 +61,7 @@ internal static class Program
         Directory.CreateDirectory(Inbox);
         var ip=IPAddress.Parse(File.ReadAllText("/run/abt-address/ip").Trim());
         using var cert=X509Certificate2.CreateFromPemFile(Config+"cert.pem",Config+"key.pem");
-        string? paired=File.Exists(Config+"client") ? IPAddress.Parse(File.ReadAllText(Config+"client").Trim()).ToString() : null;
-        var auth=gui ? GuiAuthorization(Config)
-            : "Bearer "+File.ReadAllText(Config+"pair-token").Trim();
+        var auth=gui ? new GuiAccess(ip,cert,Config) : null;
         var builder=WebApplication.CreateSlimBuilder(Array.Empty<string>());
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(k=>{
@@ -86,13 +73,34 @@ internal static class Program
                 File.Delete(SocketPath);
                 k.ListenUnixSocket(SocketPath,x=>x.Protocols=HttpProtocols.Http1);
             }
-            if(gui||paired!=null) k.Listen(ip,gui?47891:47890,x=>x.UseHttps(cert));
+            if(gui) k.Listen(ip,47891,x=>x.UseHttps(cert));
         });
         await using var app=builder.Build();
         using var engine=gui?null:new Engine();
-        using var client=gui?new Gui(SocketPath):null;
+        using var client=gui?new Gui(SocketPath,auth!):null;
         var gate=new object();
         bool preparing=false;
+        Answer Execute(Request cmd,bool remote)
+        {
+            lock(gate){
+                if(preparing)return new(false,null,"Aggiornamento in corso.",503);
+                if(!remote && cmd.Op=="prepareUpdate"){
+                    engine!.CheckIdle();
+                    preparing=true;
+                    return new(true);
+                }
+                if(!remote && cmd.Op=="runtime"){
+                    Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");
+                    engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime"));
+                    return new(true);
+                }
+                if(!remote && cmd.Op=="health")
+                    return new(true,new {version=typeof(Program).Assembly.GetName().Version!.ToString(3)});
+                return engine!.Execute(cmd,remote);
+            }
+        }
+        await using var listener=gui?null:new HelperListener(ip,cert,cmd=>Execute(cmd,true),engine!.ClearRemote,Config);
+        if(listener!=null)await listener.StartAsync();
         app.Run(async context=>{
             var req=context.Request;
             var res=context.Response;
@@ -100,15 +108,13 @@ internal static class Program
             res.Headers["X-Content-Type-Options"]="nosniff";
             res.Headers["Referrer-Policy"]="no-referrer";
             res.Headers["Content-Security-Policy"]="default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
-            bool socket=!gui&&!req.IsHttps&&context.Connection.LocalIpAddress==null;
-            if(!socket){
-                if(!req.IsHttps||req.Host.Value!=$"{ip}:{context.Connection.LocalPort}"||
-                    (!gui&&(context.Connection.RemoteIpAddress?.ToString()!=paired||req.Headers.ContainsKey("Origin")))){
+            if(gui){
+                if(!req.IsHttps||req.Host.Value!=$"{ip}:{context.Connection.LocalPort}"){
                     res.StatusCode=403;return;
                 }
-                if(req.Headers.Authorization.Count!=1||!Equal(auth,req.Headers.Authorization.ToString())){
+                if(req.Headers.Authorization.Count!=1||!auth!.Accept(req.Headers.Authorization.ToString())){
                     res.StatusCode=401;
-                    if(gui) res.Headers.WWWAuthenticate="Basic realm=\"ABT Simulation Manager\", charset=\"UTF-8\"";
+                    res.Headers.WWWAuthenticate="Basic realm=\"ABT Simulation Manager\", charset=\"UTF-8\"";
                     return;
                 }
             }
@@ -119,25 +125,12 @@ internal static class Program
                         req.Headers["X-ABT"].ToString()!="1"){res.StatusCode=403;return;}
                     await Write(context,await client!.Handle(context));return;
                 }
-                if(req.Method!="POST" || req.Path.Value!=(socket?"/api":"/v1/request")||!req.HasJsonContentType()){
+                if(context.Connection.LocalIpAddress!=null || req.Method!="POST" || req.Path.Value!="/api"||!req.HasJsonContentType()){
                     res.StatusCode=404;return;
                 }
                 var cmd=await Read(req,context.RequestAborted);
-                if(!socket && (cmd.Protocol!=3 || cmd.Op is not ("hello" or "status" or "pin" or "start" or "stop" or "pause" or "resume" or "restart" or "reset"))){
-                    await Write(context,new(false,null,"Comando remoto non disponibile.",403));return;
-                }
-                Answer result;
-                lock(gate){
-                    if(preparing) result=new(false,null,"Aggiornamento in corso.",503);
-                    else if(socket && cmd.Op=="prepareUpdate"){
-                        engine!.CheckIdle();
-                        preparing=true;result=new(true,null);
-                    }else if(socket && cmd.Op=="runtime"){
-                        Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");
-                        engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime"));
-                        result=new(true,null);
-                    }else result=engine!.Execute(cmd,remote:!socket);
-                }
+                var result=cmd.Op is "accessInfo" or "accessSet" or "accessCode"
+                    ? await listener!.ExecuteAsync(cmd) : Execute(cmd,false);
                 await Write(context,result);
             }catch(Exception e) when(!res.HasStarted){
                 var reply=e switch{
@@ -159,8 +152,7 @@ internal static class Program
     }
 
     static async Task Write(HttpContext ctx,Answer reply){
-        // Il client Windows legge Answer.Status dal JSON per le operazioni gestite.
-        if(ctx.Request.Path!="/v1/request") ctx.Response.StatusCode=reply.Status;
+        ctx.Response.StatusCode=reply.Status;
         await ctx.Response.WriteAsJsonAsync(reply,Local.Json);
     }
 }

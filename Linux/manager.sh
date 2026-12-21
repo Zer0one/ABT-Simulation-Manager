@@ -60,12 +60,13 @@ setup(){
     ip link set br-abt up
 }
 
-prepare(){
-    if systemctl is-active --quiet abt-helper.service; then
-        curl -q -fsS --noproxy '*' --max-time 120 --unix-socket "$sock" -H 'Content-Type: application/json' \
-            -d '{"op":"prepareUpdate"}' http://localhost/api | grep -q '"ok":true' ||
-            die "Helper occupato. Fermare le AS e verificare lo stato del servizio."
-    fi
+# Il canale di amministrazione è la stessa socket privata usata dalla GUI.
+api(){
+    curl -q --noproxy '*' -fsS --max-time 30 --unix-socket "$sock" \
+        -H 'Content-Type: application/json' --data-binary @- http://localhost/api
+}
+revision(){
+    sed -n 's/.*"revision":"\([0-9a-f]\{32\}\)".*/\1/p'
 }
 
 change_password()(
@@ -84,6 +85,8 @@ change_password()(
     chown root:abt-sim "$tmp"
     chmod 640 "$tmp"
     mv -fT "$tmp" "$cfg/password"
+    # La reimpostazione tramite console ripristina anche il nome utente originario.
+    rm -f -- /var/lib/abt-sim/gui-access.json
     systemctl restart abt-gui.service
     echo "Password aggiornata. Accedi di nuovo alla GUI."
 )
@@ -93,7 +96,11 @@ case "${1:-}" in
     passwd) change_password ;;
     access)
         echo "GUI https://$(cat "$addr"):47891/"
-        printf 'Utente %s\nPassword %s\n' "$(cat "$cfg/username")" "$(cat "$cfg/password")"
+        if [[ -e /var/lib/abt-sim/gui-access.json ]]; then
+            echo "Credenziali personalizzate dalla GUI. Recupero con sudo abt-manager passwd."
+        else
+            printf 'Utente %s\nPassword %s\n' "$(cat "$cfg/username")" "$(cat "$cfg/password")"
+        fi
         openssl x509 -in "$cfg/cert.pem" -noout -fingerprint -sha256
         ;;
     pair|unpair)
@@ -103,22 +110,19 @@ case "${1:-}" in
             [[ ${2:-} =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] || die "Specificare l’IPv4 del PC della GUI."
             ip -4 route get "$2" | grep -q "^$2 dev " || die "Selezionare un altro PC sulla stessa rete."
         fi
-        prepare
-        trap 'systemctl restart abt-helper.service' EXIT
-        # La sostituzione o revoca dell'abbinamento invalida l'ultima copia.
-        rm -f -- /var/lib/abt-sim/remote-project.json
-        openssl rand -hex 32 | tr 'a-f' 'A-F' > "$cfg/pair-token"
-        chown root:abt-sim "$cfg/pair-token"
-        chmod 640 "$cfg/pair-token"
+        rev=$(printf '{"op":"accessInfo"}' | api | revision)
+        [[ -n $rev ]] || die "Impostazioni dell’Helper non disponibili."
         if [[ $1 == pair ]]; then
-            echo "$2" > "$cfg/client"
-            chown root:abt-sim "$cfg/client"
-            chmod 640 "$cfg/client"
-            pin=$(openssl x509 -in "$cfg/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d :)
-            echo "Helper $(cat "$addr") porta 47890"
-            echo "Codice $2/$pin.$(cat "$cfg/pair-token")"
+            host=$(cat "$addr")
+            rev=$(printf '{"op":"accessSet","mode":"enabled","deviceId":"%s","number":47890,"value":"%s","revision":"%s","force":true}' \
+                "$host" "$2" "$rev" | api | revision)
+            [[ -n $rev ]] || die "Abbinamento non riuscito."
+            code=$(printf '{"op":"accessCode","revision":"%s"}' "$rev" | api | sed -n 's/.*"code":"\([^"]*\)".*/\1/p')
+            [[ -n $code ]] || die "Codice non disponibile."
+            printf 'Helper %s porta 47890\nCodice %s\n' "$host" "$code"
         else
-            rm -f -- "$cfg/client"
+            printf '{"op":"accessSet","mode":"disabled","revision":"%s"}' "$rev" | api | grep -q '"ok":true' ||
+                die "Revoca non riuscita."
         fi
         ;;
     *) echo "Uso: abt-manager access | passwd | pair IP_CLIENT | unpair"; exit 2 ;;

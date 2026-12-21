@@ -102,6 +102,11 @@ internal sealed class Engine : IDisposable
         }
     }
 
+    internal void ClearRemote()
+    {
+        lock (gate) shared.Clear();
+    }
+
     internal void CheckIdle()
     {
         lock (gate) {
@@ -210,7 +215,7 @@ internal sealed class Engine : IDisposable
         var network = new {mode="tap", deviceId=(string?)null, deviceName=Bridge, devices=Array.Empty<object>(),
             revision=Local.Hash(Bridge), issue=(string?)null, users=Array.Empty<object>()};
         if (remote) shared.Publish(project);
-        return new {projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
+        return new {platform="linux",projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
             stations=rows, taps, models=installed, image, storage, network, remoteProject=remote ? null : shared.Description()};
     }
 

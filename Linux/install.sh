@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.2
-digest=fee5b7232753a2eaa0e54b4fd74aae54a9fd9a051efda490f169fe68c6188c3a
+version=0.1.3
+digest=56f248d6f10c87b53dde145dc96cef41f3464d9c3d2e626f7c3928168d93b14c
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -154,21 +154,21 @@ credentials(){
 }
 
 healthy(){
-    local url token
-    [[ -s $cfg/username && -s $cfg/password ]] || return 1
-    url="https://$(cat /run/abt-address/ip):47891"
-    token=$(printf '%s:%s' "$(cat "$cfg/username")" "$(cat "$cfg/password")" | openssl base64 -A)
+    # Verifica i due servizi locali anche se la GUI è collegata a un altro
+    # Helper. Non occorre leggere la password attiva né pubblicare progetti.
+    local url="https://$(cat /run/abt-address/ip):47891"
     systemctl is-active --quiet abt-helper && systemctl is-active --quiet abt-gui &&
-        printf 'Authorization: Basic %s\n' "$token" |
-        curl -q -H @- --noproxy '*' -fsS --max-time 10 --cacert "$cfg/cert.pem" \
-            -H "Origin: $url" -H 'X-ABT: 1' -H 'Content-Type: application/json' \
-            -d '{"op":"status"}' "$url/api" | grep -F "\"version\":\"$version\"" >/dev/null
+        curl -q --noproxy '*' -fsS --max-time 10 --unix-socket /run/abt-sim/helper.sock \
+            -H 'Content-Type: application/json' -d '{"op":"health"}' http://localhost/api |
+            grep -F "\"version\":\"$version\"" >/dev/null &&
+        [[ $(curl -q --noproxy '*' -sS --max-time 10 --cacert "$cfg/cert.pem" \
+            -o /dev/null -w '%{http_code}' "$url/") == 401 ]]
 }
 
 finish(){
     echo "ABT Simulation Manager Linux $version pronto su https://$(cat /run/abt-address/ip):47891/"
     echo "Credenziali e impronta TLS con sudo abt-manager access"
-    if [[ $(cat "$cfg/password") == admin ]]; then
+    if [[ ! -e $state/gui-access.json && $(cat "$cfg/password") == admin ]]; then
         echo "Password GUI predefinita. Cambiala con sudo abt-manager passwd prima di usare una rete condivisa."
     fi
 }

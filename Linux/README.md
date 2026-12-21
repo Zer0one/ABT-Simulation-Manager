@@ -19,18 +19,29 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 
 ## Primo accesso
 
-La GUI parte automaticamente al boot, anche senza desktop. Dalla versione 0.1.1 le nuove installazioni accettano l’utente **admin** con password **admin** su `https://IP_DI_GESTIONE:47891/`. Chiunque possa raggiungere la GUI e conosca queste credenziali può gestire le simulazioni. Usa una rete fidata e cambia subito la password dalla shell Linux con `sudo abt-manager passwd`. Il comando riavvia soltanto la GUI.
+La GUI parte automaticamente al boot, anche senza desktop. Dalla versione 0.1.1 le nuove installazioni accettano l’utente **admin** con password **admin** su `https://IP_DI_GESTIONE:47891/`. Chiunque possa raggiungere la GUI e conosca queste credenziali può gestire le simulazioni. Usa una rete fidata. Dal pulsante **Helper** apri **Accesso remoto a questa GUI** per vedere indirizzo, porta e impronta TLS e impostare utente e password. La GUI headless resta attiva sull’IP di gestione alla porta 47891. Dopo una modifica, accedi di nuovo. La password impostata dal browser è salvata come hash. Per recuperare l’accesso, `sudo abt-manager passwd` ripristina il nome utente iniziale, imposta una nuova password e riavvia soltanto la GUI.
 
 Gli aggiornamenti mantengono le credenziali esistenti. Se provieni dalla 0.1.0, l’utente rimane `abt` con la password già assegnata. L’accesso remoto diretto all’Helper resta disabilitato finché non viene associata una GUI remota.
 
-1. Esegui `sudo abt-manager access` sul server. Apri nel browser l’URL indicato, confronta l’impronta del certificato autofirmato e usa le credenziali mostrate. Riserva un IP stabile.
-2. In **Simulatore** importa il file `.abtruntime` esportato dalla GUI Windows. Linux installa soltanto base, kernel e catalogo del simulatore, scartando i binari Windows. Inserisci la chiave della base. Resta in memoria fino al riavvio dell’Helper o alla successiva importazione.
-3. Usa **Apri archivio** per selezionare un progetto `.ABTArchive`. Il server conserva le informazioni delle stazioni dell’ultimo progetto e rimuove l’archivio temporaneo. Lo stesso file ritrova i suoi dischi anche se cambia nome. Un archivio con contenuto diverso identifica un nuovo progetto.
+1. Esegui `sudo abt-manager access` sul server. Apri nel browser l’URL indicato, confronta l’impronta del certificato autofirmato e usa le credenziali iniziali o quelle personalizzate. Riserva un IP stabile.
+2. Con l’Helper locale, in **Chiavi Siemens** importa il file `.abtruntime` esportato dalla GUI Windows. Linux installa soltanto base, kernel e catalogo del simulatore, scartando i binari Windows. Inserisci la chiave della base. Resta in memoria fino al riavvio dell’Helper o alla successiva importazione.
+3. Apri un file `.ABTArchive` con **Apri archivio** oppure scegli **Progetto aperto sulla GUI remota** nel selettore **Progetto**. La versione Linux non cerca cartelle di ABT Site. Il server conserva le informazioni delle stazioni dell’ultimo progetto e rimuove l’archivio temporaneo. Lo stesso file ritrova i suoi dischi anche se cambia nome. Un archivio con contenuto diverso identifica un nuovo progetto.
 4. Avvia una stazione con assegnazione automatica o prenota una TAP. **Sessioni e riserve** permette di gestire le simulazioni rimaste aperte quando cambi progetto. **Ripristina** elimina il disco differenziale della singola AS ferma.
+
+### Collegare GUI e Helper
+
+Dalla versione 0.1.3 il pulsante **Helper** permette di configurare le due direzioni indipendentemente. Il server della GUI può essere su un PC diverso da quello del browser. Il collegamento tra GUI e Helper richiede IPv4 sulla stessa sottorete. Su Windows usa la versione 0.4.13 o successiva.
+
+1. Sul sistema che deve eseguire le AS apri la GUI collegata all’Helper **Locale**. Apri **Accesso remoto a questo Helper**, abilita il servizio, scegli l’IPv4 dell’Helper e la porta (predefinita `47890`). In **IPv4 GUI autorizzata** inserisci l’indirizzo della macchina che esegue il server della GUI client. Applica e premi **Copia codice**.
+2. Nella GUI client seleziona **Remoto**, inserisci IP e porta dell’Helper, incolla il codice e scegli **Connetti**. Il codice contiene l’impronta del certificato e un valore riservato. Conservalo come una password. Il server verifica il certificato e il protocollo prima di salvare la destinazione.
+3. Per tornare all’Helper della stessa macchina seleziona **Locale** e conferma. Se il collegamento remoto si interrompe la GUI mantiene il destinatario scelto e disabilita i comandi alle AS. La connessione è condivisa dalle schede dello stesso server GUI.
+4. Per revocare l’accesso disabilitalo nella GUI locale dell’Helper. Anche **Sostituisci codice** invalida il codice precedente. L’operazione lascia le AS in esecuzione. Dalla shell Linux restano disponibili `sudo abt-manager pair IP_CLIENT` (nuovo codice, porta 47890) e `sudo abt-manager unpair`.
+
+Le credenziali web, gli abbinamenti dell’Helper e il collegamento in uscita della GUI sono indipendenti. L’accesso diretto all’Helper è disattivato sulle nuove installazioni. Ogni Helper autorizza un solo IPv4. Configurazione dell’accesso, chiave e importazione del simulatore richiedono la GUI collegata all’Helper locale.
 
 ### Ultimo progetto remoto
 
-Quando la GUI Windows autorizzata pubblica un progetto, l’Helper Linux ne salva le informazioni in `/var/lib/abt-sim/remote-project.json` nella cartella privata del servizio. La voce **Progetto della GUI remota** rimane selezionabile come **Ultimo progetto remoto** dopo 15 secondi di inattività. Lo stato delle AS arriva dall’Helper locale. I comandi agiscono sulle stesse VM e sugli stessi dischi. La copia sopravvive al riavvio dell’Helper, che su Linux arresta le VM. La selezione dell’archivio locale è indipendente.
+Quando la GUI Windows o Linux autorizzata pubblica un progetto, l’Helper Linux ne salva le informazioni in `/var/lib/abt-sim/remote-project.json` nella cartella privata del servizio. La voce **Progetto aperto sulla GUI remota** rimane selezionabile come **Ultimo progetto remoto** dopo 15 secondi di inattività. Lo stato delle AS arriva dall’Helper locale. I comandi agiscono sulle stesse VM e sugli stessi dischi. La copia sopravvive al riavvio dell’Helper, che su Linux arresta le VM. La selezione dell’archivio locale è indipendente.
 
 Se il progetto cambia, selezionalo di nuovo. Per le sessioni di altri progetti usa **Sessioni e riserve**. Una nuova associazione o la revoca dell’accesso remoto rimuove la copia. Non vengono memorizzati il percorso, l’archivio del Guest, la chiave o uno stato delle VM da riprodurre al riavvio.
 
@@ -38,7 +49,7 @@ Se il progetto cambia, selezionalo di nuovo. Per le sessioni di altri progetti u
 
 Il servizio di preparazione crea 25 TAP, da `ABTSimTAP01` a `ABTSimTAP25`, sul bridge interno `br-abt`. Le VM condividono questo segmento isolato. La scheda di gestione rimane separata. In questa versione ABT Site esterno non può raggiungere le AS attraverso il bridge. La GUI mostra lo stato QEMU. La verifica BACnet, il collegamento esterno e il trasferimento dei dischi delle singole AS restano da implementare su Linux.
 
-La GUI Linux comunica con l’Helper tramite socket Unix. Per abilitare facoltativamente il canale di gestione da una GUI Windows sulla stessa LAN, ferma le AS ed esegui `sudo abt-manager pair IP_DEL_PC`. Usa il codice stampato e la porta 47890. Per revocare la connessione esegui `sudo abt-manager unpair`. Entrambi i comandi riavviano l’Helper. Questo canale va collaudato con la GUI Windows. L’accesso remoto alla gestione non collega le reti BACnet.
+Con l’Helper Linux il collegamento predefinito è **TAP su br-abt**. Le TAP del pool sono predisposte dal servizio e possono essere assegnate automaticamente o riservate. Quando la GUI Linux controlla un Helper Windows mostra invece le interfacce e i comandi disponibili su quel PC, incluso Npcap. Eventuali finestre native di Windows si aprono sul PC Windows. L’accesso remoto alla gestione non collega le reti BACnet.
 
 ## Manutenzione
 
