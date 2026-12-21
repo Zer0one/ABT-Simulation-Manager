@@ -1,0 +1,90 @@
+// dotnet run --project Prove/SpiaBacnetLinux -c Release
+// Solo dati sintetici e tempo simulato. Nessun accesso a TAP o servizi.
+using System.Security.Cryptography;
+using System.Text;
+namespace AbtSim;
+
+internal sealed record Station(string Id,string Code,string Model,int? Instance,string? Ip,string? Description=null,int? UdpPort=47808);
+internal static class Projects { internal const int MaxDescription=512; }
+internal static class Local
+{
+    internal static void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
+    internal static string Hash(string s)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(s)));
+    internal static string Root=>throw new NotSupportedException();
+}
+internal static class PrivateSettings
+{
+    internal static T? Load<T>(string file) where T:class=>throw new NotSupportedException();
+    internal static void Save<T>(string file,T value)=>throw new NotSupportedException();
+}
+
+internal static class ProvaMonitor
+{
+    public static void Verifica()
+    {
+        const string tap="ABTSimTAP01",mac="02:00:00:00:00:0A",auto="169.254.2.3";
+        Local.Require(BacnetObserver.ValidTap(tap)&&BacnetObserver.ValidTap("ABTSimTAP25")&&
+            !BacnetObserver.ValidTap("ABTSimTAP00")&&!BacnetObserver.ValidTap("ABTSimTAP26")&&
+            !BacnetObserver.ValidTap("eth0"),"Filtro TAP");
+        var target=new BacnetMonitor.Target("sessione",tap,"br-abt",mac,900001,47808);
+        var sample=new BacnetObserver.Observation("sessione",mac,auto,3,2000);
+        Local.Require(BacnetMonitor.Observed(target,sample,3,2100)?.ToString()==auto,"Auto-IP assente");
+        foreach(var wrong in new[]{sample with{Owner="vecchia"},sample with{Mac="02:00:00:00:00:0B"},
+            sample with{Index=4},sample with{Ip="127.0.0.1"},sample with{Ip="0.0.0.0"},sample with{Ip="::1"},
+            sample with{At=5000}})
+            Local.Require(BacnetMonitor.Observed(target,wrong,3,2100)==null,"Indirizzo non attribuibile alla AS");
+        Local.Require(BacnetMonitor.Observed(target,sample,3,15000)==null,"Rilevamento scaduto");
+        var bytes=Convert.FromHexString("02000000000A");
+        var discover=new byte[342];
+        Convert.FromHexString("FFFFFFFFFFFF02000000000A080045000148000000004011000000000000FFFFFFFF0044004301340000")
+            .CopyTo(discover,0);
+        var none=sample with{Ip=null,Dhcp=true};
+        Local.Require(BacnetObserver.DhcpRequest(discover,bytes)&&
+            BacnetMonitor.WaitingDhcp(target,none,3,2100)&&BacnetMonitor.Observed(target,none,3,2100)==null&&
+            !BacnetMonitor.WaitingDhcp(target,none,3,15000)&&!BacnetMonitor.WaitingDhcp(target,none,4,2100)&&
+            !BacnetMonitor.WaitingDhcp(target,none with{Owner="vecchia"},3,2100),"Richiesta DHCP non attribuita alla TAP");
+        foreach(int i in new[]{11,12,14,16,20,23,26,34,35,37,39}){
+            var bad=(byte[])discover.Clone();bad[i]++;
+            Local.Require(!BacnetObserver.DhcpRequest(bad,bytes),"DHCP accettato con campo errato "+i);
+        }
+        Local.Require(!BacnetObserver.DhcpRequest(discover[..41],bytes),"DHCP troncato");
+        var noIp=new GuestAddress(mac);
+        noIp.Observe(discover,100);
+        Local.Require(noIp.Read(100)==null,"Indirizzo 0.0.0.0 attribuito alla AS");
+        var table=new byte[16];
+        bytes.CopyTo(table,0);table[6]=3;
+        Local.Require(BacnetMonitor.MatchesPort(table,bytes,3)&&!BacnetMonitor.MatchesPort(table,bytes,4)&&
+            !BacnetMonitor.MatchesPort(table[..15],bytes,3),"Tabella MAC bridge");
+        table[7]=1;
+        Local.Require(!BacnetMonitor.MatchesPort(table,bytes,3),"MAC bridge accettato come VM");
+        var observation=new GuestAddress(mac);
+        observation.Observe(Convert.FromHexString("FFFFFFFFFFFF02000000000A0806000108000604000102000000000AA9FE0203000000000000C0000201"),0);
+        Local.Require(observation.Read(100)==auto,"Auto-IP in ARP");
+        var frame=new byte[1500];
+        Convert.FromHexString("FFFFFFFFFFFF02000000000A0800450005CE0000000040010000C000020BC0000201").CopyTo(frame,0);
+        observation.Observe(frame,200);
+        Local.Require(observation.Read(300)=="192.0.2.11"&&observation.Read(120200)==null,"IPv4 osservato o scadenza");
+
+        long now=0;
+        var pending=new TaskCompletionSource<BacnetMonitor.Sample>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string reply="offline";
+        using var monitor=new BacnetMonitor(()=>now,(_,_,cancel)=>now==0?pending.Task.WaitAsync(cancel):
+            Task.FromResult(new BacnetMonitor.Sample(now,new(reply,reply,"192.0.2.11",reply=="online"?"test":null))));
+        var station=new Station("Dev_QA","AS900001","PXC7.E400L",900001,"192.0.2.10");
+        BacnetMonitor.Indicator Read(string state="running")=>monitor.Read(Local.Hash("QA"),state,"token",tap,"br-abt",station);
+        Local.Require(Read("stopped").State=="off"&&Read().State=="starting","Read bloccante o stato iniziale errato");
+        pending.SetResult(new(0,new("offline","nessuna risposta",auto)));
+        Local.Require(SpinWait.SpinUntil(()=>Read().CurrentIp==auto,2000)&&Read().State=="starting","Tempo d'avvio");
+        void WaitFor(string expected){
+            Read();
+            Local.Require(SpinWait.SpinUntil(()=>Read().State==expected,2000),"Stato atteso "+expected);
+        }
+        now=300001;WaitFor("offline");
+        reply="busy";now+=5000;WaitFor("busy");
+        reply="online";now+=5000;WaitFor("online");
+        Local.Require(Read().SerialNumber=="test"&&Read().CurrentIp!=station.Ip,"Seriale o IP della AS");
+        reply="offline";now+=5000;WaitFor("offline");
+        Local.Require(Read("paused").State=="paused"&&Read("stopped").CurrentIp==null,"Pausa e rilascio");
+        Console.WriteLine("OK  Linux, identità TAP/MAC, DHCP, Auto-IP, scadenze, avvio, busy, online e arresto");
+    }
+}

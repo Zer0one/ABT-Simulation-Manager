@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);ABT_LINUX</DefineConstants>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)..\..\src\NuGet.Config</RestoreConfigFile>
+    <NuGetAudit>false</NuGetAudit>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../SpiaBacnet/ProvaSpiaBacnet.cs" />
+    <Compile Include="../../src/BacnetWatch.cs;../../src/GuestAddress.cs;../../src/SimulationProject.cs" />
+    <Compile Include="../../Linux/BacnetMonitor.cs;../../Linux/BacnetObserver.cs" />
+  </ItemGroup>
+</Project>

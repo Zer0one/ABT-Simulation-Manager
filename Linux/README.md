@@ -61,15 +61,29 @@ Se il progetto cambia, selezionalo di nuovo. Per le sessioni di altri progetti u
 
 ### Rete di simulazione
 
-Il servizio di preparazione crea 25 TAP, da `ABTSimTAP01` a `ABTSimTAP25`, sul bridge interno `br-abt`. Le VM condividono questo segmento isolato. La scheda di gestione rimane separata. In questa versione ABT Site esterno non può raggiungere le AS attraverso il bridge. La GUI mostra lo stato QEMU. La verifica BACnet, il collegamento esterno e il trasferimento dei dischi delle singole AS restano da implementare su Linux.
+Dalla 0.1.6 la GUI Linux e la GUI Windows 0.4.15 collegata a un Helper Linux possono selezionare il bridge e modificare gli indirizzi IPv4 in **Interfacce di rete**.
 
-Con l’Helper Linux il collegamento predefinito è **TAP su br-abt**. Le TAP del pool sono predisposte dal servizio e possono essere assegnate automaticamente o riservate. Quando la GUI Linux controlla un Helper Windows mostra invece le interfacce e i comandi disponibili su quel PC, incluso Npcap. Eventuali finestre native di Windows si aprono sul PC Windows. L’accesso remoto alla gestione non collega le reti BACnet.
+1. Per simulazioni interne usa `br-abt`. Il servizio prepara 25 TAP persistenti su questo bridge isolato. Per raggiungere le AS da ABT Site su un altro PC, predisponi sul sistema Linux un bridge dedicato, attivo e persistente, ad esempio `br-abt-lan`, con una porta verso la LAN di simulazione. In una VM puoi collegare una seconda scheda virtuale alla LAN e usarla come porta del bridge in Linux. Il traffico deve poter transitare anche con i MAC delle singole AS. Mantieni separata la scheda di gestione.
+2. Ferma le AS prima di cambiare **Bridge di simulazione**. Controlla che il segmento sia autorizzato, senza conflitti di IP, MAC o istanze BACnet. Scegli il bridge e premi **Applica**. Cambia il collegamento comune alle 25 TAP, incluse quelle prenotate. Le associazioni per AS restano valide. Per tornare alla rete interna seleziona di nuovo `br-abt`. Il servizio protegge la gestione e i bridge con gateway predefinito.
+3. Per il controllo BACnet scegli un **IPv4 del bridge** libero e distinto dalle AS. Indica il prefisso CIDR e premi **Aggiungi**. Ripeti per ogni rete desiderata. Le modifiche agli IP sono disponibili a VM accese. Puoi rimuovere soltanto gli indirizzi aggiunti tramite il Manager. Il servizio conserva i profili per bridge, ritira i propri indirizzi quando cambi bridge e li riapplica al ritorno. Gli IP di sistema rimangono al loro posto. Le sottoreti sovrapposte ad altre interfacce vengono rifiutate.
+4. In **Stazioni**, passa sul nome della AS. **IP attuale** viene rilevato dai pacchetti della sua TAP e può differire dall’IP del progetto. Quando la AS richiede DHCP senza ancora un IPv4, il tooltip della spia lo segnala. Il Manager non assegna IP alle AS e non fornisce DHCP. **Assign** e **Load** si eseguono in ABT Site.
+
+La spia verde richiede una risposta BACnet all’istanza del progetto sul MAC e sulla porta del bridge corrispondenti. Durante l’avvio o con Device Busy è gialla. La mancata risposta dopo l’avvio è rossa. La spia è grigia a VM ferma, in pausa o se mancano i requisiti della verifica. Il tooltip ne specifica il motivo. Per una AS ancora da assegnare la spia può restare senza conferma anche se la stazione è visibile in Discover. L’Helper usa il bridge selezionato e il solo IP osservato, senza broadcast.
+
+Il servizio `abt-bridge` usa CAP_NET_ADMIN per la gestione del bridge. Le impostazioni persistenti sono in `/var/lib/abt-bridge`. Il servizio `abt-observer` usa CAP_NET_RAW per rilevare gli indirizzi dalle intestazioni sulle TAP delle AS attive. I campioni temporanei sono in `/run/abt-observer`. GUI, Helper e QEMU non ricevono queste capability.
+
+### Differenze ancora presenti
+
+- Il pool Linux ha 25 TAP, un unico bridge comune e nessuna creazione o rimozione manuale. Un Helper Windows continua a offrire TAP dinamiche e Npcap.
+- Restano da portare su Linux il trasferimento dei dischi delle AS tramite `.abtsim`, la modifica della cartella dati, la seconda conferma di arresto forzato e l’esportazione del runtime. Linux importa il pacchetto creato da Windows e usa QEMU di sistema.
+- Per controllare le medesime AS da due GUI sullo stesso Helper usa **Progetto aperto sulla GUI remota** o la copia in cache. Aprire lo stesso archivio separatamente può generare identificativi, dischi e MAC diversi.
+- La GUI Linux headless resta attiva su HTTPS 47891. Il campo della chiave salvata resta vuoto. La selezione del progetto è limitata ad archivio e progetto remoto.
 
 ## Manutenzione
 
 ```bash
-systemctl status abt-setup abt-helper abt-gui
-sudo journalctl -u abt-setup -u abt-helper -u abt-gui -b
+systemctl status abt-setup abt-bridge abt-observer abt-helper abt-gui
+sudo journalctl -u abt-setup -u abt-bridge -u abt-observer -u abt-helper -u abt-gui -b
 sudo systemctl restart abt-gui
 systemctl list-units 'abt-vm@*.service'
 ```

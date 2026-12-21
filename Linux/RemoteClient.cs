@@ -119,7 +119,8 @@ internal sealed class RemoteClient
             or "resume" or "restart" or "reset" or "pin" or "export" or "import" or "network" or "createTap" or "removeTap"))
             return Task.FromResult(new Answer(false, null, "Operazione disponibile solo nella GUI locale.", 403));
         return Call(settings.Endpoint, cmd with {
-            Protocol = Protocol, ConnectionId = null, Value = null, User = null, Remember = false
+            Protocol = Protocol, ConnectionId = null, User = null, Remember = false,
+            Value = cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null
         }, cancel);
     }
 

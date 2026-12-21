@@ -59,7 +59,8 @@
   let networkSignature = null;
   let networkRevision = null;
   let keysSignature = null;
-  const linux = () => data.platform === 'linux' || data.network?.deviceName === 'br-abt';
+  const linux = () => Boolean(data.network) && (data.platform === 'linux' || data.network.bridgeConfig === true ||
+    (!data.network.deviceId && data.network.deviceName === 'br-abt'));
   const windows = () => remote() && !linux() && Boolean(data.network);
 
   // Tutte le stringhe dei progetti e dell’Helper diventano nodi di testo.
@@ -722,6 +723,7 @@
         selectView('stations');
       }
       if (command.op === 'runtime') clearKeys();
+      if (command.op === 'network' && command.mode === 'addressAdd') bridgeIp.value = '';
       announce(completed, 'ok');
     } catch (error) {
       if (revision !== requestId) return;
@@ -791,7 +793,152 @@
   const selectedDevice = () => data.network?.devices.find(d => d.id === data.network.deviceId);
   const deviceName = () => selectedDevice()?.name || data.network?.deviceName;
 
+  const bridgeDevice = get('bridge-device');
+  const bridgeIp = get('bridge-cidr');
+  const bridgeAddresses = get('bridge-addresses');
+  const bridgeName = () => deviceName() || 'br-abt';
+  const bridgeConfig = () => linux() && data.network?.bridgeConfig === true;
+  let bridgeTarget = null;
+  let bridgeOptions = null;
+  let bridgeList = null;
+
+  function bridgeText(id, value) {
+    const field = get(id);
+    if (field.textContent !== value) field.textContent = value;
+  }
+
+  function bridgePorts(item) {
+    if (item.id === 'br-abt') return 'Bridge interno';
+    return item.ports?.length ? 'Porte ' + item.ports.join(', ') : 'Bridge dedicato';
+  }
+
+  // Il campo IPv4 si riferisce sempre al bridge attivo, anche durante una
+  // scelta non ancora applicata. Il polling mantiene la bozza e il focus.
+  function bridgeControls() {
+    const net = data.network;
+    const available = bridgeConfig();
+    get('linux-network').hidden = !linux();
+    get('bridge-settings').hidden = get('bridge-open').hidden = !available;
+    const target = available ? JSON.stringify([endpoint.connectionId, net.deviceId]) : null;
+    if (bridgeTarget !== target) {
+      bridgeTarget = target;
+      bridgeIp.value = '';
+      bridgeIp.setCustomValidity('');
+      bridgeOptions = bridgeList = null;
+    }
+    if (!linux()) return;
+    const current = selectedDevice();
+    const addresses = current?.addresses || [];
+    bridgeText('bridge-current', bridgeName());
+    bridgeText('bridge-summary', net.issue || current?.issue || (!available ?
+      'Bridge interno. Aggiorna l’Helper Linux per configurare la rete.' :
+      [current && bridgePorts(current), ...addresses.map(a => a.cidr)].filter(Boolean).join(' · ') || 'Bridge non disponibile'));
+    get('bridge-summary').classList.toggle('warn', Boolean(net.issue || current?.issue));
+    if (!available) return;
+
+    const options = JSON.stringify(net.devices.map(d => [d.id, d.name, d.issue]));
+    if (options !== bridgeOptions) {
+      const selection = bridgeOptions && net.devices.some(d => d.id === bridgeDevice.value && !d.issue)
+        ? bridgeDevice.value : net.deviceId;
+      const items = net.devices.map(item => {
+        const suffix = item.issue ? ' · ' + item.issue : item.id === 'br-abt' ? ' · Interno' : '';
+        const option = new Option(item.name + suffix, item.id);
+        option.disabled = Boolean(item.issue);
+        option.title = item.issue || bridgePorts(item);
+        return option;
+      });
+      if (!current) items.unshift(new Option(bridgeName() + ' · Non disponibile', net.deviceId));
+      bridgeDevice.replaceChildren(...items);
+      bridgeDevice.value = selection;
+      bridgeOptions = options;
+    }
+    const choice = net.devices.find(d => d.id === bridgeDevice.value);
+    const dirty = Boolean(choice && choice.id !== net.deviceId);
+    const locked = !canAct() || !net.revision;
+    bridgeDevice.disabled = locked || net.busy;
+    get('bridge-apply').disabled = bridgeDevice.disabled || !dirty || Boolean(choice?.issue);
+    const info = [];
+    if (net.issue || current?.issue) info.push(net.issue || current.issue);
+    if (choice) info.push(bridgePorts(choice) + '.');
+    if (net.busy) info.push('Ferma tutte le VM per cambiare bridge.');
+    else if (dirty && choice.id !== 'br-abt') info.push('Usa solo una rete di prova isolata.');
+    else info.push('Il bridge è comune alle TAP di tutti i progetti.');
+    bridgeText('bridge-info', info.join(' '));
+    get('bridge-info').classList.toggle('warn', Boolean(net.issue || current?.issue || (dirty && choice.id !== 'br-abt')));
+
+    bridgeText('bridge-target', bridgeName());
+    const addressLocked = locked || !current || Boolean(current.issue);
+    bridgeIp.disabled = get('bridge-add-button').disabled = addressLocked;
+    const signature = JSON.stringify(addresses);
+    if (bridgeList !== signature) {
+      const focused = bridgeAddresses.contains(document.activeElement) && document.activeElement.dataset.cidr;
+      const rows = addresses.map(address => {
+        const row = el('li');
+        row.append(el('span', '', address.cidr));
+        if (address.managed) {
+          const remove = el('button', '', 'Rimuovi');
+          remove.type = 'button';
+          remove.dataset.cidr = address.cidr;
+          remove.setAttribute('aria-label', 'Rimuovi ' + address.cidr + ' da ' + bridgeName());
+          row.append(remove);
+        } else row.append(el('span', 'sub', 'Di sistema'));
+        return row;
+      });
+      if (!rows.length) rows.push(el('li', 'sub', 'Nessun IPv4 sul bridge'));
+      bridgeAddresses.replaceChildren(...rows);
+      bridgeList = signature;
+      if (focused && !addressLocked)
+        Array.from(bridgeAddresses.querySelectorAll('button')).find(b => b.dataset.cidr === focused)?.focus({ preventScroll: true });
+    }
+    for (const button of bridgeAddresses.querySelectorAll('button')) button.disabled = addressLocked;
+  }
+
+  get('bridge-open').addEventListener('click', () => {
+    if (!bridgeConfig() || !selectView('interfaces')) return;
+    scrollArea().scrollTop = 0;
+    (bridgeDevice.disabled ? bridgeIp : bridgeDevice).focus({ preventScroll: true });
+  });
+  bridgeDevice.addEventListener('change', bridgeControls);
+  get('bridge-apply').addEventListener('click', () => {
+    if (!bridgeConfig() || !canAct() || get('bridge-apply').disabled) return;
+    const net = data.network;
+    const next = net.devices.find(d => d.id === bridgeDevice.value);
+    if (net.busy || !next || next.issue || next.id === net.deviceId) return;
+    const impact = next.id === 'br-abt' ? 'Le AS simulate torneranno sulla rete interna, separata dalla rete fisica.' :
+      'Le AS simulate potranno comunicare con i dispositivi della rete collegata. Verifica che la rete sia isolata e che IP, MAC e Device Instance siano univoci.';
+    ask({ op: 'network', mode: 'bridge', deviceId: next.id, revision: net.revision },
+      bridgeName() + ' → ' + next.name, 'Cambiare bridge per tutte le TAP?',
+      bridgePorts(next) + '. ' + impact, 'Cambia bridge', endpoint.connectionId);
+  });
+
+  bridgeIp.addEventListener('input', () => bridgeIp.setCustomValidity(''));
+  get('bridge-add').addEventListener('submit', event => {
+    event.preventDefault();
+    if (!bridgeConfig() || !canAct() || bridgeIp.disabled) return;
+    const value = bridgeIp.value.trim();
+    const match = /^((?:\d{1,3}\.){3}\d{1,3})\/([1-9]|[12]\d|3[0-2])$/.exec(value);
+    if (!match || match[1].split('.').some(o => Number(o) > 255 || String(Number(o)) !== o)) {
+      bridgeIp.setCustomValidity('Inserisci un IPv4 con prefisso, ad esempio 192.0.2.2/24.');
+      bridgeIp.reportValidity();
+      return;
+    }
+    perform({ op: 'network', mode: 'addressAdd', deviceId: data.network.deviceId, value, revision: data.network.revision },
+      'Aggiunta dell’indirizzo al bridge…', value + ' aggiunto a ' + bridgeName() + '.');
+  });
+  bridgeAddresses.addEventListener('click', event => {
+    const button = event.target.closest('button[data-cidr]');
+    if (!button || button.disabled || !canAct() || !bridgeConfig()) return;
+    const value = button.dataset.cidr;
+    if (!selectedDevice()?.addresses.some(a => a.managed && a.cidr === value)) return;
+    ask({ op: 'network', mode: 'addressRemove', deviceId: data.network.deviceId, value, revision: data.network.revision },
+      value + ' · ' + bridgeName(), 'Rimuovere l’indirizzo dal bridge?',
+      'L’Helper potrebbe non raggiungere più le AS di questa sottorete. Gli indirizzi delle AS restano invariati.',
+      'Rimuovi indirizzo', endpoint.connectionId);
+  });
+
   function networkControls() {
+    bridgeControls();
+    if (linux()) return;
     const net = data.network;
     const locked = !canAct() || !windows();
     const inUse = net?.users?.some(user => user.active);
@@ -825,7 +972,6 @@
 
   function renderNetwork(reset = false) {
     const net = data.network;
-    get('linux-network').hidden = !linux();
     get('network-settings').hidden = !windows();
     if (!windows()) return;
     const signature = JSON.stringify([net.revision, net.deviceId, net.deviceName, net.devices]);
@@ -858,7 +1004,7 @@
   networkDevice.addEventListener('change', networkControls);
   get('network-cancel').addEventListener('click', () => renderNetwork(true));
   get('network-apply').addEventListener('click', () => {
-    if (!canAct() || get('network-apply').disabled) return;
+    if (!windows() || !canAct() || get('network-apply').disabled) return;
     perform({ op: 'network', mode: networkMode.value, deviceId: networkDevice.value || null, revision: networkRevision },
       'Salvataggio delle impostazioni di rete…', 'Impostazioni salvate per i prossimi avvii di tutti i progetti.');
   });
@@ -956,7 +1102,7 @@
 
   function currentIpText(station) {
     if (station.state !== 'running' || !connected()) return '—';
-    return station.currentIp || (linux() ? 'Non verificato' : 'In attesa');
+    return station.currentIp || (linux() && !bridgeConfig() ? 'Non verificato' : 'In attesa');
   }
 
   function serialText(station) {
@@ -1009,8 +1155,7 @@
     const tip = el('div', 'net-tip bacnet-tip');
     tip.id = 'bacnet-' + index;
     tip.append(el('strong'), el('div', 'bacnet-detail'),
-      sub(linux() ? 'Lo stato QEMU indica solo se la VM è in esecuzione. Su Linux la risposta BACnet non viene verificata.' :
-        'QEMU indica lo stato della VM. La spia verifica la risposta della AS via BACnet.'));
+      sub('QEMU indica lo stato della VM. La spia indica se la AS risponde via BACnet.'));
     return withTip(el('div', 'bacnet-ref'), trigger, tip);
   }
 
@@ -1107,7 +1252,7 @@
     } else if (station.pin) {
       const tap = tapByNumber(station.pin);
       if (!tap || tap.status === 'missing') {
-        cell.append(state('Mancante', 'warn'), sub(linux() ? 'Controlla br-abt' : 'Ricreata all’avvio'));
+        cell.append(state('Mancante', 'warn'), sub(linux() ? 'Controlla ' + bridgeName() : 'Ricreata all’avvio'));
       } else if (tap.status === 'blocked') {
         cell.append(state('Non disponibile', 'warn'));
       } else {
@@ -1210,7 +1355,7 @@
     if (tap.owner || tap.project) owner.append(sub([tap.project, tap.fixed ? 'Fissa' : 'Automatica'].filter(Boolean).join(' · ')));
     const actions = el('div', 'actions');
     if (windows()) actions.append(button('removeTap', 'Rimuovi', free(tap)));
-    else actions.append(sub('br-abt'));
+    else actions.append(sub(bridgeName()));
     item.append(box(el('strong', '', tap.name)), status, owner, actions);
     return item;
   }
@@ -1313,7 +1458,7 @@
 
   function renderData() {
     projectHeader();
-    get('interfaces-note').textContent = linux() ? 'TAP persistenti · Bridge isolato br-abt' :
+    get('interfaces-note').textContent = linux() ? 'TAP persistenti · Bridge ' + bridgeName() :
       'Interfacce gestite · Tutti i progetti';
     get('tap-action-title').textContent = linux() ? 'Bridge' : 'Gestione';
     get('interfaces').querySelector('[data-op=createTap]').hidden = !windows();
@@ -1325,7 +1470,7 @@
       const rows = sorted.map(tapRow);
       if (windows()) rows.unshift(npcapRow(data.network));
       if (!sorted.length) rows.push(empty(!connected() ? 'Collega l’Helper per consultare le interfacce di rete.' :
-        linux() ? 'Nessuna TAP rilevata sul bridge br-abt.' :
+        linux() ? 'Nessuna TAP rilevata sul bridge ' + bridgeName() + '.' :
         'Nessuna TAP gestita. Puoi crearne una qui o al primo avvio su TAP.'));
       get('tap-list').replaceChildren(...rows);
       tapSignature = nextTaps;
@@ -1435,7 +1580,7 @@
     view = next;
     get('station-filter-tools').hidden = view !== 'stations';
     if (view === 'interfaces' || view === 'stations')
-      get(view).prepend(get('linux-network'), get('network-settings'));
+      get(view).prepend(get('network-settings'));
     for (const tab of tabs) {
       const active = tab.dataset.view === view;
       tab.setAttribute('aria-pressed', String(active));
@@ -1469,6 +1614,14 @@
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
+    if (command.op === 'network') {
+      const net = data.network;
+      if (!bridgeConfig() || signature !== endpoint.connectionId || command.revision !== net.revision) return false;
+      if (command.mode === 'bridge') return !net.busy && net.deviceId !== command.deviceId &&
+        net.devices.some(d => d.id === command.deviceId && !d.issue);
+      return command.mode === 'addressRemove' && net.deviceId === command.deviceId &&
+        !selectedDevice()?.issue && selectedDevice()?.addresses.some(a => a.managed && a.cidr === command.value);
+    }
     if (command.op === 'removeTap') {
       const tap = tapByNumber(command.number);
       return Boolean(tap) && free(tap) && signature === JSON.stringify(tap);
@@ -1499,6 +1652,11 @@
   });
 
   function execute(command) {
+    if (command.op === 'network') {
+      const change = command.mode === 'bridge';
+      return perform(command, change ? 'Cambio del bridge…' : 'Rimozione dell’indirizzo…',
+        change ? 'TAP collegate a ' + command.deviceId + '.' : command.value + ' rimosso da ' + command.deviceId + '.');
+    }
     const code = stationById(command.stationId)?.code;
     const name = command.number && tapName(command.number);
     const where = remote() ? ' sul PC dell’Helper (' + endpoint.ip + ')' : '';
@@ -1507,7 +1665,7 @@
       removeTap: ['Rimozione TAP in corso. Controlla la richiesta di Windows' + where + '.', name + ' rimossa.'],
       pin: ['Aggiornamento dell’associazione…', command.mode === 'npcap' ? code + ' associata a Npcap.' :
         name ? name + ' riservata a ' + code + '.' : code + ' in modalità automatica.'],
-      start: ['Avvio di ' + code + where + '…', linux() ? 'VM di ' + code + ' avviata sul bridge isolato br-abt.' :
+      start: ['Avvio di ' + code + where + '…', linux() ? 'VM di ' + code + ' avviata sul bridge ' + bridgeName() + '.' :
         'Avvio richiesto per ' + code + '. Verifica la AS in ABT Site.'],
       stop: [command.force ? 'Terminazione forzata di ' + code + '…' : 'Chiusura di ' + code + '…', 'VM di ' + code + ' chiusa.'],
       pause: ['Sospensione di ' + code + '…', 'Pausa richiesta per ' + code + '.'],
@@ -1550,7 +1708,7 @@
         station.instance != null && 'Device Instance ' + station.instance].filter(Boolean).join(' · ');
       prompts.start = ['Collegare la AS alla rete fisica?',
         'Npcap userà l’interfaccia «' + deviceName() + '». ' + (identity ? identity + '. ' : '') +
-        'Verifica che il banco sia isolato e che indirizzo IP, MAC e Device Instance della AS siano univoci.',
+        'Verifica che la rete sia isolata e che indirizzo IP, MAC e Device Instance della AS siano univoci.',
         'Avvia con Npcap'];
     }
     if (prompts[op]) ask(command, target, ...prompts[op], confirmationSignature(station, op));

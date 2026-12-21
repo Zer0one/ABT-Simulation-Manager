@@ -153,9 +153,10 @@
       <noscript>Per usare ABT Simulation Manager attiva JavaScript nel browser.</noscript>
       <section id="stations" aria-label="Stazioni">
         <div id="linux-network" role="group" aria-label="Rete di simulazione" hidden>
-          <strong>Collegamento predefinito</strong>
-          <span>TAP su br-abt</span>
-          <span class="sub">Bridge isolato dalla rete fisica. La verifica BACnet non è disponibile.</span>
+          <strong>Bridge delle AS</strong>
+          <span id="bridge-current"></span>
+          <span class="sub" id="bridge-summary"></span>
+          <button type="button" id="bridge-open">Configura rete</button>
         </div>
         <div id="network-settings" role="group" aria-label="Collegamento delle AS di tutti i progetti" hidden>
           <label for="network-mode">
@@ -193,6 +194,26 @@
         </div>
       </section>
       <section id="interfaces" aria-label="Interfacce di rete" hidden>
+        <section id="bridge-settings" aria-label="Rete di simulazione dell’Helper Linux" hidden>
+          <div class="bridge-column">
+            <label for="bridge-device">Bridge di simulazione</label>
+            <div class="bridge-input">
+              <select id="bridge-device" aria-describedby="bridge-info" disabled></select>
+              <button type="button" id="bridge-apply" class="accent" disabled>Applica</button>
+            </div>
+            <p class="sub" id="bridge-info" role="status"></p>
+          </div>
+          <div class="bridge-column">
+            <label for="bridge-cidr">IPv4 su <span id="bridge-target"></span></label>
+            <form class="bridge-input" id="bridge-add" autocomplete="off">
+              <input id="bridge-cidr" placeholder="192.0.2.2/24" maxlength="18" spellcheck="false"
+                     aria-describedby="bridge-ip-note" required disabled>
+              <button type="submit" id="bridge-add-button" disabled>Aggiungi</button>
+            </form>
+            <p class="sub" id="bridge-ip-note">Usa un IPv4 libero con prefisso per il controllo BACnet. Il gateway e gli IP delle AS restano invariati.</p>
+            <ul id="bridge-addresses" aria-label="Indirizzi IPv4 del bridge"></ul>
+          </div>
+        </section>
         <div class="bar">
           <span id="interfaces-note">Interfacce gestite · Tutti i progetti</span>
           <button type="button" class="accent" data-op="createTap" disabled>+ Crea TAP</button>

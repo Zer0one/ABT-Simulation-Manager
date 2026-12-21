@@ -221,7 +221,7 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 .empty p { margin:6px auto 16px; color:var(--dim); max-width:560px }
 
 /* Una scelta globale per le associazioni automatiche e una scheda per Npcap. */
-#linux-network {
+#linux-network,#bridge-settings {
   display:flex;
   align-items:center;
   gap:8px 16px;
@@ -230,7 +230,36 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   border-bottom:1px solid var(--edge);
   font-size:13px;
 }
-#linux-network span:first-of-type { font-weight:600; color:var(--hi) }
+#bridge-current { font-weight:600; color:var(--hi) }
+#bridge-summary { flex:1 1 200px; min-width:0 }
+#bridge-open { min-height:30px }
+#bridge-settings {
+  display:grid;
+  align-items:start;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:16px 32px;
+  padding-block:16px;
+}
+.bridge-column { min-width:0 }
+.bridge-column label { display:block; font-weight:600 }
+.bridge-input { display:flex; gap:8px; margin:6px 0 }
+.bridge-input :is(input,select) { flex:1; min-width:0 }
+#bridge-addresses { display:flex; flex-wrap:wrap; gap:6px; list-style:none; padding:0; margin:10px 0 0 }
+#bridge-addresses li {
+  display:flex; align-items:center; gap:8px; padding:3px 4px 3px 10px;
+  border-radius:6px; background:var(--shade); min-height:34px;
+}
+#bridge-addresses li .sub { margin-right:6px }
+#bridge-addresses button { color:var(--red); font-size:12px; min-height:28px; padding:3px 7px }
+@container (max-width:760px) {
+  #bridge-settings { grid-template-columns:minmax(0,1fr) }
+  #bridge-summary { flex-basis:100% }
+}
+@container (max-width:400px) {
+  .bridge-input { flex-wrap:wrap }
+  .bridge-input :is(input,select) { flex-basis:100% }
+  .bridge-input button { flex:1 }
+}
 #network-settings {
   display:grid;
   grid-template-columns:auto 100px auto minmax(160px,24cqw) auto minmax(0,1fr);

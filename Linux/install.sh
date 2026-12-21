@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.5
-digest=e08a2366b0858750e2d1d18cd1ed94048212b56e0304c409ecc7c3bbdad4b0f8
+version=0.1.6
+digest=4844707b8199b137b896796678689f5bc915efc414c2530d4e83fc0185535b31
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -12,6 +12,8 @@ state=/var/lib/abt-sim
 tool=/usr/local/sbin/abt-manager
 units=/etc/systemd/system
 services=(abt-helper.service abt-gui.service)
+network_units=(abt-bridge.service abt-observer.service)
+previous_network=()
 templates=(abt-vm@.socket abt-vm@.service)
 sockets=(abt-vm@{01..25}.socket)
 vm_dir=/run/abt-vm
@@ -27,6 +29,16 @@ cleanup(){
     if ((err && switch)); then
         echo "Installazione non riuscita. Ripristino dei servizi precedenti." >&2
         systemctl stop abt-gui abt-helper
+        # La 0.1.5 non conosceva i due servizi di rete. Rimuovere solo le
+        # unità appena introdotte, senza toccare la rete e i processi QEMU.
+        for unit in "${network_units[@]}"; do
+            [[ -f $units/$unit ]] || continue
+            systemctl stop "$unit"
+            if [[ ! -f $work/$unit ]]; then
+                systemctl disable "$unit" >/dev/null 2>&1
+                rm -f -- "$units/$unit"
+            fi
+        done
         # Solo la prima installazione o la migrazione da 0.1.3 possono
         # aver aggiunto le socket. Quelle già esistenti non vengono fermate.
         if ((new_sockets)); then
@@ -39,10 +51,11 @@ cleanup(){
         fi
         if [[ -n $old ]]; then
             ln -sfnT "$old" "$app/current"
-            for unit in "${services[@]}" "${templates[@]}"; do
+            for unit in "${services[@]}" "${network_units[@]}" "${templates[@]}"; do
                 [[ ! -f $work/$unit ]] || install -m 644 "$work/$unit" "$units/$unit"
             done
             systemctl daemon-reload
+            if ((${#previous_network[@]})); then systemctl start "${previous_network[@]}"; fi
             systemctl start "${services[@]}"
         else
             systemctl disable abt-setup.service "${services[@]}" >/dev/null 2>&1
@@ -80,7 +93,7 @@ dependencies(){
             apt-get install -qy --no-install-recommends "${deps[@]}" </dev/null
         fi
     fi
-    for p in curl openssl ip tar sha256sum runuser useradd seq /usr/bin/7z /usr/bin/qemu-system-arm /usr/bin/qemu-img; do
+    for p in curl openssl ip bridge tar sha256sum runuser useradd seq /usr/bin/7z /usr/bin/qemu-system-arm /usr/bin/qemu-img; do
         command -v "$p" >/dev/null || die "Prerequisito mancante: $p"
     done
     [[ -c /dev/net/tun ]] || die "Abilitare TUN/TAP sulla macchina Linux."
@@ -107,7 +120,90 @@ SETUP
     chmod 644 "$units/abt-setup.service"
 }
 
+create_network_units(){
+    # Solo questi due processi ricevono capability di rete. Il gestore del
+    # bridge lavora su netlink e restituisce lo stato sulla socket locale.
+    cat > "$units/abt-bridge.service" <<UNIT
+[Unit]
+Description=ABT Simulation Manager - collegamento delle TAP
+Requires=abt-setup.service
+After=abt-setup.service
+Before=abt-helper.service
+
+[Service]
+User=abt-bridge
+Group=abt-sim
+WorkingDirectory=$app/current
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=$app/current/abt-sim bridge
+ExecStartPost=/bin/sh -ec 'until test -S /run/abt-bridge/control.sock; do sleep 0.1; done'
+TimeoutStartSec=45
+Restart=on-failure
+RestartSec=4
+RuntimeDirectory=abt-bridge
+RuntimeDirectoryMode=0750
+StateDirectory=abt-bridge
+StateDirectoryMode=0700
+UMask=0007
+LimitCORE=0
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=any
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+InaccessiblePaths=$cfg $state -/run/credentials -/run/abt-sim -/run/abt-vm
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+    # stations.json viene sostituito per rename. Montare in sola lettura
+    # la directory e nascondere le credenziali, i dischi e le importazioni.
+    cat > "$units/abt-observer.service" <<UNIT
+[Unit]
+Description=ABT Simulation Manager - osservazione della rete delle AS
+Requires=abt-setup.service
+After=abt-setup.service abt-bridge.service
+Before=abt-helper.service
+
+[Service]
+User=abt-sim
+Group=abt-sim
+WorkingDirectory=$app/current
+ExecStart=$app/current/abt-sim observe
+Restart=on-failure
+RestartSec=4
+RuntimeDirectory=abt-observer
+RuntimeDirectoryMode=0700
+UMask=0077
+LimitCORE=0
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+RestrictAddressFamilies=AF_PACKET AF_INET AF_INET6 AF_NETLINK AF_UNIX
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+ReadOnlyPaths=$state
+InaccessiblePaths=$cfg -/run/credentials -/run/abt-sim -/run/abt-vm
+InaccessiblePaths=-$state/Vault -$state/Disks -$state/Incoming
+InaccessiblePaths=-$state/gui-access.json -$state/gui-helper.json -$state/helper-access.json
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    chmod 644 "$units"/abt-{bridge,observer}.service
+}
+
 create_units(){
+    create_network_units
     # La directory è creata da PID 1 anche dopo un riavvio a freddo.
     # Nessuna RuntimeDirectory condivisa con abt-helper: arrestarlo non
     # deve rimuovere i canali dei processi che controllano QEMU.
@@ -150,7 +246,7 @@ UNIT
         local extra= after=
         if [[ $part == helper ]]; then
             extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700\nLoadCredential=simulator-vault:/etc/abt-sim/simulator-vault.key'
-            after="${sockets[*]}"
+            after="${network_units[*]} ${sockets[*]}"
         else
             after=abt-helper.service
         fi
@@ -258,11 +354,20 @@ sockets_ready(){
     done
 }
 
+network_ready(){
+    local socket=/run/abt-bridge/control.sock
+    systemctl is-active --quiet abt-bridge.service &&
+        systemctl is-active --quiet abt-observer.service &&
+        [[ -S $socket && ! -L $socket && $(stat -c '%U:%G' "$socket") == abt-bridge:abt-sim ]] &&
+        runuser -u abt-sim -- test -w "$socket"
+}
+
 healthy(){
-    # Verifica i due servizi locali anche se la GUI è collegata a un altro
+    # Verifica i servizi locali anche se la GUI è collegata a un altro
     # Helper. Non occorre leggere la password attiva né pubblicare progetti.
     local result url="https://$(cat /run/abt-address/ip):47891"
     systemctl is-active --quiet abt-helper && systemctl is-active --quiet abt-gui || return 1
+    network_ready || return 1
     sockets_ready || return 1
     result=$(curl -q --noproxy '*' -fsS --max-time 10 --unix-socket /run/abt-sim/helper.sock \
         -H 'Content-Type: application/json' -d '{"op":"health"}' http://localhost/api) || return 1
@@ -290,6 +395,22 @@ check_host(){
     manager=$(systemctl show -p Version --value)
     [[ $manager =~ ^([0-9]+) ]] && (( BASH_REMATCH[1] >= 247 )) ||
         die "Per la chiave del simulatore serve systemd 247 o successivo con LoadCredential."
+}
+
+service_user(){
+    local user=$1 home=$2
+    if ! id "$user" &>/dev/null; then
+        useradd --system --user-group --no-create-home --home-dir "$home" --shell /usr/sbin/nologin "$user"
+    fi
+    [[ $(getent passwd "$user" | cut -d: -f6-7) == "$home:/usr/sbin/nologin" &&
+       $(id -u "$user") != 0 && $(id -g "$user") != 0 && $(id -gn "$user") == "$user" ]] ||
+        die "Account di servizio $user già in uso."
+}
+
+check_directory(){
+    local dir=$1 owner=$2
+    [[ ! -L $dir && ( ! -e $dir || ( -d $dir && $(stat -c '%U:%G' "$dir") == "$owner" ) ) ]] ||
+        die "Proprietario o percorso non valido per $dir."
 }
 
 main(){
@@ -324,8 +445,17 @@ main(){
     elif [[ -z $old || ! -f $units/abt-vm@.socket || ! -f $units/abt-vm@.service ]]; then
         die "Unità abt-vm già in uso o incomplete."
     fi
-    for unit in "${services[@]}" "${templates[@]}"; do
+    for unit in "${services[@]}" "${network_units[@]}" "${templates[@]}"; do
         [[ ! -L $units/$unit ]] || die "Collegamento inatteso: $units/$unit"
+    done
+    for unit in "${network_units[@]}"; do
+        if [[ -e $units/$unit ]]; then
+            [[ -n $old && -f $units/$unit ]] && grep -Fq "ExecStart=$app/current/abt-sim " "$units/$unit" ||
+                die "Servizio già in uso: $unit"
+            previous_network+=("$unit")
+        elif [[ -n $(systemctl show -p FragmentPath --value "$unit" 2>/dev/null || :) ]]; then
+            die "Servizio già in uso: $unit"
+        fi
     done
     work=$(mktemp -d /var/tmp/abt-install.XXXXXXXX)
     trap cleanup EXIT
@@ -341,17 +471,22 @@ main(){
         chmod 755 "$stage" "$stage/abt-sim" "$stage/manager.sh"
         mv -T "$stage" "$dest"
     fi
-    if ! id abt-sim &>/dev/null; then
-        useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin abt-sim
-    fi
-    [[ $(getent passwd abt-sim | cut -d: -f6-7) == "$state:/usr/sbin/nologin" && $(id -u abt-sim) != 0 ]] ||
-        die "Account abt-sim già in uso."
+    service_user abt-sim "$state"
+    service_user abt-bridge /var/lib/abt-bridge
+    [[ $(id -u abt-bridge) != "$(id -u abt-sim)" && $(id -G abt-bridge) == "$(id -g abt-bridge)" ]] ||
+        die "L’account abt-bridge deve essere dedicato al servizio di rete."
+    check_directory /var/lib/abt-bridge abt-bridge:abt-sim
+    check_directory /run/abt-bridge abt-bridge:abt-sim
+    check_directory /run/abt-observer abt-sim:abt-sim
+    check_directory "$state" abt-sim:abt-sim
+    check_directory "$state/Vault" abt-sim:abt-sim
     install -d -m 700 -o abt-sim -g abt-sim "$state"
+    install -d -m 700 -o abt-sim -g abt-sim "$state/Vault"
     install -d -m 750 -o root -g abt-sim "$cfg"
     credentials
     cd /
     runuser -u abt-sim -- "$dest/abt-sim" --self-test </dev/null
-    for unit in "${services[@]}" "${templates[@]}"; do
+    for unit in "${services[@]}" "${network_units[@]}" "${templates[@]}"; do
         [[ ! -f $units/$unit ]] || cp "$units/$unit" "$work/"
     done
     if systemctl is-active --quiet abt-helper.service; then
@@ -366,6 +501,7 @@ main(){
     fi
     switch=1
     if [[ -n $old ]]; then systemctl stop abt-gui abt-helper; else create_setup_unit; fi
+    if ((${#previous_network[@]})); then systemctl stop "${previous_network[@]}"; fi
     # Dopo l’arresto dell’Helper ricontrollare che non abbia salvato altre chiavi.
     vault_key
     ln -sfnT "$dest" "$app/current.next"
@@ -373,10 +509,12 @@ main(){
     ln -sfnT "$app/current/manager.sh" "$tool"
     create_units
     systemctl daemon-reload
-    systemctl enable "${services[@]}"
+    systemctl enable "${network_units[@]}" "${services[@]}"
     if [[ -z $old ]]; then systemctl enable --now abt-setup.service; fi
     systemctl enable --now "${sockets[@]}"
     sockets_ready || die "Verifica delle 25 socket abt-vm fallita."
+    systemctl start "${network_units[@]}"
+    network_ready || die "Verificare abt-bridge, abt-observer e /run/abt-bridge/control.sock."
     systemctl start abt-helper abt-gui
     for attempt in {1..60}; do
         if healthy 2>/dev/null; then
@@ -386,7 +524,7 @@ main(){
         fi
         sleep 1
     done
-    die "Controllo dei servizi fallito. Verificare journalctl -u abt-setup -u abt-helper -u abt-gui."
+    die "Controllo dei servizi fallito. Verificare journalctl -u abt-setup -u abt-bridge -u abt-observer -u abt-helper -u abt-gui."
 }
 
 main "$@"

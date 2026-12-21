@@ -51,6 +51,16 @@ internal static class Program
 
     static async Task<int> Main(string[] args)
     {
+        if(args is ["bridge" or "observe"]) {
+            using var stop=new CancellationTokenSource();
+            using var signal=System.Runtime.InteropServices.PosixSignalRegistration.Create(
+                System.Runtime.InteropServices.PosixSignal.SIGTERM, ctx=>{ctx.Cancel=true; stop.Cancel();});
+            try {
+                if(args[0]=="bridge")await BridgeService.RunAsync(stop.Token);
+                else await BacnetObserver.RunAsync(stop.Token);
+            } catch(OperationCanceledException) when(stop.IsCancellationRequested) { }
+            return 0;
+        }
         if(args is ["vm",var number] && int.TryParse(number,out int tap) &&
             tap is >=1 and <=25 && number==tap.ToString("D2"))return VmHost.Run(tap);
         if(args is ["--self-test"]) {

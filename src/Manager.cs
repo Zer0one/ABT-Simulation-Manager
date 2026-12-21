@@ -380,7 +380,7 @@ internal sealed class Manager:IDisposable
         LanDevice? lan=null;
         if(NetworkOptions.UsesNpcap(store,slot)){
             if(network.Issue!=null)throw new OperatorError(network.Issue);
-            Local.Require(req.Force,"Confermare il collegamento al banco isolato.");
+            Local.Require(req.Force,"Confermare il collegamento alla rete di simulazione.");
             lan=NetworkOptions.RequireOnline(network.DeviceId!);
             Local.Require(!store.Slots.Values.Any(x=>x.Active is {Npcap:true} vm&&vm.DeviceId==lan.Id&&
                 (station.Ip is not (null or "" or "0.0.0.0")&&vm.Ip==station.Ip ||

@@ -16,6 +16,8 @@ La copia contiene i dati delle stazioni, comprese le descrizioni. L’Helper ril
 
 ## Linux x64 · Anteprima
 
+Con **Linux 0.1.6** o con **Windows 0.4.15** collegato a un Helper Linux 0.1.6, apri **Interfacce di rete** per scegliere un bridge Linux già configurato e aggiungere più IPv4 al bridge attivo. Il passaggio sposta le 25 TAP e richiede le AS ferme. Puoi cambiare gli indirizzi a VM accese. Il tooltip mostra l’IP osservato sulla TAP e la spia indica la risposta BACnet. Per collegare ABT Site esterno serve una porta del bridge sulla rete di prova. Leggi [configurazione e limiti](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux#rete-di-simulazione).
+
 Dalla 0.1.5 l’Helper Linux conserva la chiave Siemens per immagine di base, come su Windows. Dopo il primo aggiornamento apri **Chiavi Siemens**, inserisci la chiave e premi **Applica** una volta. Ritroverai lo stato **Configurata** dopo i riavvii. **Pulisci** rimuove la chiave per tutti i modelli della base corrente.
 
 Per installare o aggiornare GUI e Helper su una macchina fisica o virtuale con systemd, esegui nella shell Linux
@@ -56,6 +58,6 @@ Con l’SDK .NET 8 per Windows x64, chiudi il Manager e avvia PowerShell nella c
 .\Distribuzione\Crea-Release.ps1
 ```
 
-Per pubblicare, usa un tag `vX.Y.Z` corrispondente alla versione del progetto e allega `Distribuzione\ABTSimManager-win-x64.zip` alla release GitHub. I test sono nella cartella `Prove`. Le prove che richiedono il simulatore vanno eseguite solo su un banco isolato.
+Per pubblicare, usa un tag `vX.Y.Z` corrispondente alla versione del progetto e allega `Distribuzione\ABTSimManager-win-x64.zip` alla release GitHub. I test sono nella cartella `Prove`. Le prove che richiedono il simulatore vanno eseguite solo su una rete isolata.
 
 Il repository contiene il codice del Manager e gli strumenti di compilazione. Archivi di progetto, immagini Siemens, chiavi, impostazioni utente e dischi delle stazioni restano sul PC dell’operatore.

@@ -8,12 +8,19 @@ using System.Text;
 
 namespace AbtSim;
 
+// Linux condivide codifica e verifica delle risposte. Il vincolo alla scheda
+// e l'identificazione della AS dipendono dal sistema operativo.
+#if ABT_LINUX
+internal static class BacnetWatch
+#else
 // Tutte le modifiche alla cache avvengono sotto il lock del Manager. Le letture UDP
 // sono indipendenti e restituiscono solo un esito, senza trattenere il lock.
 internal sealed class BacnetWatch : IDisposable
+#endif
 {
     internal sealed record Lamp(string State, string Detail);
     internal sealed record Target(string Session, string Device, string Ip, int Instance, int Port, string? GuestMac = null);
+#if !ABT_LINUX
     sealed record Sample(long At, Lamp Outcome,string? SerialNumber=null,bool SerialTried=false);
     sealed class Watch(Target target, long boot)
     {
@@ -105,6 +112,7 @@ internal sealed class BacnetWatch : IDisposable
         return last.Outcome;
     }
 
+#endif
     // Nessun percorso predefinito e nessun broadcast. Solo un host IPv4 dello
     // stesso segmento della TAP assegnata. Scartare rete, broadcast e IP locali.
     internal static bool SameLink(IPAddress local, IPAddress destination, int prefix)
@@ -170,6 +178,7 @@ internal sealed class BacnetWatch : IDisposable
             reply[18..22].SequenceEqual(request[11..15]) && reply[22]==63;
     }
 
+#if !ABT_LINUX
     // MIB_IPNET_ROW2 x64. Leggere solo il vicino appena interrogato sulla
     // scheda scelta evita di attribuire la risposta di una AS fisica alla VM.
     [DllImport("iphlpapi.dll")] static extern uint GetIpNetEntry2([In,Out] byte[] row);
@@ -184,6 +193,7 @@ internal sealed class BacnetWatch : IDisposable
             row.AsSpan(40,6).SequenceEqual(Convert.FromHexString(mac.Replace(":","")));
     }
 
+#endif
     static Lamp Silent(Target target) =>
         new("offline",$"Nessuna risposta BACnet valida da {target.Ip}, istanza {target.Instance}.");
 
@@ -201,6 +211,7 @@ internal sealed class BacnetWatch : IDisposable
         return Silent(target);
     }
 
+#if !ABT_LINUX
     static async Task<string?> ReadSerial(Socket socket,Target target,int index,IPAddress ip,
         byte invoke,CancellationToken cancel)
     {
@@ -270,4 +281,5 @@ internal sealed class BacnetWatch : IDisposable
                 SocketError.ConnectionRefused or SocketError.TimedOut or SocketError.HostUnreachable) { return Result(Silent(target)); }
         catch (Exception) { return Unavailable("Verifica BACnet non disponibile sull’interfaccia assegnata."); }
     }
+#endif
 }

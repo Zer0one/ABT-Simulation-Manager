@@ -82,8 +82,11 @@ internal sealed class Gui : IDisposable
             if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear")
                 return link.IsLocal ? await Send(cmd with {ConnectionId=null}) : LocalOnly();
             if(cmd.Op is "network" or "createTap" or "removeTap"){
-                if(link.IsLocal)return new(false,null,"Il bridge Linux utilizza TAP predisposte dal servizio di rete.",400);
-                return await link.Send(new(cmd.Op,Number:cmd.Number,Revision:cmd.Revision,Mode:cmd.Mode,DeviceId:cmd.DeviceId),cancel);
+                var change=new Request(cmd.Op,Number:cmd.Number,Revision:cmd.Revision,Mode:cmd.Mode,DeviceId:cmd.DeviceId,
+                    Value:cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null);
+                if(!link.IsLocal)return await link.Send(change,cancel);
+                return cmd.Op=="network" ? await Send(change) :
+                    new(false,null,"Le TAP del bridge Linux sono predisposte dal servizio di rete.",400);
             }
             Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin" or "export" or "import",
                 "Comando non disponibile.");

@@ -9,7 +9,8 @@ internal sealed class Engine : IDisposable
 {
     const int Protocol = 3;
     const int PoolSize = 25;
-    const string Bridge = "br-abt";
+    readonly BacnetMonitor bacnet = new();
+    BridgeInfo network = new("br-abt",[],"","In attesa del bridge.",true);
     sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null);
     sealed record Tap(int Number, string Name, string Status, string? Reason,
         string? Owner, string? Project, bool Fixed, string Revision);
@@ -110,6 +111,7 @@ internal sealed class Engine : IDisposable
 
     void Release(string id,VmControl vm)
     {
+        bacnet.Forget(id);
         var slot=slots[id];
         Save(id,slot with {Lease=null,Firmware=vm.Creating&&!File.Exists(Disk(id))?null:slot.Firmware});
         active.Remove(id);
@@ -157,17 +159,17 @@ internal sealed class Engine : IDisposable
         }
     }
 
-    // Il servizio di rete crea le TAP persistenti sul bridge isolato.
-    // L'Helper non dispone di privilegi per creare o spostare interfacce.
-    static string? CheckTap(string name, bool owned)
+    // L'Helper non dispone di privilegi per spostare interfacce.
+    string? CheckTap(string name, bool owned)
     {
+        if(network.Issue!=null)return network.Issue;
         string path = "/sys/class/net/" + name;
         if (!Directory.Exists(path)) return "TAP mancante";
         try {
             string Read(string field) => File.ReadAllText(Path.Combine(path, field)).Trim();
             if ((Convert.ToInt32(Read("tun_flags"), 16) & 2) == 0 ||
-                Read("master/ifindex") != File.ReadAllText($"/sys/class/net/{Bridge}/ifindex").Trim())
-                return "TAP esterna al bridge " + Bridge;
+                Read("master/ifindex") != File.ReadAllText($"/sys/class/net/{network.DeviceId}/ifindex").Trim())
+                return "TAP esterna al bridge " + network.DeviceId;
             if ((Convert.ToInt32(Read("flags"), 16) & 1) == 0)
                 return "TAP disabilitata";
             if (!owned && Read("carrier") != "0") return "TAP già occupata";
@@ -194,7 +196,7 @@ internal sealed class Engine : IDisposable
     }
 
     string Revision(string id, Station s, string state) =>
-        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}");
+        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.Revision}");
 
     string? Reason(SimulationProject project, Station station, string id, Tap[] taps)
     {
@@ -211,9 +213,11 @@ internal sealed class Engine : IDisposable
         if (slot?.Firmware == null && exists) return "Disco privo di associazione verificabile.";
         if (slot?.Firmware != null && !exists) return "Disco AS assente. Recuperarlo o usare Ripristina.";
         if (key.Length == 0) return keyIssue ?? "Chiave della base mancante.";
+        if (network.Issue != null) return network.Issue;
+        if (network.Owns(station.Ip)) return "IP di progetto già assegnato al bridge.";
         if (active.Values.Any(x => (station.Ip != null && x.Station.Ip == station.Ip) ||
             (station.Instance != null && x.Station.Instance == station.Instance)))
-            return "IP o istanza BACnet già in uso sul banco.";
+            return "IP o istanza BACnet già in uso sulla rete di simulazione.";
         if (slot?.Pin is int n) return taps[n-1].Reason;
         return taps.Any(t => t.Status == "free") ? null : "Nessuna TAP libera.";
     }
@@ -229,12 +233,14 @@ internal sealed class Engine : IDisposable
             var slot = slots.GetValueOrDefault(id);
             string state = vm?.State ?? "stopped";
             string? reason = Reason(project, s, id, taps);
+            var lamp=bacnet.Read(id,state,slot?.Lease?.Token,
+                vm!=null && taps[vm.Tap-1].Reason==null ? Name(vm.Tap) : null,
+                network.DeviceId,vm?.Station??s);
             return new {
                 s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason,
                 pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
-                mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=(string?)null, serialNumber=(string?)null,
-                bacnet=vm == null ? "off" : state == "paused" ? "paused" : "unavailable",
-                bacnetDetail=vm == null ? null : "Risposta BACnet non verificata sul bridge Linux.",
+                mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=lamp.CurrentIp, serialNumber=lamp.SerialNumber,
+                bacnet=lamp.State, bacnetDetail=lamp.Detail,
                 revision=Revision(id, s, state), forceStop=false, recovery, npcap=false, mode="tap",
                 canStart=vm == null && reason == null,
                 canReset=!recovery && vm == null && slot?.Firmware != null,
@@ -244,8 +250,6 @@ internal sealed class Engine : IDisposable
         var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision, issue=keyIssue};
         var installed = models.Select(model => new {model, required=true, configured, bootTested=false}).ToArray();
         var storage = new {path=Local.Root, defaultPath=Local.Root, revision=keyRevision, busy=active.Count != 0};
-        var network = new {mode="tap", deviceId=(string?)null, deviceName=Bridge, devices=Array.Empty<object>(),
-            revision=Local.Hash(Bridge), issue=(string?)null, users=Array.Empty<object>()};
         if (remote) shared.Publish(project);
         return new {platform="linux",projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
             stations=rows, taps, models=installed, image, storage, network, remoteProject=remote ? null : shared.Description()};
@@ -271,6 +275,21 @@ internal sealed class Engine : IDisposable
 
     object? Dispatch(Request req, bool remote)
     {
+        if(req.Op=="network"){
+            Local.Require(req.Mode is "bridge" or "addressAdd" or "addressRemove","Modalità di rete non disponibile su Linux.");
+            if(req.Mode=="bridge")CheckIdle();
+            if(req.Mode=="addressAdd"){
+                string? address=req.Value?.Split('/')[0];
+                Local.Require(!active.Values.Any(vm=>vm.Station.Ip==address),"Questo IPv4 appartiene a una AS attiva.");
+            }
+            network=BridgeControl.Query(new(req.Mode!,req.DeviceId,req.Value,req.Revision));
+            foreach(var session in active.Keys)bacnet.Forget(session);
+            return new {network.Revision};
+        }
+        if(req.Op is "status" or "start" or "pin" or "reset"){
+            network=BridgeControl.Query();
+            if(active.Count!=0)network=network with{Busy=true};
+        }
         string? viewId = null;
         if (SimulationProject.IsRemote(req.ProjectId)) {
             Local.Require(!remote && req.Snapshot == null, "Questa vista è disponibile solo nella GUI locale.");
@@ -326,6 +345,7 @@ internal sealed class Engine : IDisposable
             },"Comando non disponibile con la AS attiva.");
             try{
                 vm.Act(req.Op);
+                bacnet.Forget(id);
                 if(vm.State=="stopped")Release(id,vm);
             }finally{changes[id]=NewRevision();}
             return null;
@@ -373,6 +393,7 @@ internal sealed class Engine : IDisposable
     {
         lock (gate) {
             closed = true;
+            bacnet.Dispose();
             key = "";
             // Il solo comando Ferma termina una AS. I controllori mantengono
             // le socket QMP quando questo processo viene sostituito.

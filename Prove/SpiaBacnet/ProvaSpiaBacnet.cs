@@ -57,6 +57,9 @@ internal static class ProvaSpiaBacnet
             }
             Console.WriteLine($"OK  {verifiche} verifiche della spia BACnet, inclusa la sequenza online, busy, online");
             VerificaSeriale();
+#if ABT_LINUX
+            ProvaMonitor.Verifica();
+#endif
             return 0;
         }catch(Exception e){
             Console.Error.WriteLine(e.Message);

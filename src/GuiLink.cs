@@ -112,7 +112,8 @@ internal sealed class GuiLink
                 if(broken)return Task.FromResult(new Answer(false,null,"Riconfigura il collegamento dell’Helper.",503));
                 if(!settings.Remote)return Channels.Call<Answer>(Channels.Main,r,timeoutMs,null,connectMs);
                 Local.Require(HelperAccess.Permitted(r.Op),"Operazione disponibile solo nella GUI locale.");
-                return RemoteTransport.Call(settings.Endpoint!,r with{Protocol=HelperAccess.Protocol,Value=null},cancel);
+                string? address=r.Op=="network" && r.Mode is "addressAdd" or "addressRemove" ? r.Value : null;
+                return RemoteTransport.Call(settings.Endpoint!,r with{Protocol=HelperAccess.Protocol,Value=address},cancel);
             }
 
             // Il browser non può fornire direttamente le stazioni da simulare.

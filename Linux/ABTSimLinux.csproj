@@ -3,7 +3,8 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>abt-sim</AssemblyName>
-    <Version>0.1.5</Version>
+    <Version>0.1.6</Version>
+    <DefineConstants>$(DefineConstants);ABT_LINUX</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <DebugType>none</DebugType>
@@ -14,6 +15,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../src/Projects.cs;../src/SimulationProject.cs;../src/ModelCatalog.cs;../src/RuntimePackage.cs" />
     <Compile Include="../src/RemoteProjectCache.cs" />
+    <Compile Include="../src/BacnetWatch.cs;../src/GuestAddress.cs" />
     <EmbeddedResource Include="../ABTSimulationManager.ico" LogicalName="icon.ico" />
     <EmbeddedResource Include="Web/*" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>

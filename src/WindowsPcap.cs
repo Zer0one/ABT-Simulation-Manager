@@ -76,7 +76,7 @@ internal sealed class WindowsPcap : ISwitchWire
             wire=Open(name,false);
             local=Open(name,false);
             Local.Require(pcap_setmode(wire,ClearSendToRx)==0 && pcap_setmode(local,SendToRx)==0,
-                "Il driver Npcap non supporta la consegna separata a Windows e al banco.");
+                "Il driver Npcap non supporta la consegna separata a Windows e alla rete di simulazione.");
             Local.Require(pcap_setnonblock(input,1,new byte[256])==0,
                 "Impossibile inizializzare la lettura Npcap.");
             sender=Task.Run(async()=>{
