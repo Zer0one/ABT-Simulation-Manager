@@ -1113,6 +1113,11 @@
     return ref;
   }
 
+  function currentIpText(station) {
+    if (station.state !== 'running' || !connected()) return '—';
+    return station.currentIp || 'In attesa';
+  }
+
   function serialText(station) {
     if (station.serialNumber) return station.serialNumber;
     // Prima dell’Assign il simulatore usa gli ultimi quattro byte del MAC iniziale.
@@ -1133,6 +1138,7 @@
     tip.id = 'network-' + index;
     for (const [label, value, css] of [
       ['IP di progetto', station.ip || 'Non indicato'],
+      ['IP attuale', currentIpText(station), 'station-current-ip'],
       ['Device Instance', station.instance ?? 'Non indicata'],
       ['Seriale', serialText(station), 'station-serial'],
       ['MAC della VM', station.mac?.toUpperCase() || 'Non disponibile']
@@ -1164,12 +1170,15 @@
     return withTip(el('div', 'bacnet-ref'), trigger, tip);
   }
 
-  // Aggiorna il seriale in posizione senza chiudere il tooltip o cambiare il focus.
-  function updateSerial(row, station) {
+  // Aggiorna i dati rilevati senza chiudere il tooltip o cambiare il focus.
+  function updateStationTip(row, station) {
+    const ip = row.querySelector('.station-current-ip').lastElementChild;
     const serial = row.querySelector('.station-serial').lastElementChild;
-    const value = serialText(station);
-    if (serial.textContent === value) return;
-    serial.textContent = value;
+    const nextIp = currentIpText(station);
+    const nextSerial = serialText(station);
+    if (ip.textContent === nextIp && serial.textContent === nextSerial) return;
+    if (ip.textContent !== nextIp) ip.textContent = nextIp;
+    if (serial.textContent !== nextSerial) serial.textContent = nextSerial;
     positionStationTip(serial.closest('.net-tip'));
   }
 
@@ -1179,7 +1188,7 @@
     for (const light of get('station-list').querySelectorAll('.bacnet-light')) {
       const row = light.closest('[data-station]');
       const station = byId.get(row.dataset.station);
-      if (station) updateSerial(row, station);
+      if (station) updateStationTip(row, station);
       const expired = bacnetExpired && station?.state === 'running';
       const code = connected() && !expired && Object.hasOwn(bacnetStatus, station?.bacnet) ? station.bacnet : 'unavailable';
       const [label, fallback] = bacnetStatus[code];
@@ -1197,8 +1206,8 @@
     }
   }
 
-  // Una risposta BACnet non invalida la conferma di un comando sulla VM.
-  function stationSnapshot({ bacnet, bacnetDetail, serialNumber, ...station }) {
+  // Le letture di rete non invalidano la conferma di un comando sulla VM.
+  function stationSnapshot({ bacnet, bacnetDetail, serialNumber, currentIp, ...station }) {
     return station;
   }
 
@@ -1719,7 +1728,7 @@
 
   function hint() {
     const hints = {
-      stations: 'Passa sul nome della AS per vedere IP di progetto, Device Instance, seriale e MAC. Assign e Load restano in ABT Site.',
+      stations: 'Passa sul nome della AS per vedere IP di progetto, IP attuale, Device Instance, seriale e MAC. Assign e Load restano in ABT Site.',
       interfaces: 'Ogni TAP fissa è riservata a una AS. Più AS possono condividere Npcap.',
       keys: remote() ? 'Chiavi e pacchetto del simulatore sono disponibili solo in modalità Locale.' :
         'Premi Invio o esci dal campo per applicare le modifiche a tutti i modelli collegati.'

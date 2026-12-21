@@ -37,6 +37,7 @@ internal static partial class ProvaSwitch
         try {
             ProvaSegmentazione();
             if(args.Length!=0)return 0;
+            ProvaIndirizzi();
             var banco=new BancoFittizio();
             var server=new SwitchHost((id,mac)=>{
                 Verifica(id==Scheda.Id&&mac==Windows,"Interfaccia errata");
@@ -48,6 +49,14 @@ internal static partial class ProvaSwitch
                     void NessunaCopia()=>Verifica(!a.AltriDati()&&!b.AltriDati()&&banco.Output.Count==0,"Copia aggiuntiva o disconnessione");
                     Verifica(Volatile.Read(ref banco.Mac).Order().SequenceEqual(new[]{A,B}),"Filtro MAC inatteso");
                     var ab=Frame(A,B);a.Invia(ab);b.Ricevuto(ab);NessunaCopia();
+                    var annuncio=Arp(A,"192.0.2.10");a.Invia(annuncio);
+                    b.Ricevuto(annuncio);banco.Ricevuto(annuncio,true);banco.Ricevuto(annuncio,false);
+                    Verifica(a.Ip=="192.0.2.10"&&b.Ip==null,"Indirizzo ARP non isolato per AS");
+                    var ipB=Ipv4(B,A,"192.0.2.11");b.Invia(ipB);a.Ricevuto(ipB);NessunaCopia();
+                    Verifica(a.Ip=="192.0.2.10"&&b.Ip=="192.0.2.11","Indirizzo del destinatario alterato");
+                    a.Invia(Ipv4(B,A,"192.0.2.99"));NessunaCopia();
+                    Verifica(a.Ip=="192.0.2.10"&&b.Ip=="192.0.2.11","Accettato MAC di altra AS");
+                    Console.WriteLine("OK  IP attuale separato per porta QEMU e frame inalterati");
                     var win=Frame(Windows,B);banco.Input.Enqueue(win);b.Ricevuto(win);NessunaCopia();
                     var locale=Frame(B,Windows);b.Invia(locale);banco.Ricevuto(locale,true);NessunaCopia();
                     var esterno=Frame(A,Banco);a.Invia(esterno);banco.Ricevuto(esterno,false);NessunaCopia();
@@ -131,6 +140,7 @@ internal static partial class ProvaSwitch
             return dati;
         }
     
+        public string? Ip=>porta.CurrentIp;
         public void Invia(byte[] dati) => Scrivi(latoTerminale, dati);
         public void Ricevuto(byte[] atteso) => Verifica(Leggi(latoTerminale).SequenceEqual(atteso),"Frame alterato");
         public bool AltriDati() => latoTerminale.Client.Poll(80000, SelectMode.SelectRead);

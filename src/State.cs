@@ -31,6 +31,7 @@ internal sealed class Session
     public string? NetworkName{get;set;}
     public bool Npcap{get;set;}
     [System.Text.Json.Serialization.JsonIgnore] public string? LinkIssue{get;set;}
+    [System.Text.Json.Serialization.JsonIgnore] public string? CurrentIp{get;set;}
     [System.Text.Json.Serialization.JsonIgnore] public string? SerialNumber{get;set;}
     public bool ForceStop{get;set;}
     public string DeviceId{get;set;}="";

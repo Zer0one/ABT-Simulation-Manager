@@ -18,12 +18,16 @@ internal sealed class SwitchConnection : IDisposable
     readonly CancellationTokenSource stop=new();
     TcpClient? client;
     Task? relay;
+    readonly GuestAddress address;
+    internal string? CurrentIp=>Issue==null ? address.Read(Environment.TickCount64) : null;
+    internal void ClearAddress()=>address.Clear();
     internal int Port=>((IPEndPoint)listener.LocalEndpoint).Port;
     internal string? Issue=>relay?.IsCompleted==true?"Collegamento Npcap interrotto. Fermare e riavviare la AS.":null;
 
-    SwitchConnection(NamedPipeClientStream pipe)
+    SwitchConnection(NamedPipeClientStream pipe,string mac)
     {
         this.pipe=pipe;
+        address=new GuestAddress(mac);
         listener.Start(1);
     }
 
@@ -45,7 +49,7 @@ internal sealed class SwitchConnection : IDisposable
             Channels.Send(pipe,new SwitchHost.Join(id,adapter.Mac),timeout.Token).GetAwaiter().GetResult();
             var reply=Channels.Read<Answer>(pipe,timeout.Token).GetAwaiter().GetResult();
             Local.Require(reply.Ok,reply.Error??"Collegamento allo switch non riuscito.");
-            return new SwitchConnection(pipe);
+            return new SwitchConnection(pipe,Firmware.Mac(id));
         } catch { pipe.Dispose(); throw; }
     }
 
@@ -90,11 +94,26 @@ internal sealed class SwitchConnection : IDisposable
         relay=Relay(client.GetStream(),pipe,stop.Token);
     }
 
-    static async Task Relay(NetworkStream stream,NamedPipeClientStream pipe,CancellationToken cancel)
+    async Task FromQemu(Stream stream,Stream pipe,CancellationToken cancel)
+    {
+        // Il prefisso e il frame passano inalterati. Il MAC va verificato
+        // solo sul traffico uscente dalla VM, mai sulle risposte della LAN.
+        var buffer=new byte[4+65535];
+        while(true){
+            await stream.ReadExactlyAsync(buffer.AsMemory(0,4),cancel);
+            int n=BinaryPrimitives.ReadInt32BigEndian(buffer);
+            if(n is <14 or >65535)throw new InvalidDataException();
+            await stream.ReadExactlyAsync(buffer.AsMemory(4,n),cancel);
+            address.Observe(buffer.AsSpan(4,n),Environment.TickCount64);
+            await pipe.WriteAsync(buffer.AsMemory(0,4+n),cancel);
+        }
+    }
+
+    async Task Relay(NetworkStream stream,NamedPipeClientStream pipe,CancellationToken cancel)
     {
         // La pipe trasporta gli stessi frame con prefisso a quattro byte di QEMU.
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        var tx=stream.CopyToAsync(pipe,32768,lifetime.Token);
+        var tx=FromQemu(stream,pipe,lifetime.Token);
         var rx=pipe.CopyToAsync(stream,32768,lifetime.Token);
         try {await Task.WhenAny(tx,rx);}
         finally {
