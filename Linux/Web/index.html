@@ -206,7 +206,7 @@
         <div class="bar" id="key-heading">
           <div>
             <h2>Chiave comune dei simulatori</h2>
-            <p class="sub" id="key-scope">L’Helper conserva la chiave in memoria fino al riavvio del servizio o a una nuova importazione.</p>
+            <p class="sub" id="key-scope">L’Helper salva la chiave cifrata per ogni immagine di base. La riutilizza dopo il riavvio e quando reimporti la stessa base.</p>
           </div>
         </div>
         <div id="key-list" hidden>
@@ -221,7 +221,8 @@
               <button type="submit" id="save-key" class="accent" disabled>Applica</button>
               <button type="button" id="clear-key" disabled>Pulisci</button>
             </form>
-            <p class="sub" id="key-note">Pulisci elimina la chiave per tutti i modelli collegati.</p>
+            <p class="sub" id="key-note"><span class="warn" id="key-issue" role="alert"></span>
+              Applica salva o sostituisce la chiave. Pulisci la elimina per tutti i modelli collegati a questa base.</p>
           </div>
           <div id="model-list"></div>
         </div>

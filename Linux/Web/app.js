@@ -163,7 +163,7 @@
     });
     const readOnly = !canAct() || !local() || !data.image?.available;
     keyEntry.disabled = get('save-key').disabled = readOnly;
-    get('clear-key').disabled = readOnly || !data.image?.configured;
+    get('clear-key').disabled = readOnly || !(data.image?.configured || data.image?.issue);
     if (dialog.open) get('confirm').disabled = !canAct();
     networkControls();
   }
@@ -1357,6 +1357,7 @@
     keyEntry.value = '';
     get('image-name').textContent = '';
     get('key-status').replaceChildren();
+    get('key-issue').textContent = '';
     get('model-list').replaceChildren();
     keysSignature = null;
   }
@@ -1367,11 +1368,11 @@
     const value = keyEntry.value;
     keyEntry.value = '';
     perform({ op: 'keySet', imageId: data.image.id, revision: data.image.revision, value },
-      'Configurazione della chiave…', 'Chiave configurata.');
+      'Salvataggio della chiave…', 'Chiave salvata per questa base.');
   });
 
   get('clear-key').addEventListener('click', () => {
-    if (!local() || !canAct() || !data.image?.configured) return;
+    if (!local() || !canAct() || !data.image?.available || !(data.image.configured || data.image.issue)) return;
     keyEntry.value = '';
     perform({ op: 'keyClear', imageId: data.image.id, revision: data.image.revision },
       'Rimozione della chiave…', 'Chiave rimossa.');
@@ -1417,7 +1418,9 @@
     clearKeys();
     keysSignature = signature;
     get('image-name').textContent = image?.available ? image.name : 'Da importare';
+    get('key-issue').textContent = image?.issue || '';
     get('key-status').replaceChildren(image?.configured ? state('Configurata', 'good') :
+      image?.issue ? state('Chiave illeggibile', 'warn') :
       state(image?.available ? 'Chiave mancante' : 'Simulatore assente', 'warn'));
     keyEntry.placeholder = image?.configured ? 'Nuova chiave' : 'Inserisci la chiave';
     get('model-list').replaceChildren(imageModels());

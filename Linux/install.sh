@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.4
-digest=c744913bfb84fffb2b1b24f2b3aeed38e78ada0061a3658c32d8a61abc2118f4
+version=0.1.5
+digest=e08a2366b0858750e2d1d18cd1ed94048212b56e0304c409ecc7c3bbdad4b0f8
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -149,7 +149,7 @@ UNIT
     for part in helper gui; do
         local extra= after=
         if [[ $part == helper ]]; then
-            extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700'
+            extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700\nLoadCredential=simulator-vault:/etc/abt-sim/simulator-vault.key'
             after="${sockets[*]}"
         else
             after=abt-helper.service
@@ -210,6 +210,38 @@ credentials(){
     done
 }
 
+vault_key_valid(){
+    [[ -f $1 && ! -L $1 && $(stat -c '%u:%g:%a:%s' "$1") == 0:0:600:32 ]]
+}
+
+vault_key()(
+    local file=$cfg/simulator-vault.key tmp
+    [[ ! -L $cfg ]] || die "Directory di configurazione non valida."
+    if [[ -e $file || -L $file ]]; then
+        vault_key_valid "$file" ||
+            die "Chiave di protezione non valida. Sono richiesti un file di 32 byte, root:root e permessi 0600."
+        exit 0
+    fi
+    [[ ! -L $state/Vault && ( ! -e $state/Vault || -d $state/Vault ) ]] ||
+        die "Directory delle chiavi del simulatore non valida."
+    shopt -s nullglob dotglob
+    local saved=("$state"/Vault/*.json)
+    ((${#saved[@]} == 0)) ||
+        die "Chiave di protezione mancante. Ripristinare $file dal backup per leggere le chiavi già salvate."
+    [[ ${1:-} != check ]] || exit 0
+
+    # Il file completo diventa visibile in un solo passo. ln senza -f
+    # impedisce di sostituire una chiave creata nel frattempo.
+    umask 077
+    tmp=$(mktemp "$cfg/.simulator-vault.key.XXXXXXXX")
+    trap 'rm -f -- "$tmp"' EXIT
+    openssl rand -out "$tmp" 32 || die "Generazione della chiave di protezione non riuscita."
+    chown root:root "$tmp"
+    chmod 600 "$tmp"
+    vault_key_valid "$tmp" || die "Chiave di protezione incompleta."
+    ln -T -- "$tmp" "$file" || die "Pubblicazione della chiave di protezione non riuscita."
+)
+
 socket_directory(){
     [[ -d $vm_dir && ! -L $vm_dir && $(stat -c '%u:%g:%a' "$vm_dir") == 0:0:755 ]]
 }
@@ -254,6 +286,10 @@ check_host(){
     getconf GNU_LIBC_VERSION >/dev/null 2>&1 || die "Questo pacchetto richiede glibc."
     ! command -v pveversion >/dev/null || die "Usare una VM o una macchina dedicata. Installazione sul nodo Proxmox esclusa."
     [[ -d /run/systemd/system ]] || die "È necessario systemd."
+    local manager
+    manager=$(systemctl show -p Version --value)
+    [[ $manager =~ ^([0-9]+) ]] && (( BASH_REMATCH[1] >= 247 )) ||
+        die "Per la chiave del simulatore serve systemd 247 o successivo con LoadCredential."
 }
 
 main(){
@@ -264,10 +300,11 @@ main(){
     exec 9>/run/abt-install.lock
     flock -n 9 || die "Installazione già in corso."
     local dest=$app/$version-${digest:0:12}
+    vault_key check
     if [[ -L $app/current ]]; then
         old=$(readlink "$app/current")
         [[ $old == "$app/"* && -x $old/abt-sim ]] || die "Installazione precedente non riconosciuta."
-        if [[ $old == "$dest" ]] && healthy 2>/dev/null; then finish; return; fi
+        if [[ $old == "$dest" ]] && vault_key_valid "$cfg/simulator-vault.key" && healthy 2>/dev/null; then finish; return; fi
         [[ $(readlink "$tool") == "$app/current/manager.sh" ]] || die "Percorso abt-manager non riconosciuto."
         systemctl is-active --quiet abt-setup.service ||
             die "abt-setup non è attivo. Verificare la rete di simulazione prima di aggiornare."
@@ -329,6 +366,8 @@ main(){
     fi
     switch=1
     if [[ -n $old ]]; then systemctl stop abt-gui abt-helper; else create_setup_unit; fi
+    # Dopo l’arresto dell’Helper ricontrollare che non abbia salvato altre chiavi.
+    vault_key
     ln -sfnT "$dest" "$app/current.next"
     mv -Tf "$app/current.next" "$app/current"
     ln -sfnT "$app/current/manager.sh" "$tool"

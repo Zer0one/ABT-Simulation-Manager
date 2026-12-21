@@ -16,6 +16,8 @@ La copia contiene i dati delle stazioni, comprese le descrizioni. L’Helper ril
 
 ## Linux x64 · Anteprima
 
+Dalla 0.1.5 l’Helper Linux conserva la chiave Siemens per immagine di base, come su Windows. Dopo il primo aggiornamento apri **Chiavi Siemens**, inserisci la chiave e premi **Applica** una volta. Ritroverai lo stato **Configurata** dopo i riavvii. **Pulisci** rimuove la chiave per tutti i modelli della base corrente.
+
 Per installare o aggiornare GUI e Helper su una macchina fisica o virtuale con systemd, esegui nella shell Linux
 
 ```bash

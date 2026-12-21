@@ -23,6 +23,7 @@ internal sealed class Engine : IDisposable
     readonly string disks = Path.Combine(Local.Root, "Disks");
     string[] models = [];
     string firmware = "", imageId = "", key = "", keyRevision = NewRevision();
+    string? keyIssue;
     bool closed;
 
     static string NewRevision() => Guid.NewGuid().ToString("N");
@@ -67,6 +68,7 @@ internal sealed class Engine : IDisposable
     void ReloadRuntime()
     {
         key = "";
+        keyIssue = null;
         keyRevision = NewRevision();
         imageId = firmware = "";
         models = [];
@@ -75,6 +77,11 @@ internal sealed class Engine : IDisposable
         imageId = RuntimeStore.BaseHash;
         firmware = Local.Hash(imageId + "/" + Local.FileHash(RuntimeStore.Kernel));
         models = installed;
+        // L'errore blocca solo i nuovi avvii. Le sessioni esistenti restano gestibili.
+        try { key = SimulatorVault.Load(imageId); }
+        catch (Exception) {
+            keyIssue = "Chiave salvata illeggibile. Verificare la configurazione dell’Helper o reinserire la chiave.";
+        }
     }
 
     void Save(string id, Slot slot)
@@ -203,7 +210,7 @@ internal sealed class Engine : IDisposable
         bool exists = File.Exists(Disk(id));
         if (slot?.Firmware == null && exists) return "Disco privo di associazione verificabile.";
         if (slot?.Firmware != null && !exists) return "Disco AS assente. Recuperarlo o usare Ripristina.";
-        if (key.Length == 0) return "Chiave della base mancante.";
+        if (key.Length == 0) return keyIssue ?? "Chiave della base mancante.";
         if (active.Values.Any(x => (station.Ip != null && x.Station.Ip == station.Ip) ||
             (station.Instance != null && x.Station.Instance == station.Instance)))
             return "IP o istanza BACnet già in uso sul banco.";
@@ -234,7 +241,7 @@ internal sealed class Engine : IDisposable
                 canExport=false, canImport=false
             };
         }).ToArray();
-        var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision};
+        var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision, issue=keyIssue};
         var installed = models.Select(model => new {model, required=true, configured, bootTested=false}).ToArray();
         var storage = new {path=Local.Root, defaultPath=Local.Root, revision=keyRevision, busy=active.Count != 0};
         var network = new {mode="tap", deviceId=(string?)null, deviceName=Bridge, devices=Array.Empty<object>(),
@@ -249,7 +256,7 @@ internal sealed class Engine : IDisposable
         if (req.Protocol != 0 && req.Protocol != Protocol)
             return new(false,null,"Versione del protocollo incompatibile.",409);
         if (req.Op == "hello") return new(true,new {protocol=Protocol});
-        if (req.Protocol != 0 && req.Op is "keySet" or "keyClear")
+        if ((remote || req.Protocol != 0) && req.Op is "keySet" or "keyClear")
             return new(false,null,"Chiave configurabile solo dalla GUI locale.",403);
         if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
         try {
@@ -281,7 +288,12 @@ internal sealed class Engine : IDisposable
             string value = req.Op == "keyClear" ? "" : req.Value ?? throw new OperatorError("Valore assente.");
             Local.Require(value.Length == 0 || (!string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl)
                 && Encoding.UTF8.GetByteCount(value) <= 2560), "Valore non valido.");
+            try { SimulatorVault.Save(imageId, value); }
+            catch (Exception) {
+                throw new OperatorError("Impossibile aggiornare la chiave salvata. Verificare il servizio e i permessi dell’Helper.");
+            }
             key = value;
+            keyIssue = null;
             keyRevision = NewRevision();
             return new {revision=keyRevision};
         }

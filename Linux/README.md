@@ -11,7 +11,7 @@ curl -fsSL https://raw.githubusercontent.com/Zer0one/ABT-Simulation-Manager/main
 sudo abt-manager access
 ```
 
-Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e salvarlo localmente prima di eseguirlo. Richiede una macchina Linux x86_64 con glibc, systemd, TUN/TAP, IPv4 di gestione e una rotta predefinita. L’installazione diretta sul nodo Proxmox è esclusa.
+Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e salvarlo localmente prima di eseguirlo. Richiede una macchina Linux x86_64 con glibc, [systemd 247 o successivo con LoadCredential](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials), TUN/TAP, IPv4 di gestione e una rotta predefinita. L’installazione diretta sul nodo Proxmox è esclusa.
 
 - Su Debian lo script installa da APT le dipendenze mancanti. Il collaudo completo dei servizi è stato eseguito su Debian 12. Su Debian 13 sono stati controllati i pacchetti e provati separatamente i binari QEMU 10.0.13 con dati sintetici.
 - Su altre distribuzioni con systemd prepara prima Bash, curl, certificati CA, OpenSSL, ICU, zlib, libstdc++, tar, coreutils, util-linux, useradd e iproute2. Servono `/usr/bin/7z`, `/usr/bin/qemu-img` e `/usr/bin/qemu-system-arm` con TCG e macchina `virt-2.8`. Queste distribuzioni restano da collaudare.
@@ -19,7 +19,7 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 
 ## Aggiornamento con AS in funzione
 
-L’installer sostituisce GUI e Helper senza riavviare il bridge e i servizi delle VM. Mantieni attive anche le AS in pausa. A installazione conclusa, ricarica la GUI. Puoi ritrovare le macchine nel progetto o in **Sessioni e riserve**. La chiave della base è mantenuta solo in memoria dall’Helper. Dopo un riavvio reinseriscila per avviare altre AS. Le AS già attive restano gestibili.
+L’installer sostituisce GUI e Helper senza riavviare il bridge e i servizi delle VM. Mantieni attive anche le AS in pausa. A installazione conclusa, ricarica la GUI. Puoi ritrovare le macchine nel progetto o in **Sessioni e riserve**. Se provieni dalla 0.1.4 o da una versione precedente, inserisci la chiave della base una volta in **Chiavi Siemens** e premi **Applica**. Le versioni precedenti la conservavano solo in memoria.
 
 Ogni TAP ha un canale locale di systemd, da `abt-vm@01.socket` ad `abt-vm@25.socket`. Un servizio dedicato parte su richiesta e controlla QEMU tramite QMP. Il servizio resta in esecuzione fino alla chiusura della VM. L’Helper registra l’identità della sessione prima dell’avvio. Dopo un’interruzione riprende il controllo solo se il servizio conferma l’identità. In caso di timeout la TAP e il disco rimangono riservati.
 
@@ -32,9 +32,15 @@ La GUI parte automaticamente al boot, anche senza desktop. Dalla versione 0.1.1 
 Gli aggiornamenti mantengono le credenziali esistenti. Se provieni dalla 0.1.0, l’utente rimane `abt` con la password già assegnata. L’accesso remoto diretto all’Helper resta disabilitato finché non viene associata una GUI remota.
 
 1. Esegui `sudo abt-manager access` sul server. Apri nel browser l’URL indicato, confronta l’impronta del certificato autofirmato e usa le credenziali iniziali o quelle personalizzate. Riserva un IP stabile.
-2. Con l’Helper locale, in **Chiavi Siemens** importa il file `.abtruntime` esportato dalla GUI Windows. Linux installa soltanto base, kernel e catalogo del simulatore, scartando i binari Windows. Inserisci la chiave della base. Resta in memoria fino al riavvio dell’Helper o alla successiva importazione.
+2. Con l’Helper locale, in **Chiavi Siemens** importa il file `.abtruntime` esportato dalla GUI Windows. Linux installa soltanto base, kernel e catalogo del simulatore, scartando i binari Windows. Inserisci la chiave della base e premi **Applica**. Quando la GUI mostra **Configurata**, il campo rimane vuoto.
 3. Apri un file `.ABTArchive` con **Apri archivio** oppure scegli **Progetto aperto sulla GUI remota** nel selettore **Progetto**. La versione Linux non cerca cartelle di ABT Site. Il server conserva le informazioni delle stazioni dell’ultimo progetto e rimuove l’archivio temporaneo. Lo stesso file ritrova i suoi dischi anche se cambia nome. Un archivio con contenuto diverso identifica un nuovo progetto.
 4. Avvia una stazione con assegnazione automatica o prenota una TAP. **Sessioni e riserve** permette di gestire le simulazioni rimaste aperte quando cambi progetto. **Ripristina** elimina il disco differenziale della singola AS ferma.
+
+### Chiave del simulatore
+
+Dalla 0.1.5 l’Helper conserva una chiave per immagine di base. La riutilizza per tutti i modelli collegati anche dopo un riavvio, un aggiornamento o una nuova importazione della stessa base. Una base diversa ha una voce separata. **Pulisci** rimuove la voce della base corrente. Le AS già attive rimangono gestibili.
+
+Il salvataggio usa [AES-GCM di .NET](https://learn.microsoft.com/dotnet/api/system.security.cryptography.aesgcm) in `/var/lib/abt-sim/Vault`. L’installer genera una sola volta il segreto di protezione in `/etc/abt-sim/simulator-vault.key` con permessi `0600` e proprietario root. systemd lo fornisce all’Helper. Per un ripristino completo conserva anche questo file in un backup protetto, separato dai dati. Il solo archivio `.abtruntime` non trasferisce le chiavi. Se la voce è illeggibile, verifica il backup e i permessi prima di sostituirla o cancellarla.
 
 ### Collegare GUI e Helper
 
