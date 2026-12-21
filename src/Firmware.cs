@@ -165,14 +165,24 @@ internal sealed partial class Guest:IDisposable
             while(!connection.IsCompleted){
                 if(process.WaitForExit(30))throw new OperatorError(exitReason);
             }
-            connection.GetAwaiter().GetResult();
+            try{connection.GetAwaiter().GetResult();}
+            catch(OperationCanceledException) when(timeout.IsCancellationRequested){
+                throw new OperatorError("QEMU non ha aperto il canale di avvio entro 20 secondi.");
+            }
             Local.Require(GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var pid)&&pid==process.Id,"Destinatario della chiave non valido.");
             var key=Vault.GetBytes();
             try{
                 Local.Require(key.Length!=0,"Inserire la chiave del simulatore.");
                 pipe.Write(key);pipe.Flush();pipe.WaitForPipeDrain();
             }finally{CryptographicOperations.ZeroMemory(key);pipe.Dispose();}
-            var hello=Read(timeout.Token);
+            // Il canale si apre subito. La preparazione del disco precede il
+            // saluto QMP e deve avere un limite indipendente dalla connessione.
+            using var greeting=new CancellationTokenSource(TimeSpan.FromSeconds(StartupTimeouts.QmpSeconds));
+            JsonElement hello;
+            try{hello=Read(greeting.Token);}
+            catch(OperationCanceledException) when(greeting.IsCancellationRequested){
+                throw new OperatorError($"QEMU non ha risposto al primo contatto QMP entro {StartupTimeouts.QmpSeconds} secondi. Verificare CPU e disco dell’Host.");
+            }
             Local.Require(hello.TryGetProperty("QMP",out _),"Monitor QMP non disponibile.");
             Execute("qmp_capabilities",10000);
         }catch{
@@ -190,7 +200,11 @@ internal sealed partial class Guest:IDisposable
         var id=Guid.NewGuid().ToString("N");
         stdin.WriteLine(JsonSerializer.Serialize(new{execute=command,id,arguments=arguments??new{}}));
         while(true){
-            var obj=Read(cts.Token);
+            JsonElement obj;
+            try{obj=Read(cts.Token);}
+            catch(OperationCanceledException) when(cts.IsCancellationRequested){
+                throw new OperatorError($"QEMU non ha risposto al comando QMP {command} entro {timeout/1000} secondi.");
+            }
 
             if(!obj.TryGetProperty("id",out var rid)||rid.GetString()!=id)continue;
             if(obj.TryGetProperty("return",out var r))return r;

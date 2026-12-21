@@ -91,7 +91,10 @@ internal static class LocalWeb
                 if(!entered){res.StatusCode=503;return;}
                 // Al primo inventario lascia tempo all'Helper di aprire la pipe.
                 int connectMs=command.Op=="status" && Interlocked.Exchange(ref firstConnection,0)==1 && launchError==null?6000:420;
-                int timeoutMs=command.Op switch {"status"=>45000,"import" or "export" or "deployRuntime" or "exportRuntime" or "helperFolder"=>890000,_=>215000};
+                int timeoutMs=command.Op switch {
+                    "status"=>45000, "start"=>StartupTimeouts.ClientSeconds*1000,
+                    "import" or "export" or "deployRuntime" or "exportRuntime" or "helperFolder"=>890000,
+                    _=>215000};
                 var reply=command.Op is "lanInfo" or "lanSet"
                     ?await access.Execute(command)
                     :await link.Call(command with{User=null},timeoutMs,connectMs,context.RequestAborted);

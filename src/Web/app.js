@@ -761,7 +761,8 @@
       }
       const runtime = runtimeOps.has(command.op);
       const transfer = runtime || command.op === 'helperFolder' || command.op === 'export' || command.op === 'import';
-      const result = await send(command, transfer ? 900000 : 220000);
+      // Avvia include la lettura del progetto e fino a due aperture della base QEMU.
+      const result = await send(command, transfer ? 900000 : command.op === 'start' ? 540000 : 220000);
       if (transfer && result?.cancelled) {
         announce('Operazione annullata.');
         return false;

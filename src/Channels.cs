@@ -91,6 +91,8 @@ internal static class Channels
                 var request=await Read<T>(stream,io.Token);
                 if (request is Request { Op: "export" or "import" or "exportRuntime" or "deployRuntime" or "helperFolder" })
                     io.CancelAfter(TimeSpan.FromMinutes(15));
+                else if (request is Request { Op: "start" })
+                    io.CancelAfter(TimeSpan.FromSeconds(StartupTimeouts.HelperSeconds));
                 await Send(stream,reply(request),io.Token);
                 // The Windows client must receive the complete last response before disconnect.
                 stream.WaitForPipeDrain();
@@ -107,7 +109,7 @@ internal sealed class MonitorWorker(bool isolated=false):IDisposable
     SwitchConnection? network;
     public void Dispose(){try{guest?.Dispose();}finally{network?.Dispose();}}
     internal static MonitorResult Send(Session session,MonitorRequest req){
-        var limit=req.Op switch{"start"=>50000,"stop" or "forceStop"=>12000,"status"=>6500,_=>18000};
+        var limit=req.Op switch{"start"=>StartupTimeouts.WorkerMs,"stop" or "forceStop"=>12000,"status"=>6500,_=>18000};
         return Channels.Call<MonitorResult>(Channels.Agent(session.Token),req,limit,session.Worker,
             req.Op=="start"?15000:1200).GetAwaiter().GetResult();
     }

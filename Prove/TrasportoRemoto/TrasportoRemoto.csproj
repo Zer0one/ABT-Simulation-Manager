@@ -11,5 +11,6 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../../src/RemoteTransport.cs" Link="RemoteTransport.cs" />
+    <Compile Include="../../src/StartupTimeouts.cs" Link="StartupTimeouts.cs" />
   </ItemGroup>
 </Project>

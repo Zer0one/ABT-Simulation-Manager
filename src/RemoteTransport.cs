@@ -213,7 +213,7 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
 
             // Un comando già partito può terminare anche se si perde il collegamento.
             // Non ripetere l'operazione e non restituire dettagli di eccezioni interne.
-            limit.CancelAfter(TimeSpan.FromSeconds(195));
+            limit.CancelAfter(TimeSpan.FromSeconds(request.Op=="start"?StartupTimeouts.HelperSeconds:195));
             var answer=await Task.Run(()=>handle(request),limit.Token).WaitAsync(limit.Token);
             var data=JsonSerializer.SerializeToUtf8Bytes(answer,Local.Json);
             if(data.Length>ReplyLimit){res.StatusCode=500;return;}
@@ -262,7 +262,9 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
                 }
             }
         };
-        using var http=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(200),MaxResponseContentBufferSize=ReplyLimit};
+        using var http=new HttpClient(handler){
+            Timeout=TimeSpan.FromSeconds(request.Op=="start"?StartupTimeouts.ClientSeconds:200),
+            MaxResponseContentBufferSize=ReplyLimit};
         using var message=new HttpRequestMessage(HttpMethod.Post,$"https://{peer}{Route}"){
             Version=HttpVersion.Version11,VersionPolicy=HttpVersionPolicy.RequestVersionExact,
             Content=new ByteArrayContent(body)
