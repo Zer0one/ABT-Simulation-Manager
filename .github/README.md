@@ -1,8 +1,19 @@
 # ABT Simulation Manager
 
-Gestione delle stazioni di automazione simulate in Windows x64. La GUI apre i progetti ABT locali o gli archivi. L’Helper gestisce i processi QEMU, i dischi differenziali e le interfacce TAP o Npcap. Assign e Load si eseguono in ABT Site.
+Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-## Installazione
+## Linux x64 · Anteprima
+
+Per installare o aggiornare GUI e Helper su una macchina fisica o virtuale con systemd, esegui nella shell Linux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Zer0one/ABT-Simulation-Manager/main/Linux/install.sh | sudo bash
+sudo abt-manager access
+```
+
+Il pacchetto Linux ha una serie di release separata. Il primo collaudo è su Debian 12 con TAP su un bridge interno isolato. Leggi [requisiti, configurazione e limiti della versione Linux](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux).
+
+## Windows x64 · Installazione
 
 1. Scarica [ABTSimManager-win-x64.zip dall’ultima release](https://github.com/Zer0one/ABT-Simulation-Manager/releases/latest) ed estrai la cartella.
 2. Verifica di avere i runtime x64 .NET 8 Desktop e ASP.NET Core 8. Servono anche il simulatore Siemens già disponibile e il driver corrispondente alla modalità di rete scelta.
@@ -10,13 +21,13 @@ Gestione delle stazioni di automazione simulate in Windows x64. La GUI apre i pr
 
 La GUI rimane attiva anche se chiudi il browser. Dal menu dell’Helper nell’area di notifica, **Apri WebApp** riapre la pagina e **Ferma GUI** chiude il server lasciando attivi l’Helper e le AS.
 
-## Aggiornamento
+## Windows · Aggiornamento
 
 Dalla versione 0.4.9 il comando usa Windows PowerShell e scarica la release pubblica senza GitHub CLI o account GitHub. Se hai ancora il comando della 0.4.7 o 0.4.8, sostituisci una sola volta **Aggiorna da GitHub.cmd** con la copia inclusa nello ZIP più recente.
 
 Ferma le AS. Nel menu dell’Helper nell’area di notifica scegli **Chiudi GUI e Helper**. Fai doppio clic su **Aggiorna da GitHub.cmd**, poi riapri il Manager. Il comando usa l’ultima release stabile, scarica lo ZIP nella cartella temporanea di Windows, ne verifica il digest e aggiorna solo i due eseguibili nella cartella corrente. Se usi cartelle diverse su più PC, ripeti l’aggiornamento in ciascuna cartella.
 
-## Sviluppo
+## Windows · Sviluppo
 
 Con l’SDK .NET 8 per Windows x64, chiudi il Manager e avvia PowerShell nella cartella del repository.
 

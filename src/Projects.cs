@@ -318,7 +318,8 @@ public static class Projects
 
     private static async Task<byte[]> Run7z(string path, bool list, int limit)
     {
-        var exe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe");
+        var exe = OperatingSystem.IsLinux() ? "/usr/bin/7z"
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "7-Zip", "7z.exe");
         if (!File.Exists(exe)) throw new FileNotFoundException("Per leggere ABTArchive occorre 7-Zip.");
         var start = new ProcessStartInfo(exe)
         {
@@ -331,7 +332,7 @@ public static class Projects
         else start.ArgumentList.Add("-so");
         start.ArgumentList.Add("--");
         start.ArgumentList.Add(path);
-        start.ArgumentList.Add(@"Dev_*\AbtNodeConfig.xml");
+        start.ArgumentList.Add(OperatingSystem.IsLinux() ? "Dev_*/AbtNodeConfig.xml" : @"Dev_*\AbtNodeConfig.xml");
         using var proc = Process.Start(start) ?? throw new IOException("Impossibile avviare 7-Zip.");
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
         try

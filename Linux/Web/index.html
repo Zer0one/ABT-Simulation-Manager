@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ABT Simulation Manager</title>
+  <link rel="icon" href="/icon.ico">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+<div class="workspace">
+  <header>
+    <div class="brand">
+      <img src="/icon.ico" width="40" height="40" alt="">
+      <div>
+        <h1>ABT Simulation Manager</h1>
+        <p id="version">Linux</p>
+      </div>
+    </div>
+    <div class="project">
+      <label for="project">Progetto</label>
+      <select id="project" disabled>
+        <option value="">Nessun progetto</option>
+        <option value="sessions">Sessioni e riserve</option>
+      </select>
+      <button id="open" class="control" disabled>Apri archivio…</button>
+      <input type="file" id="archive" accept=".ABTArchive" hidden>
+    </div>
+    <button id="helper" title="Verifica ora la connessione all’Helper">Helper in verifica</button>
+  </header>
+  <nav aria-label="Sezioni">
+    <button aria-pressed="true" aria-controls="stations">Stazioni</button>
+    <button aria-pressed="false" aria-controls="interfaces">Interfacce TAP</button>
+    <button aria-pressed="false" aria-controls="simulator">Simulatore</button>
+  </nav>
+  <section id="stations" aria-label="Stazioni">
+    <div class="toolbar">
+      <input type="search" id="filter" placeholder="Filtra per nome o descrizione" aria-label="Filtra per nome o descrizione" autocomplete="off">
+      <span id="counts"></span>
+    </div>
+    <div class="scroll">
+      <table id="station-table" hidden>
+        <thead><tr>
+          <th>Stazione</th><th>Descrizione</th><th>VM QEMU</th>
+          <th>Associazione</th><th>TAP effettiva</th><th>Comandi</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty">
+        <h2 id="empty-title">Connessione all’Helper…</h2>
+        <p id="empty-info"></p>
+        <button id="empty-action" class="accent" hidden></button>
+      </div>
+    </div>
+  </section>
+  <section id="interfaces" aria-label="Interfacce TAP" hidden>
+    <div class="toolbar">
+      <span>Le TAP sono collegate al bridge isolato <strong>br-abt</strong>.</span>
+      <span id="tap-count"></span>
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Interfaccia</th><th>Stato</th><th>Stazione</th><th>Progetto</th><th>Associazione</th></tr></thead>
+        <tbody id="taps"></tbody>
+      </table>
+    </div>
+  </section>
+  <section id="simulator" aria-label="Simulatore" hidden>
+    <div class="scroll">
+      <article>
+        <h2>Simulatore Siemens</h2>
+        <p>Importa il pacchetto .abtruntime esportato dalla GUI Windows. Le stazioni devono essere ferme.</p>
+        <div class="line">
+          <button id="import" class="control" disabled>Importa simulatore…</button>
+          <input type="file" id="runtime" accept=".abtruntime" hidden>
+          <span id="installed"></span>
+        </div>
+        <p id="models"></p>
+      </article>
+      <article>
+        <h2>Chiave del simulatore</h2>
+        <p>L’Helper conserva la chiave in memoria fino al riavvio del servizio o a una nuova importazione.</p>
+        <div class="line">
+          <input id="key" class="control" type="password" maxlength="2560" placeholder="Inserisci la chiave" aria-label="Chiave del simulatore" autocomplete="off" spellcheck="false" disabled>
+          <button id="save" class="control accent" disabled>Applica</button>
+          <button id="clear" class="control" disabled>Pulisci</button>
+        </div>
+        <p id="key-state"></p>
+      </article>
+    </div>
+  </section>
+  <footer>
+    <output id="message" role="status"></output>
+    <span>br-abt · Rete isolata · Stato QEMU senza verifica BACnet</span>
+  </footer>
+</div>
+<noscript>Per gestire le simulazioni è necessario abilitare JavaScript.</noscript>
+</body>
+</html>

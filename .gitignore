@@ -21,6 +21,17 @@
 !/src/Web/index.html
 !/src/Web/*.js
 !/src/Web/app.css
+!/Linux/
+/Linux/*
+!/Linux/*.cs
+!/Linux/*.csproj
+!/Linux/*.sh
+!/Linux/*.md
+!/Linux/Web/
+/Linux/Web/*
+!/Linux/Web/*.html
+!/Linux/Web/*.css
+!/Linux/Web/*.js
 !/Prove/
 /Prove/**/*
 !/Prove/*/

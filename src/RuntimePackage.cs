@@ -10,7 +10,7 @@ namespace AbtSim;
 
 // Un solo runtime privato per profilo. Il manifesto serve a rilevare file
 // danneggiati nel pacchetto. La provenienza è valutata dall'operatore.
-internal static class RuntimePackage
+internal static partial class RuntimePackage
 {
     const string Base = "virtualdevice-image.qcow2", Kernel = "zImage-virtualarm32.bin";
     const string Index = "manifest.json", Invalid = "Pacchetto runtime non valido, incompleto o danneggiato.";

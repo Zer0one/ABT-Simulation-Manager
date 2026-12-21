@@ -1,0 +1,315 @@
+using System.Text;
+using System.Text.Json;
+
+namespace AbtSim;
+
+// Una sola istanza nel servizio Helper. Le GUI possono collegarsi e scollegarsi
+// senza possedere le VM. Il registro su disco contiene solo associazioni e dischi.
+internal sealed class Engine : IDisposable
+{
+    const int Protocol = 3;
+    const int PoolSize = 25;
+    const string Bridge = "br-abt";
+    sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware);
+    sealed record Live(Vm Machine, int Tap, Station Station);
+    sealed record Tap(int Number, string Name, string Status, string? Reason,
+        string? Owner, string? Project, bool Fixed, string Revision);
+
+    readonly object gate = new();
+    readonly Dictionary<string, Slot> slots;
+    readonly Dictionary<string, Live> active = new();
+    readonly Dictionary<string, string> changes = new();
+    readonly string registry = Path.Combine(Local.Root, "stations.json");
+    readonly string disks = Path.Combine(Local.Root, "Disks");
+    string[] models = [];
+    string firmware = "", imageId = "", key = "", keyRevision = NewRevision();
+    bool closed;
+
+    static string NewRevision() => Guid.NewGuid().ToString("N");
+    static string Name(int n) => $"ABTSimTAP{n:D2}";
+    string Disk(string id) => Path.Combine(disks, id + ".qcow2");
+
+    internal Engine()
+    {
+        Directory.CreateDirectory(disks);
+        slots = File.Exists(registry)
+            ? JsonSerializer.Deserialize<Dictionary<string,Slot>>(File.ReadAllBytes(registry), Local.Json)
+              ?? throw new OperatorError("Registro AS non valido.")
+            : new();
+        var pins = new HashSet<int>();
+        foreach (var (id, slot) in slots)
+            Local.Require(id.Length == 64 && id.All(char.IsAsciiHexDigit) && slot != null &&
+                (slot.Pin == null || slot.Pin is >= 1 and <= PoolSize && pins.Add(slot.Pin.Value)),
+                "Registro AS non valido o associazione TAP duplicata.");
+        ReloadRuntime();
+    }
+
+    void ReloadRuntime()
+    {
+        key = "";
+        keyRevision = NewRevision();
+        imageId = firmware = "";
+        models = [];
+        var installed = RuntimeStore.Models();
+        if (installed.Length == 0) return;
+        imageId = RuntimeStore.BaseHash;
+        firmware = Local.Hash(imageId + "/" + Local.FileHash(RuntimeStore.Kernel));
+        models = installed;
+    }
+
+    void Save(string id, Slot slot)
+    {
+        var next = new Dictionary<string,Slot>(slots);
+        if (slot.Pin == null && slot.Firmware == null) next.Remove(id);
+        else next[id] = slot;
+        string tmp = registry + "." + NewRevision();
+        try {
+            using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                JsonSerializer.Serialize(file, next, Local.Json);
+                file.Flush(true);
+            }
+            File.Move(tmp, registry, true);
+        } finally { File.Delete(tmp); }
+        if (next.ContainsKey(id)) slots[id] = slot;
+        else slots.Remove(id);
+        changes[id] = NewRevision();
+    }
+
+    // Il rilascio avviene soltanto dopo l'uscita di QEMU, anche per arresti
+    // imprevisti. La prenotazione permanente rimane in slots.
+    void Reap()
+    {
+        foreach (var (id, vm) in active.ToArray()) {
+            if (vm.Machine.State != "stopped") continue;
+            vm.Machine.Dispose();
+            active.Remove(id);
+            changes[id] = NewRevision();
+        }
+    }
+
+    internal void CheckIdle()
+    {
+        lock (gate) {
+            Local.Require(!closed, "Helper in chiusura.");
+            Reap();
+            Local.Require(active.Count == 0, "Fermare prima tutte le VM.");
+        }
+    }
+
+    internal void ImportRuntime(string path)
+    {
+        lock (gate) {
+            CheckIdle();
+            RuntimeStore.Import(path);
+            ReloadRuntime();
+        }
+    }
+
+    // Il servizio di rete crea le TAP persistenti sul bridge isolato.
+    // L'Helper non dispone di privilegi per creare o spostare interfacce.
+    static string? CheckTap(string name, bool owned)
+    {
+        string path = "/sys/class/net/" + name;
+        if (!Directory.Exists(path)) return "TAP mancante";
+        try {
+            string Read(string field) => File.ReadAllText(Path.Combine(path, field)).Trim();
+            if ((Convert.ToInt32(Read("tun_flags"), 16) & 2) == 0 ||
+                Read("master/ifindex") != File.ReadAllText($"/sys/class/net/{Bridge}/ifindex").Trim())
+                return "TAP esterna al bridge " + Bridge;
+            if ((Convert.ToInt32(Read("flags"), 16) & 1) == 0)
+                return "TAP disabilitata";
+            if (!owned && Read("carrier") != "0") return "TAP già occupata";
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or OverflowException) {
+            return "Impossibile verificare la TAP";
+        }
+    }
+
+    Tap[] Inventory()
+    {
+        return Enumerable.Range(1, PoolSize).Select(n => {
+            var pair = active.SingleOrDefault(x => x.Value.Tap == n);
+            var slot = pair.Value != null ? slots[pair.Key] : slots.Values.SingleOrDefault(s => s.Pin == n);
+            string name = Name(n);
+            var reason = CheckTap(name, pair.Value != null);
+            string status = reason != null ? (reason == "TAP mancante" ? "missing" : "blocked")
+                : pair.Value == null ? (slot == null ? "free" : "reserved")
+                : pair.Value.Machine.State switch { "running"=>"used", "paused"=>"paused", _=>"blocked" };
+            return new Tap(n, name, status, reason, slot?.Code, slot?.Project, slot?.Pin == n,
+                Local.Hash($"{name}|{status}|{slot?.Code}|{slot?.Project}"));
+        }).ToArray();
+    }
+
+    string Revision(string id, Station s, string state) =>
+        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}");
+
+    string? Reason(SimulationProject project, Station station, string id, Tap[] taps)
+    {
+        if (active.TryGetValue(id, out var vm)) return taps[vm.Tap-1].Reason;
+        if (project.Id == SimulationProject.Sessions) return "Solo rimozione della riserva";
+        if (project.Version.StartsWith("5.")) return "Convertire il progetto in ABT Site.";
+        if (models.Length == 0) return "Importare il simulatore Siemens.";
+        if (!models.Contains(station.Model, StringComparer.OrdinalIgnoreCase)) return "Modello non disponibile.";
+        var slot = slots.GetValueOrDefault(id);
+        if (slot?.Firmware != null && (slot.Firmware != firmware ||
+            !string.Equals(slot.Model, station.Model, StringComparison.OrdinalIgnoreCase)))
+            return "Base, kernel o modello incompatibili con il disco della AS.";
+        bool exists = File.Exists(Disk(id));
+        if (slot?.Firmware == null && exists) return "Disco privo di associazione verificabile.";
+        if (slot?.Firmware != null && !exists) return "Disco AS assente. Recuperarlo o usare Ripristina.";
+        if (key.Length == 0) return "Chiave della base mancante.";
+        if (active.Values.Any(x => (station.Ip != null && x.Station.Ip == station.Ip) ||
+            (station.Instance != null && x.Station.Instance == station.Instance)))
+            return "IP o istanza BACnet già in uso sul banco.";
+        if (slot?.Pin is int n) return taps[n-1].Reason;
+        return taps.Any(t => t.Status == "free") ? null : "Nessuna TAP libera.";
+    }
+
+    object Status(SimulationProject? project, Tap[] taps)
+    {
+        bool available = models.Length != 0, configured = available && key.Length != 0;
+        bool recovery = project?.Id == SimulationProject.Sessions;
+        List<Station> stations = project?.Stations ?? [];
+        var rows = stations.Select(s => {
+            string id = project!.StationKey(s);
+            var vm = active.GetValueOrDefault(id);
+            var slot = slots.GetValueOrDefault(id);
+            string state = vm?.Machine.State ?? "stopped";
+            string? reason = Reason(project, s, id, taps);
+            return new {
+                s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason,
+                pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Machine.Pid,
+                mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=(string?)null, serialNumber=(string?)null,
+                bacnet=vm == null ? "off" : state == "paused" ? "paused" : "unavailable",
+                bacnetDetail=vm == null ? null : "Risposta BACnet non verificata sul bridge Linux.",
+                revision=Revision(id, s, state), forceStop=false, recovery, npcap=false, mode="tap",
+                canStart=vm == null && reason == null,
+                canReset=!recovery && vm == null && slot?.Firmware != null,
+                canExport=false, canImport=false
+            };
+        }).ToArray();
+        var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision};
+        var installed = models.Select(model => new {model, required=true, configured, bootTested=false}).ToArray();
+        var storage = new {path=Local.Root, defaultPath=Local.Root, revision=keyRevision, busy=active.Count != 0};
+        var network = new {mode="tap", deviceId=(string?)null, deviceName=Bridge, devices=Array.Empty<object>(),
+            revision=Local.Hash(Bridge), issue=(string?)null, users=Array.Empty<object>()};
+        return new {projectId=project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
+            stations=rows, taps, models=installed, image, storage, network, remoteProject=(object?)null};
+    }
+
+    internal Answer Execute(Request req)
+    {
+        if (req.Protocol != 0 && req.Protocol != Protocol)
+            return new(false,null,"Versione del protocollo incompatibile.",409);
+        if (req.Op == "hello") return new(true,new {protocol=Protocol});
+        if (req.Protocol != 0 && req.Op is "keySet" or "keyClear")
+            return new(false,null,"Chiave configurabile solo dalla GUI locale.",403);
+        if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
+        try {
+            Local.Require(!closed, "Helper in chiusura.");
+            Reap();
+            return new(true, Dispatch(req));
+        }
+        catch (OperatorError e) { return new(false,null,e.Message,400); }
+        catch (Exception e) { return new(false,null,Local.Error(e),500); }
+        finally { Monitor.Exit(gate); }
+    }
+
+    object? Dispatch(Request req)
+    {
+        if (req.Op is "keySet" or "keyClear") {
+            Local.Require(models.Length != 0 && req.ImageId == imageId && req.Revision == keyRevision,
+                "Base o configurazione cambiata. Aggiornare la vista.");
+            string value = req.Op == "keyClear" ? "" : req.Value ?? throw new OperatorError("Valore assente.");
+            Local.Require(value.Length == 0 || (!string.IsNullOrWhiteSpace(value) && !value.Any(char.IsControl)
+                && Encoding.UTF8.GetByteCount(value) <= 2560), "Valore non valido.");
+            key = value;
+            keyRevision = NewRevision();
+            return new {revision=keyRevision};
+        }
+        SimulationProject? project = req.Snapshot;
+        if (req.ProjectId == SimulationProject.Sessions) {
+            Local.Require(project == null && (req.Op is "status" or "stop" or "pause" or "resume" or "restart" ||
+                (req.Op == "pin" && req.Number == null && req.Mode == null)), "Selezionare il progetto originale.");
+            var rows = slots.Where(x => x.Value.Pin != null || active.ContainsKey(x.Key)).Select(x => {
+                var s = active.GetValueOrDefault(x.Key)?.Station;
+                return new Station(x.Key, x.Value.Code + " · " + x.Value.Project, x.Value.Model, s?.Instance, s?.Ip, null, s?.UdpPort);
+            }).ToList();
+            project = new(SimulationProject.Sessions, "Sessioni e riserve", "", rows);
+        }
+        else if (project == null) {
+            Local.Require(req.Op == "status" && req.ProjectId == null, "Scegliere un progetto.");
+            return Status(null, Inventory());
+        }
+        else project.Validate(req.ProjectId);
+
+        if (req.Op == "status") return Status(project, Inventory());
+        var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
+        string id = project.StationKey(station);
+        var vm = active.GetValueOrDefault(id);
+        string state = vm?.Machine.State ?? "stopped";
+        Local.Require(req.Revision == Revision(id, station, state), "Stato della AS cambiato. Aggiornare la vista.");
+        if (vm != null) {
+            switch (req.Op) {
+                case "pause" when state == "running": vm.Machine.Pause(); break;
+                case "resume" when state == "paused": vm.Machine.Resume(); break;
+                case "restart" when state is "running" or "paused": vm.Machine.Restart(); break;
+                case "stop": vm.Machine.Stop(); Reap(); break;
+                default: throw new OperatorError("Comando non disponibile con la AS attiva.");
+            }
+            changes[id] = NewRevision();
+            return null;
+        }
+
+        var slot = slots.GetValueOrDefault(id) ?? new Slot(station.Code, project.Name, station.Model, null, null);
+        switch (req.Op) {
+            case "pin":
+                Local.Require(req.Mode is null or "tap", "Associazione non valida.");
+                if (req.Number is int n && slot.Pin != n)
+                    Local.Require(n is >= 1 and <= PoolSize && Inventory()[n-1].Status == "free", "TAP non disponibile.");
+                Save(id, slot with {Pin=req.Number});
+                break;
+            case "reset":
+                Local.Require(slot.Firmware != null, "Nessun disco da ripristinare.");
+                File.Delete(Disk(id));
+                Save(id, slot with {Firmware=null});
+                break;
+            case "start":
+                var taps = Inventory();
+                if (Reason(project, station, id, taps) is string why) throw new OperatorError(why);
+                int tap = slot.Pin ?? taps.First(t => t.Status == "free").Number;
+                string model = station.Model.ToUpperInvariant();
+                string mac = SimulationProject.VmMac(id);
+                Local.Require(!active.Keys.Any(x => SimulationProject.VmMac(x) == mac), "MAC già in uso.");
+                Save(id, new Slot(station.Code, project.Name, model, slot.Pin, firmware));
+                Vm process;
+                try {
+                    process = Vm.Start(RuntimeStore.BaseDisk, RuntimeStore.Kernel, Disk(id), model, mac, Name(tap), key);
+                }
+                catch {
+                    // Un errore successivo alla creazione del disco deve lasciarlo
+                    // associato alla sua AS, anche se QEMU non ha aperto il monitor.
+                    if (slot.Firmware == null && !File.Exists(Disk(id))) Save(id, slot);
+                    throw;
+                }
+                active.Add(id, new Live(process, tap, station));
+                break;
+            default: throw new OperatorError("Comando non disponibile.");
+        }
+        return null;
+    }
+
+    public void Dispose()
+    {
+        lock (gate) {
+            closed = true;
+            key = "";
+            Parallel.ForEach(active.Values, vm => {
+                try { vm.Machine.Dispose(); }
+                catch { /* Il servizio chiude anche i processi QEMU residui nel suo gruppo. */ }
+            });
+            active.Clear();
+        }
+    }
+}

@@ -1,0 +1,226 @@
+#!/bin/bash
+# ABT Simulation Manager — Linux x86_64 con systemd.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+version=0.1.0
+digest=ddfe0a8e4c73e595f930872d0a4345d2ef1eff0cc0013849adc28921b305847e
+package=ABTSimManager-linux-x64.tar.gz
+url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
+app=/opt/abt-sim
+cfg=/etc/abt-sim
+state=/var/lib/abt-sim
+tool=/usr/local/sbin/abt-manager
+units=/etc/systemd/system
+services=(abt-setup.service abt-helper.service abt-gui.service)
+switch=0
+old=
+die(){ echo "$*" >&2; exit 1; }
+
+cleanup(){
+    local err=$?
+    trap - EXIT
+    set +e
+    if ((err && switch)); then
+        echo "Installazione non riuscita. Ripristino dei servizi precedenti." >&2
+        systemctl stop abt-gui abt-helper
+        if [[ -n $old ]]; then
+            ln -sfnT "$old" "$app/current"
+            for unit in "${services[@]}"; do
+                [[ ! -f $work/$unit ]] || install -m 644 "$work/$unit" "$units/$unit"
+            done
+            systemctl daemon-reload
+            systemctl start abt-setup abt-helper abt-gui
+        else
+            systemctl disable "${services[@]}" >/dev/null 2>&1
+            systemctl stop abt-setup >/dev/null 2>&1
+            for unit in "${services[@]}"; do rm -f -- "$units/$unit"; done
+            rm -f -- "$app/current" "$tool"
+            systemctl daemon-reload
+        fi
+    fi
+    [[ $work != /var/tmp/abt-install.???????? ]] || rm -rf -- "$work"
+    exit "$err"
+}
+
+dependencies(){
+    local deps=() p icu archiver=p7zip-full
+    if [[ -f /etc/debian_version ]] && command -v apt-get >/dev/null; then
+        if [[ ${ID:-} == debian && ${VERSION_ID:-0} =~ ^[0-9]+$ && ${VERSION_ID:-0} -ge 13 ]]; then
+            archiver=7zip
+        fi
+        for p in ca-certificates curl openssl iproute2 qemu-system-arm qemu-utils \
+            zlib1g libstdc++6; do
+            if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
+                deps+=("$p")
+            fi
+        done
+        [[ -x /usr/bin/7z ]] || deps+=("$archiver")
+        if (("${#deps[@]}")) || ! ldconfig -p | grep -E 'libicuuc\.so\.[0-9]+ .*x86-64' >/dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -q </dev/null
+            if ! ldconfig -p | grep -E 'libicuuc\.so\.[0-9]+ .*x86-64' >/dev/null; then
+                icu=$(apt-cache pkgnames libicu | grep -E '^libicu[0-9]+$' | sort -V | tail -1)
+                [[ -n $icu ]] || die "Librerie ICU non disponibili."
+                deps+=("$icu")
+            fi
+            apt-get install -qy --no-install-recommends "${deps[@]}" </dev/null
+        fi
+    fi
+    for p in curl openssl ip tar sha256sum runuser useradd seq /usr/bin/7z /usr/bin/qemu-system-arm /usr/bin/qemu-img; do
+        command -v "$p" >/dev/null || die "Prerequisito mancante: $p"
+    done
+    [[ -c /dev/net/tun ]] || die "Abilitare TUN/TAP sulla macchina Linux."
+    qemu-system-arm -machine help | grep -E '^virt-2\.8[[:space:]]' >/dev/null ||
+        die "Questo QEMU ARM non offre la macchina virt-2.8."
+}
+
+create_units(){
+    cat > "$units/abt-setup.service" <<'SETUP'
+[Unit]
+Description=ABT Simulation Manager - bridge isolato e TAP
+Wants=network-online.target
+After=network-online.target
+Before=abt-helper.service abt-gui.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/abt-manager setup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+SETUP
+    for part in helper gui; do
+        local extra= after=
+        if [[ $part == helper ]]; then
+            extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700'
+        else
+            after=abt-helper.service
+        fi
+        cat > "$units/abt-$part.service" <<UNIT
+[Unit]
+Description=ABT Simulation Manager - $part
+Requires=abt-setup.service
+After=abt-setup.service $after
+
+[Service]
+User=abt-sim
+Group=abt-sim
+WorkingDirectory=$app/current
+ExecStart=$app/current/abt-sim $part
+Restart=on-failure
+RestartSec=4
+KillMode=mixed
+TimeoutStopSec=150
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=$state
+$extra
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    done
+    chmod 644 "$units"/abt-{setup,gui,helper}.service
+}
+
+healthy(){
+    local url
+    url="https://$(cat /run/abt-address/ip):47891"
+    systemctl is-active --quiet abt-helper && systemctl is-active --quiet abt-gui &&
+        printf 'user = "abt:%s"\n' "$(cat "$cfg/password")" |
+        curl -q --config - --noproxy '*' -fsS --max-time 10 --cacert "$cfg/cert.pem" \
+            -H "Origin: $url" -H 'X-ABT: 1' -H 'Content-Type: application/json' \
+            -d '{"op":"status"}' "$url/api" | grep -F "\"version\":\"$version\"" >/dev/null
+}
+
+finish(){
+    echo "ABT Simulation Manager Linux $version pronto su https://$(cat /run/abt-address/ip):47891/"
+    echo "Credenziali e impronta TLS con sudo abt-manager access"
+}
+
+main(){
+    [[ $EUID == 0 ]] || die "Eseguire con sudo nella VM Debian."
+    . /etc/os-release
+    [[ $ID == debian && $VERSION_ID == 12 && $(dpkg --print-architecture) == amd64 ]] ||
+        die "Questo pacchetto richiede Debian 12 amd64."
+    ! command -v pveversion >/dev/null || die "Eseguire nella VM Debian, non sul nodo Proxmox."
+    [[ -d /run/systemd/system ]] || die "È necessario systemd."
+    umask 022
+    exec 9>/run/abt-install.lock
+    flock -n 9 || die "Installazione già in corso."
+    local dest=$app/$version-${digest:0:12}
+    if [[ -L $app/current ]]; then
+        old=$(readlink "$app/current")
+        [[ $old == "$app/"* && -x $old/abt-sim ]] || die "Installazione precedente non riconosciuta."
+        if [[ $old == "$dest" ]] && healthy 2>/dev/null; then finish; return; fi
+        [[ $(readlink "$tool") == "$app/current/manager.sh" ]] || die "Percorso abt-manager non riconosciuto."
+    else
+        for path in "$app/current" "$tool" "$units"/abt-{setup,gui,helper}.service; do
+            [[ ! -e $path && ! -L $path ]] || die "Percorso già in uso: $path"
+        done
+    fi
+    work=$(mktemp -d /var/tmp/abt-install.XXXXXXXX)
+    trap cleanup EXIT
+    echo "Installazione di GUI e Helper Linux $version"
+    dependencies
+    curl -q --proto '=https' --proto-redir '=https' -fLsS --retry 3 "$url" -o "$work/$package"
+    printf '%s  %s\n' "$digest" "$work/$package" | sha256sum -c -
+    install -d -m 755 "$app"
+    if [[ ! -e $dest ]]; then
+        local stage
+        stage=$(mktemp -d "$app/.new.XXXXXXXX")
+        tar --no-same-owner --no-same-permissions -xzf "$work/$package" -C "$stage"
+        chmod 755 "$stage" "$stage/abt-sim" "$stage/manager.sh"
+        mv -T "$stage" "$dest"
+    fi
+    if ! id abt-sim &>/dev/null; then
+        useradd --system --user-group --home-dir "$state" --shell /usr/sbin/nologin abt-sim
+    fi
+    [[ $(getent passwd abt-sim | cut -d: -f6-7) == "$state:/usr/sbin/nologin" && $(id -u abt-sim) != 0 ]] ||
+        die "Account abt-sim già in uso."
+    install -d -m 700 -o abt-sim -g abt-sim "$state"
+    install -d -m 750 -o root -g abt-sim "$cfg"
+    for file in password pair-token; do
+        if [[ ! -e $cfg/$file ]]; then
+            (umask 077; openssl rand -hex 32 | tr 'a-f' 'A-F' > "$cfg/$file")
+        fi
+        chown root:abt-sim "$cfg/$file"
+        chmod 640 "$cfg/$file"
+    done
+    cd /
+    runuser -u abt-sim -- "$dest/abt-sim" --self-test </dev/null
+    for unit in "${services[@]}"; do
+        [[ ! -f $units/$unit ]] || cp "$units/$unit" "$work/"
+    done
+    if systemctl is-active --quiet abt-helper.service; then
+        curl -q -fsS --noproxy '*' --max-time 120 --unix-socket /run/abt-sim/helper.sock \
+            -H 'Content-Type: application/json' -d '{"op":"prepareUpdate"}' http://localhost/api |
+            grep -q '"ok":true' || die "Helper occupato. Fermare le AS prima di aggiornare."
+    fi
+    switch=1
+    if [[ -n $old ]]; then systemctl stop abt-gui abt-helper; fi
+    ln -sfnT "$dest" "$app/current.next"
+    mv -Tf "$app/current.next" "$app/current"
+    ln -sfnT "$app/current/manager.sh" "$tool"
+    create_units
+    systemctl daemon-reload
+    systemctl enable "${services[@]}"
+    systemctl restart abt-setup
+    systemctl start abt-helper abt-gui
+    for attempt in {1..60}; do
+        if healthy 2>/dev/null; then
+            switch=0
+            finish
+            return
+        fi
+        sleep 1
+    done
+    die "Controllo dei servizi fallito. Verificare journalctl -u abt-setup -u abt-helper -u abt-gui."
+}
+
+main "$@"

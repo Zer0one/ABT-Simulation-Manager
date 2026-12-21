@@ -6,7 +6,7 @@ namespace AbtSim;
 
 // Verifica della catena dichiarata negli header. Non apre la base attraverso
 // il riferimento del modello e non verifica il boot del firmware.
-internal static class ModelCatalog
+internal static partial class ModelCatalog
 {
     const string BaseName = "virtualdevice-image.qcow2";
     static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;

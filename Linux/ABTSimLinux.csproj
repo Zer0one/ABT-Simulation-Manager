@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <AssemblyName>abt-sim</AssemblyName>
+    <Version>0.1.0</Version>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DebugType>none</DebugType>
+    <NuGetAudit>false</NuGetAudit>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../src/Projects.cs;../src/SimulationProject.cs;../src/ModelCatalog.cs;../src/RuntimePackage.cs" />
+    <EmbeddedResource Include="../ABTSimulationManager.ico" LogicalName="icon.ico" />
+    <EmbeddedResource Include="Web/*" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>
