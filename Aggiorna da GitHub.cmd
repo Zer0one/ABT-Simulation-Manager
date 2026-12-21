@@ -27,10 +27,12 @@ powershell.exe -NoProfile -NonInteractive -Command ^
   "if($installed.Count -eq 2 -and $installed[0] -eq $version -and $installed[1] -eq $version -and (Hash-Of (Join-Path $root $files[0])) -eq (Hash-Of (Join-Path $root $files[1]))){Write-Host ('Manager gia aggiornato alla versione '+$version); exit 0};" ^
   "Check-Closed;" ^
   "$tmp=Join-Path $root ('.abt-update-'+[Guid]::NewGuid().ToString('N'));" ^
+  "$download=Join-Path ([IO.Path]::GetTempPath()) ('ABTSim-'+[Guid]::NewGuid().ToString('N'));" ^
+  "$zip=Join-Path $download $name;" ^
   "[void][IO.Directory]::CreateDirectory($tmp); $keep=$false;" ^
   "try {" ^
-  "  & $gh release download $release.tag_name --repo ('github.com/'+$repo) --pattern $name --dir $tmp;" ^
-  "  $zip=Join-Path $tmp $name;" ^
+  "  [void][IO.Directory]::CreateDirectory($download);" ^
+  "  & $gh release download $release.tag_name --repo ('github.com/'+$repo) --pattern $name --dir $download;" ^
   "  if($LASTEXITCODE -ne 0 -or ('sha256:'+(Hash-Of $zip)) -ne $asset[0].digest){throw 'Download non riuscito o impronta ZIP errata.'};" ^
   "  Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "  $archive=[IO.Compression.ZipFile]::OpenRead($zip); $hash=$null;" ^
@@ -63,8 +65,9 @@ powershell.exe -NoProfile -NonInteractive -Command ^
   "  };" ^
   "  Write-Host ('ABT Simulation Manager aggiornato alla versione '+$version);" ^
   "}finally{" ^
+  "  if([IO.Directory]::Exists($download)){[IO.File]::Delete($zip); [IO.Directory]::Delete($download)};" ^
   "  if($keep){Write-Warning ('Conservati i file per il ripristino in '+$tmp)}" ^
-  "  else{foreach($leaf in @($name)+$files+@('ABTSimHelper.exe.old','ABTSimGui.exe.old')){[IO.File]::Delete((Join-Path $tmp $leaf))}; [IO.Directory]::Delete($tmp)}" ^
+  "  else{foreach($leaf in $files+@('ABTSimHelper.exe.old','ABTSimGui.exe.old')){[IO.File]::Delete((Join-Path $tmp $leaf))}; [IO.Directory]::Delete($tmp)}" ^
   "}"
 set "rc=%ERRORLEVEL%"
 if /i not "%~1"=="--no-pause" pause
