@@ -123,7 +123,7 @@ internal static class LocalWeb
                 launchError=link.LocalStart?Channels.StartHelperIfNeeded():null;
                 Interlocked.Exchange(ref firstConnection,1);
                 Process.Start(new ProcessStartInfo(entry){UseShellExecute=true})?.Dispose();
-            },()=>lan.Active);
+            });
         }
         await app.StopAsync();return 0;
     }

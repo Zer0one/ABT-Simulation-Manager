@@ -37,7 +37,6 @@ internal sealed class GuiLan(string? directory,Func<LanAddress[]> addresses,Func
     string revision=Guid.NewGuid().ToString("N");
     string? issue;
     bool closed;
-    internal bool Active=>listener!=null;
 
     internal static LanAddress[] Addresses()=>NetworkInterface.GetAllNetworkInterfaces()
         .Where(n=>n.OperationalStatus==OperationalStatus.Up&&n.NetworkInterfaceType!=NetworkInterfaceType.Loopback)

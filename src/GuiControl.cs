@@ -102,30 +102,26 @@ internal sealed class GuiControl
     }
 
     readonly object gate = new();
-    int reads, writes;
-    long lastSeen = Environment.TickCount64;
+    int writes;
     bool stopping;
 
     internal bool Enter(bool read)
     {
         lock(gate) {
             if(stopping) return false;
-            if(read) reads++; else writes++;
+            if(!read) writes++;
             return true;
         }
     }
 
     internal void Leave(bool read)
     {
-        lock(gate) {
-            if(read) reads--; else writes--;
-            lastSeen = Environment.TickCount64;
-        }
+        if(!read) lock(gate) writes--;
     }
 
     // Solo questo processo può aprire il proprio URL nel browser. La risposta
     // contiene esclusivamente identità, stato ed eventuale messaggio operativo.
-    internal async Task Run(Action open,Func<bool>? keepAlive=null)
+    internal async Task Run(Action open)
     {
         using var self = Process.GetCurrentProcess();
         var identity = new Status(self.Id,self.StartTime.ToUniversalTime().Ticks);
@@ -144,7 +140,6 @@ internal sealed class GuiControl
                     return identity with {Stopping=true};
                 }
                 if(command.Op!="open") return identity with {Error="Comando GUI non disponibile."};
-                lastSeen=Environment.TickCount64;
             }
             try { open(); return identity; }
             catch { return identity with {Error="Impossibile aprire la WebApp nel browser predefinito."}; }
@@ -170,16 +165,9 @@ internal sealed class GuiControl
         var activate=Listen(true);
         try {
             open();
-            while(true) {
-                var ready=await Task.WhenAny(control,activate,Task.Delay(15000));
-                if(ready==control || ready==activate) { await ready; break; }
-                lock(gate) {
-                    if(!stopping && writes==0 && reads==0 && Environment.TickCount64-lastSeen>=600000&&keepAlive?.Invoke()!=true) {
-                        stopping=true;
-                        break;
-                    }
-                }
-            }
+            // Il server resta disponibile anche senza browser o accesso LAN.
+            // Il comando di arresto della SysTray conclude il listener di controllo.
+            await Task.WhenAny(control,activate);
         }
         finally {
             ending.Cancel();

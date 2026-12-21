@@ -8,6 +8,8 @@ Gestione delle stazioni di automazione simulate in Windows x64. La GUI apre i pr
 2. Verifica di avere i runtime x64 .NET 8 Desktop e ASP.NET Core 8. Servono anche il simulatore Siemens già disponibile e il driver corrispondente alla modalità di rete scelta.
 3. Apri **ABTSimGui.exe**. In modalità locale viene avviato anche **ABTSimHelper.exe**. Per l’uso in rete configura l’Helper dalla GUI locale del PC di simulazione.
 
+La GUI rimane attiva anche se chiudi il browser. Dal menu dell’Helper nell’area di notifica, **Apri WebApp** riapre la pagina e **Ferma GUI** chiude il server lasciando attivi l’Helper e le AS.
+
 ## Aggiornamento
 
 Dalla versione 0.4.9 il comando usa Windows PowerShell e scarica la release pubblica senza GitHub CLI o account GitHub. Se hai ancora il comando della 0.4.7 o 0.4.8, sostituisci una sola volta **Aggiorna da GitHub.cmd** con la copia inclusa nello ZIP più recente.

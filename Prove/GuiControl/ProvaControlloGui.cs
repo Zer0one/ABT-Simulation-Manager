@@ -1,5 +1,6 @@
 // Da PowerShell nella cartella del Manager, con SDK .NET 8 per Windows
 // dotnet run --project .\Prove\GuiControl\GuiControl.csproj -c Release
+// Aggiungere -- --inattivita per verificare anche la durata oltre la vecchia soglia.
 // Le due copie di questa prova usano i nomi richiesti da Channels.Check.
 // L'entry point non chiama il Manager, il browser, QEMU o il server HTTP.
 using System.Diagnostics;
@@ -17,7 +18,7 @@ internal static class ProvaControlloGui
         if(!ok) throw new InvalidOperationException(messaggio);
     }
 
-    static async Task<int> Server(string id)
+    static async Task<int> Server(string id, bool inattivita)
     {
         using var aperta = EventWaitHandle.OpenExisting(Evento(id,"aperta"));
         using var sblocca = EventWaitHandle.OpenExisting(Evento(id,"sblocca"));
@@ -33,15 +34,15 @@ internal static class ProvaControlloGui
         var servizio = gui.Run(()=>aperta.Set());
         if(!sblocca.WaitOne(30000)) return 3;
         gui.Leave(false);
-        Verifica(gui.Enter(true),"Lettura iniziale non accettata");
+        if(!inattivita) Verifica(gui.Enter(true),"Lettura iniziale non accettata");
         libera.Set();
-        await servizio.WaitAsync(TimeSpan.FromSeconds(30));
-        gui.Leave(true);
+        await servizio.WaitAsync(TimeSpan.FromSeconds(inattivita ? 680 : 30));
+        if(!inattivita) gui.Leave(true);
         Verifica(!gui.Enter(false),"Richiesta accettata durante la chiusura");
         return 0;
     }
 
-    static async Task Prova(string id)
+    static async Task Prova(string id, bool inattivita)
     {
         using var aperta = new EventWaitHandle(false,EventResetMode.AutoReset,Evento(id,"aperta"));
         using var sblocca = new EventWaitHandle(false,EventResetMode.ManualReset,Evento(id,"sblocca"));
@@ -80,10 +81,18 @@ internal static class ProvaControlloGui
 
             sblocca.Set();
             Verifica(libera.WaitOne(5000),"Comando non completato");
+            if(inattivita) {
+                Console.WriteLine("Attesa di 625 secondi senza richieste, con accesso LAN disattivato");
+                await Task.Delay(TimeSpan.FromSeconds(625));
+                Verifica(!processo.HasExited && await gui.Inspect()==prima,"GUI chiusa per inattività");
+                await gui.OpenOrStart();
+                Verifica(aperta.WaitOne(5000) && await gui.Inspect()==prima,"Riapertura dopo inattività fallita");
+                Console.WriteLine("OK  Stessa GUI disponibile oltre i dieci minuti");
+            }
             await gui.Stop(prima);
             Verifica(processo.HasExited && processo.ExitCode==0 && (await gui.Inspect()).Pid==0,
                 "Arresto della GUI non verificato");
-            Console.WriteLine("OK  Chiusura ordinata della GUI durante sola lettura, Helper ancora attivo");
+            Console.WriteLine("OK  Chiusura ordinata della GUI, Helper ancora attivo");
 
             await gui.OpenOrStart();
             Verifica(aperta.WaitOne(5000) && libera.WaitOne(5000),"Riavvio non ricevuto");
@@ -103,20 +112,25 @@ internal static class ProvaControlloGui
         }
     }
 
-    public static async Task<int> Main()
+    public static async Task<int> Main(string[] args)
     {
         try {
             var exe = Path.GetFileName(Environment.ProcessPath);
             var id = Environment.GetEnvironmentVariable(Variabile);
             if(exe==Channels.GuiExe) {
                 if(!Guid.TryParseExact(id,"N",out _))return 2;
-                return await Server(id!);
+                return await Server(id!,Environment.GetEnvironmentVariable(Variabile+"_ATTESA")=="1");
             }
             Verifica(exe==Channels.HelperExe && id==null,"Avviare la prova tramite dotnet run");
             id=Guid.NewGuid().ToString("N");
             Environment.SetEnvironmentVariable(Variabile,id);
-            try { await Prova(id); }
-            finally { Environment.SetEnvironmentVariable(Variabile,null); }
+            bool inattivita=args is ["--inattivita"];
+            Environment.SetEnvironmentVariable(Variabile+"_ATTESA",inattivita?"1":null);
+            try { await Prova(id,inattivita); }
+            finally {
+                Environment.SetEnvironmentVariable(Variabile,null);
+                Environment.SetEnvironmentVariable(Variabile+"_ATTESA",null);
+            }
             return 0;
         }
         catch(Exception e) {
