@@ -1,0 +1,45 @@
+namespace AbtSim;
+internal sealed class ManagerState
+{
+    public Dictionary<string,Slot> Slots{get;set;}=new();
+    public bool DefaultNpcap{get;set;}
+    public string? NetworkDevice{get;set;}
+    public string? NetworkName{get;set;}
+    public string? DiskRoot{get;set;}
+    // Conserva inalterate le proprietà delle versioni precedenti fino alla
+    // prima lettura del vecchio profilo da parte della GUI, anche se parte prima l'Helper.
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public Dictionary<string,System.Text.Json.JsonElement>? Legacy{get;set;}
+}
+internal sealed class Slot
+{
+    public string Code{get;set;}="";
+    public string Project{get;set;}="";
+    public string Model{get;set;}="";
+    public string? LastRun{get;set;}
+    public int? Pin{get;set;}
+    public bool Npcap{get;set;}
+    public string? Generation{get;set;}
+    public string? DiskRoot{get;set;}
+    public string? FirmwareId{get;set;}
+    public Session? Active{get;set;}
+}
+internal sealed class Session
+{
+    public string Token{get;set;}=Guid.NewGuid().ToString("N");
+    public int? Tap{get;set;}
+    public string? NetworkName{get;set;}
+    public bool Npcap{get;set;}
+    [System.Text.Json.Serialization.JsonIgnore] public string? LinkIssue{get;set;}
+    [System.Text.Json.Serialization.JsonIgnore] public string? SerialNumber{get;set;}
+    public bool ForceStop{get;set;}
+    public string DeviceId{get;set;}="";
+    public int Worker{get;set;}
+    public long Created{get;set;}
+    public int Pid{get;set;}
+    public long Started{get;set;}
+    public long BootUtc{get;set;}
+    public string? Ip{get;set;}
+    public int? Instance{get;set;}
+    public int? UdpPort{get;set;}
+}

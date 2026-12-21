@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>ABT Simulation Manager</title>
+  <link rel="icon" href="/icon.ico">
+  <link rel="stylesheet" href="/app.css">
+  <script defer src="/drop.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <header>
+      <div class="titlebar">
+        <div class="identity">
+          <img width="40" height="40" src="/icon.ico" alt="">
+          <div>
+            <h1>ABT Simulation Manager</h1>
+            <div class="sub" id="project-name">Simulazione locale</div>
+          </div>
+        </div>
+        <label class="project">Progetto
+          <select id="asm-project" disabled>
+            <option value="">Nessun progetto</option>
+          </select>
+        </label>
+        <button id="asm-helper" type="button" class="helper" data-mode="checking"
+                aria-expanded="false" aria-controls="connection">
+          <span aria-live="polite">
+            <span id="helper-status">Helper in verifica</span>
+            <span id="helper-address" hidden></span>
+          </span>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
+               stroke-width="1.5" aria-hidden="true"><path d="M2 4l4 4 4-4"/></svg>
+        </button>
+      </div>
+      <div id="connection" class="bar" hidden>
+        <form id="connection-settings" class="connection-fields" aria-label="Connessione all’Helper" autocomplete="off">
+          <label>Helper
+            <select id="helper-mode" disabled>
+              <option value="local">Locale</option>
+              <option value="remote">Remoto</option>
+            </select>
+          </label>
+          <label id="helper-ip-field" hidden>Indirizzo IPv4
+            <input id="helper-ip" type="text" inputmode="decimal" maxlength="15" spellcheck="false"
+                   autocomplete="off" placeholder="192.0.2.10" required disabled>
+          </label>
+          <label id="helper-port-field" hidden>Porta
+            <input id="helper-port" type="number" min="1024" max="65535" step="1" value="47890"
+                   autocomplete="off" required disabled>
+          </label>
+          <label id="helper-code-field" hidden>Codice di abbinamento
+            <input id="helper-code" type="password" autocomplete="one-time-code" spellcheck="false"
+                   aria-describedby="pairing-note" required disabled>
+          </label>
+          <button type="button" id="pair-again" hidden>Abbina di nuovo</button>
+          <button type="submit" class="accent" id="helper-connect" disabled>Connetti</button>
+          <button id="refresh" type="button">Verifica ora</button>
+        </form>
+        <p class="sub" id="pairing-note" hidden>Sul PC dell’Helper apri la GUI in modalità Locale. Nel pannello Helper scegli Accesso remoto a questo Helper e poi Copia codice.</p>
+        <p class="sub" id="remote-note" hidden>Cartelle e archivi ABT si aprono sul PC della GUI. Il PC dell’Helper esegue le VM, gestisce i dischi .abtsim e mostra le richieste di autorizzazione.</p>
+        <output id="connection-result" role="status"></output>
+        <span class="sub" id="detail"></span>
+        <div id="storage-folder" role="group" aria-labelledby="storage-label" hidden>
+          <strong id="storage-label">Cartella dati Helper</strong>
+          <span id="storage-path" dir="ltr"></span>
+          <div class="actions" id="storage-actions" hidden>
+            <button type="button" id="storage-pick" aria-describedby="storage-note storage-busy" disabled>Sfoglia…</button>
+            <button type="button" id="storage-default" aria-describedby="storage-note storage-busy" disabled>Predefinita</button>
+          </div>
+          <p class="sub" id="storage-note">Dopo la conferma l’Helper usa subito la nuova cartella per registro, impostazioni, simulatore importato e nuovi dischi. I dischi esistenti restano al loro posto.</p>
+          <p class="sub warn" id="storage-busy" role="status" hidden>Modifica bloccata. Una o più VM sono attive o hanno uno stato incerto. Verifica che siano tutte ferme.</p>
+        </div>
+        <details id="lan">
+          <summary>Accesso remoto a questa GUI</summary>
+          <form id="lan-settings" class="connection-fields" aria-label="Accesso remoto a questa GUI" aria-describedby="lan-note" autocomplete="off">
+            <label class="access-check"><input id="lan-enabled" type="checkbox" disabled> Abilita</label>
+            <label>IPv4 della GUI
+              <select id="lan-ip" required disabled></select>
+            </label>
+            <label>Porta
+              <input id="lan-port" type="number" min="1024" max="65535" step="1" value="47891" required disabled>
+            </label>
+            <label>Utente
+              <input id="lan-user" type="text" maxlength="64" required disabled autocomplete="off" spellcheck="false">
+            </label>
+            <label>Password
+              <input id="lan-password" type="password" minlength="8" maxlength="256" autocomplete="new-password"
+                     aria-describedby="lan-password-note" disabled>
+            </label>
+            <button type="submit" class="accent" id="lan-apply" disabled>Applica</button>
+          </form>
+          <p id="lan-note" class="sub">Un solo utente con tutte le funzioni della GUI. Le finestre di Windows si aprono sul PC che esegue il programma.</p>
+          <p id="lan-password-note" class="sub"></p>
+          <p id="lan-status" class="sub" role="status"></p>
+          <code id="lan-url" hidden></code>
+          <div id="lan-cert" class="sub" hidden>
+            Certificato autofirmato. Al primo accesso verifica che l’impronta SHA-256 nel browser corrisponda a questa.
+            <code id="lan-fingerprint"></code>
+          </div>
+          <output id="lan-result" role="status"></output>
+        </details>
+        <details id="access" hidden>
+          <summary>Accesso remoto a questo Helper</summary>
+          <form id="access-settings" class="connection-fields" aria-label="Accesso remoto a questo Helper" autocomplete="off">
+            <label class="access-check"><input id="access-enabled" type="checkbox" disabled> Abilita</label>
+            <label>IPv4 Helper
+              <select id="access-ip" disabled required></select>
+            </label>
+            <label>Porta
+              <input id="access-port" type="number" min="1024" max="65535" step="1" value="47890"
+                     autocomplete="off" required disabled>
+            </label>
+            <label>IPv4 GUI autorizzata
+              <input id="access-client" type="text" inputmode="decimal" maxlength="15" spellcheck="false"
+                     autocomplete="off" placeholder="192.0.2.11" required disabled>
+            </label>
+            <button type="submit" class="accent" id="access-apply" disabled>Applica</button>
+            <button type="button" id="access-cancel" hidden>Annulla modifiche</button>
+            <button type="button" id="access-copy" disabled>Copia codice</button>
+            <button type="button" id="access-rotate" disabled>Sostituisci codice</button>
+          </form>
+          <p class="sub" id="access-status" role="status"></p>
+          <output id="access-result" role="status"></output>
+          <div id="access-manual" hidden>
+            <label for="access-code">Copia manuale · Premi Ctrl+C entro 30 secondi</label>
+            <input id="access-code" type="text" readonly autocomplete="off" spellcheck="false">
+            <button type="button" id="access-hide">Nascondi</button>
+          </div>
+        </details>
+      </div>
+    </header>
+    <div class="view-tools">
+      <nav class="tabs" aria-label="Gestione simulazioni">
+        <button type="button" aria-pressed="true" data-view="stations" aria-controls="stations">Stazioni</button>
+        <button type="button" aria-pressed="false" data-view="interfaces" aria-controls="interfaces">Interfacce di rete</button>
+        <button type="button" aria-pressed="false" data-view="keys" aria-controls="keys">Chiavi Siemens</button>
+      </nav>
+      <div id="station-filter-tools">
+        <label for="station-filter">Filtro AS</label>
+        <div class="filter-field">
+          <input id="station-filter" type="search" autocomplete="off" spellcheck="false"
+                 aria-controls="station-list" placeholder="Nome o descrizione" disabled>
+          <button id="clear-filter" type="button" aria-label="Cancella filtro AS" title="Cancella filtro (Esc)" hidden>
+            <svg width="14" height="14" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg>
+          </button>
+        </div>
+        <output id="station-count" class="sub" for="station-filter" aria-label="AS visibili su totali"></output>
+      </div>
+    </div>
+    <div class="banner" id="stale" role="status">Connessione all’Helper in corso…</div>
+    <main>
+      <noscript>Per usare ABT Simulation Manager attiva JavaScript nel browser.</noscript>
+      <section id="stations" aria-label="Stazioni">
+        <div id="catalog">
+          <div class="catalog-tools">
+            <label for="folder-path">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                   stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7Zm0 2h20"/>
+              </svg>
+              Cartella progetti
+            </label>
+            <input id="folder-path" type="text" autocomplete="off" spellcheck="false"
+                   aria-describedby="catalog-info catalog-notice" placeholder="Percorso della cartella ABT Site sul PC della GUI" readonly>
+            <button type="button" class="accent" data-op="folder" disabled>Aggiorna</button>
+            <button type="button" data-op="pickFolder" disabled title="Scegli una cartella sul PC della GUI">Sfoglia…</button>
+            <button type="button" data-op="resetFolder" disabled
+                    title="Torna alla cartella configurata in ABT Site sul PC della GUI">Percorso ABT Site</button>
+            <button type="button" data-op="browse" disabled title="Apri un file .ABTArchive sul PC della GUI">Apri archivio…</button>
+          </div>
+          <div class="catalog-meta sub">
+            <strong id="project-count"></strong>
+            <span id="catalog-info">Trascina qui una cartella o inserisci il percorso.</span>
+            <span id="catalog-notice" class="warn" role="status" hidden></span>
+          </div>
+        </div>
+        <div id="network-settings" role="group" aria-label="Collegamento delle AS di tutti i progetti" hidden>
+          <label for="network-mode">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                 stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <rect x="8" y="2" width="8" height="6" rx="1.5"/>
+              <rect x="2" y="16" width="8" height="6" rx="1.5"/>
+              <rect x="14" y="16" width="8" height="6" rx="1.5"/>
+              <path d="M12 8v4M6 16v-4h12v4"/>
+            </svg>
+            Collegamento predefinito
+          </label>
+          <select id="network-mode" aria-describedby="network-info" disabled>
+            <option value="tap">TAP</option>
+            <option value="npcap">Npcap</option>
+          </select>
+          <label for="network-device">Interfaccia Npcap</label>
+          <select id="network-device" aria-describedby="network-info" disabled></select>
+          <div class="network-actions">
+            <button type="button" class="accent" id="network-apply" disabled>Applica</button>
+            <button type="button" id="network-cancel" hidden>Annulla</button>
+          </div>
+          <span id="network-info" class="sub" role="status"></span>
+        </div>
+        <div id="no-project" class="empty">
+          <h2>Progetti ABT Site</h2>
+          <p>Seleziona la cartella dei progetti o un archivio ABT sul PC della GUI.</p>
+        </div>
+        <div id="station-table" hidden>
+          <div class="row head">
+            <div>Stazione</div><div>Descrizione</div><div>VM QEMU</div><div>Associazione</div>
+            <div>Collegamento effettivo</div><div>Comandi</div>
+          </div>
+          <div id="station-list"></div>
+        </div>
+      </section>
+      <section id="interfaces" aria-label="Interfacce di rete" hidden>
+        <div class="bar">
+          <span>Interfacce gestite · Tutti i progetti</span>
+          <button type="button" class="accent" data-op="createTap" disabled>+ Crea TAP</button>
+        </div>
+        <div class="row head taprow">
+          <div>Interfaccia</div><div>Stato</div><div>Stazione</div><div>Gestione</div>
+        </div>
+        <div id="tap-list"></div>
+      </section>
+      <section id="keys" aria-label="Chiavi Siemens" hidden>
+        <div class="bar" id="key-heading">
+          <div>
+            <h2>Chiave comune dei simulatori</h2>
+            <p class="sub" id="key-scope">Profilo Windows locale · La chiave è visibile in chiaro in questa scheda.</p>
+          </div>
+        </div>
+        <div id="key-list"></div>
+        <section class="bar" id="runtime" aria-labelledby="runtime-title" hidden>
+          <div>
+            <h2 id="runtime-title">Pacchetto del simulatore</h2>
+            <p class="sub" id="runtime-note">Trasferisci QEMU, kernel, immagine di base e catalogo modelli su un altro PC.
+              Sono esclusi i dischi delle singole AS, le chiavi e Npcap.</p>
+          </div>
+          <div class="actions">
+            <button type="button" data-op="exportRuntime" aria-describedby="runtime-note" disabled>Esporta simulatore</button>
+            <button type="button" data-op="deployRuntime" aria-describedby="runtime-note" disabled>Importa simulatore</button>
+          </div>
+        </section>
+      </section>
+    </main>
+    <footer>
+      <output id="message" aria-live="polite"></output>
+      <span class="sub" id="summary"></span>
+    </footer>
+  </div>
+  <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+    <form method="dialog">
+      <h2 id="confirm-title"></h2>
+      <p class="target" id="confirm-target"></p>
+      <p id="confirm-body"></p>
+      <div class="actions">
+        <button value="cancel" autofocus>Annulla</button>
+        <button id="confirm" value="confirm" class="danger">Conferma</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

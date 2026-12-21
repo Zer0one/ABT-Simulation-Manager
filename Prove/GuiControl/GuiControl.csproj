@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>ABTSimHelper</AssemblyName>
+    <StartupObject>AbtSim.ProvaControlloGui</StartupObject>
+    <RootNamespace>AbtSim</RootNamespace>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseAppHost>true</UseAppHost>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)..\..\src\NuGet.Config</RestoreConfigFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\*.cs" Link="Manager\%(Filename)%(Extension)" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <Target Name="CopiaGuiDiProva" AfterTargets="Build">
+    <Copy SourceFiles="$(TargetDir)ABTSimHelper.exe" DestinationFiles="$(TargetDir)ABTSimGui.exe" />
+  </Target>
+</Project>

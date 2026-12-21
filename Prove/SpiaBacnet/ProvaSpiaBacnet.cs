@@ -1,0 +1,128 @@
+namespace AbtSim;
+
+// Prova del classificatore sui soli datagrammi in memoria. Nessuna sonda di rete.
+internal static class ProvaSpiaBacnet
+{
+    static int Main()
+    {
+        try {
+            var target=new BacnetWatch.Target("prova","scheda","192.0.2.10",900001,47808);
+            var richiesta=BacnetWatch.Request(target.Instance,1);
+            if(!richiesta.SequenceEqual(Convert.FromHexString("810A001101040005010C0C020DBBA1194B")))
+                throw new InvalidOperationException("ReadProperty per AS900001 non conforme");
+
+            var occupata=Convert.FromHexString("810A000D010050010C91009103");
+            // Il ComplexACK riferisce lo stesso identificativo sia nell'oggetto sia nel valore.
+            var conferma=Convert.FromHexString("810A0017010030010C0C020DBBA1194B3EC4020DBBA13F");
+            int verifiche=0;
+            void Verifica(string caso,ReadOnlySpan<byte> risposta,string atteso)
+            {
+                var spia=BacnetWatch.ClassifyReply(risposta,richiesta,target,"Ethernet");
+                if(spia.State!=atteso)
+                    throw new InvalidOperationException($"{caso} richiede {atteso}, ricevuto {spia.State}");
+                if(atteso=="busy"&&!spia.Detail.Contains("Device Busy",StringComparison.Ordinal))
+                    throw new InvalidOperationException("Manca Device Busy nel tooltip");
+                verifiche++;
+            }
+
+            Verifica("Prima lettura",conferma,"online");
+            Verifica("Errore Device Busy",occupata,"busy");
+            Verifica("Ripresa della lettura",conferma,"online");
+
+            void Altera(string caso,byte[] originale,int indice,byte valore)
+            {
+                var copia=(byte[])originale.Clone();
+                copia[indice]=valore;
+                Verifica(caso,copia,"offline");
+            }
+            Altera("Errore diverso",occupata,12,4);
+            Altera("Classe diversa",occupata,10,1);
+            Altera("Altro servizio",occupata,8,15);
+            Altera("Altro invoke ID",occupata,7,2);
+            Altera("PDU diversa",occupata,6,0x60);
+            Altera("Lunghezza BVLC errata",occupata,3,12);
+            Altera("Tag della classe errato",occupata,9,0x21);
+            Altera("Tag del codice errato",occupata,11,0x21);
+            Altera("ACK per altro invoke ID",conferma,7,2);
+            Altera("ACK di altro servizio",conferma,8,15);
+            Altera("ACK con oggetto diverso",conferma,13,0xa2);
+            Altera("ACK con valore diverso",conferma,21,0xa2);
+            var altraAs=(byte[])conferma.Clone();
+            altraAs[13]=altraAs[21]=0xa2;
+            Verifica("ACK completo per AS900002",altraAs,"offline");
+            foreach(var trama in new[]{occupata,conferma}){
+                for(int n=0;n<trama.Length;n++)
+                    Verifica($"Trama troncata a {n} di {trama.Length} byte",trama.AsSpan(0,n),"offline");
+                Verifica("Byte in eccesso",[..trama,0],"offline");
+            }
+            Console.WriteLine($"OK  {verifiche} verifiche della spia BACnet, inclusa la sequenza online, busy, online");
+            VerificaSeriale();
+            return 0;
+        }catch(Exception e){
+            Console.Error.WriteLine(e.Message);
+            return 1;
+        }
+    }
+
+    static void VerificaSeriale()
+    {
+        var richiesta=BacnetWatch.SerialRequest(900001,0x2a);
+        if(!richiesta.SequenceEqual(Convert.FromHexString("810A0012010400052A0C0C020DBBA11A0174")))
+            throw new InvalidOperationException("ReadProperty Serial_Number (372) per AS900001 non conforme");
+
+        // ComplexACK sintetico con tag CharacterString corto o a lunghezza estesa.
+        static byte[] Ack(byte codifica,byte[] testo)
+        {
+            int n=1+testo.Length;
+            byte[] tag=n<=4?[(byte)(0x70+n)]:[0x75,(byte)n];
+            byte[] trama=[..Convert.FromHexString("810A00000100302A0C0C020DBBA11A01743E"),..tag,codifica,..testo,0x3f];
+            trama[3]=checked((byte)trama.Length);
+            return trama;
+        }
+
+        int verifiche=0;
+        void Verifica(string caso,ReadOnlySpan<byte> risposta,string? atteso=null)
+        {
+            if(BacnetWatch.ParseSerial(risposta,richiesta)!=atteso)
+                throw new InvalidOperationException("Serial_Number, esito inatteso per "+caso);
+            verifiche++;
+        }
+
+        var risposta=Ack(0,"TEST000001"u8.ToArray());
+        Verifica("seriale AS900001",risposta,"TEST000001");
+        Verifica("tag corto",Ack(0,[0x41,0x31]),"A1");
+        Verifica("UTF-8",Ack(0,"AS-È12"u8.ToArray()),"AS-È12");
+        Verifica("Latin-1",Ack(5,[0x41,0x53,0x2d,0xc8,0x31,0x32]),"AS-È12");
+        Verifica("UCS-2 big endian",Ack(4,System.Text.Encoding.BigEndianUnicode.GetBytes("AS-È12")),"AS-È12");
+        Verifica("64 caratteri",Ack(0,Enumerable.Repeat((byte)'A',64).ToArray()),new string('A',64));
+        Verifica("65 caratteri",Ack(0,Enumerable.Repeat((byte)'A',65).ToArray()));
+        Verifica("stringa vuota",Ack(0,[]));
+        Verifica("controllo interno",Ack(0,[0x41,0x0a,0x42]));
+        Verifica("UTF-8 incompleto",Ack(0,[0x41,0x42,0x43,0xc3]));
+        Verifica("UCS-2 dispari",Ack(4,[0,0x41,0,0x42,0]));
+        Verifica("codifica sconosciuta",Ack(0x7f,"TEST000001"u8.ToArray()));
+        Verifica("Device Busy",Convert.FromHexString("810A000D0100502A0C91009103"));
+
+        void Altera(string caso,int indice,byte valore)
+        {
+            var copia=(byte[])risposta.Clone();
+            copia[indice]=valore;
+            Verifica(caso,copia);
+        }
+        Altera("lunghezza BVLC errata",3,31);
+        Altera("ACK segmentato",6,0x38);
+        Altera("altro invoke ID",7,0x2b);
+        Altera("altro servizio",8,15);
+        Altera("AS900002",13,0xa2);
+        Altera("altra proprietà",16,0x75);
+        Altera("tag di apertura",17,0x4e);
+        Altera("OctetString",18,0x65);
+        Altera("lunghezza insufficiente",19,10);
+        Altera("lunghezza eccessiva",19,12);
+        Altera("tag di chiusura",risposta.Length-1,0x4f);
+        for(int n=0;n<risposta.Length;n++)
+            Verifica($"trama troncata a {n} byte",risposta.AsSpan(0,n));
+        Verifica("byte in eccesso",[..risposta,0]);
+        Console.WriteLine($"OK  {verifiche} verifiche del seriale BACnet su datagrammi sintetici");
+    }
+}

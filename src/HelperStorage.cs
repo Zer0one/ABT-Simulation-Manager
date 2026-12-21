@@ -1,0 +1,201 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+
+namespace AbtSim;
+
+// La GUI e il puntatore per utente mantengono una posizione stabile. L'Helper
+// legge il puntatore prima di aprire il registro o il runtime privato.
+internal sealed class HelperStorage
+{
+    const string Locator="helper-root.dpapi";
+    const string Database="manager.db";
+    static readonly string[] Settings=["helper-access.dpapi","helper-https.dpapi"];
+    static readonly string[] Files=[Database,..Settings];
+    static readonly StringComparer Names=StringComparer.OrdinalIgnoreCase;
+    sealed record Location(string Path,Dictionary<string,string> Previous);
+    readonly string profile;
+    readonly string pointer;
+    readonly bool live;
+    Dictionary<string,string> previous=new(Names);
+    internal string Current{get;private set;}
+    string revision=Guid.NewGuid().ToString("N");
+
+    internal HelperStorage(string profile,bool live=false)
+    {
+        this.profile=profile;
+        this.live=live;
+        pointer=Path.Combine(profile,Locator);
+        Current=profile;
+        try{
+            var saved=ProfileFiles.Load<Location>(pointer);
+            if(saved!=null){
+                Current=DiskStorage.CheckFolder(saved.Path);
+                Local.Require(File.Exists(Path.Combine(Current,Database)),
+                    "Registro dell’Helper assente. Ripristinare la cartella dati configurata.");
+                previous=new(saved.Previous,Names);
+            }
+        }catch(OperatorError){throw;}
+        catch{throw new OperatorError("Impossibile leggere la posizione dei dati dell’Helper. Verificare il profilo Windows.");}
+        if(live)Local.SetHelperRoot(Current);
+    }
+
+    // Le nuove generazioni in una base personalizzata ricevono un percorso
+    // esplicito, così anche il controllore QEMU usa la stessa destinazione.
+    internal string? NewDiskFolder()
+    {
+        if(Names.Equals(Current,profile))return null;
+        DiskStorage.CheckFolder(Current);
+        var folder=Path.Combine(Current,"Disks");
+        Directory.CreateDirectory(folder);
+        return DiskStorage.CheckFolder(folder);
+    }
+
+    internal object Info(ManagerState store)=>new{
+        path=Current,defaultPath=profile,revision,busy=store.Slots.Values.Any(x=>x.Active!=null)
+    };
+
+    static bool Inside(string path,string parent)=>path.StartsWith(
+        Path.TrimEndingDirectorySeparator(parent)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+    static string Runtime(string folder)=>Path.Combine(folder,"Runtime","VirtualDevice");
+
+    // Il registro è fermo sotto il lock di Manager, ma SQLite mantiene un handle
+    // aperto in scrittura. Non trattare una copia modificata come nostra al rientro.
+    static string Stamp(string folder)
+    {
+        var hashes=new List<string>();
+        foreach(var name in Files){
+            var file=Path.Combine(folder,name);
+            if(!Path.Exists(file)){hashes.Add("-");continue;}
+            Local.Require((File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Directory))==0,
+                "File dati non valido o collegamento nella cartella dell’Helper.");
+            using var input=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
+            hashes.Add(Convert.ToHexString(SHA256.HashData(input)));
+        }
+        return Local.Hash(string.Join("/",hashes));
+    }
+
+    void CheckTarget(string target,ManagerState state)
+    {
+        const string conflict="La cartella contiene dati di un altro Helper o una copia modificata. Scegliere una cartella libera.";
+        Local.Require(!Names.Equals(Path.GetPathRoot(target),target),"Scegli una sottocartella dedicata ai dati dell’Helper.");
+        foreach(var root in previous.Keys.Append(Current)){
+            Local.Require(!Inside(target,root)&&!Inside(root,target),"Scegli una cartella separata dalle altre cartelle dati dell’Helper.");
+        }
+        foreach(var slot in state.Slots.Values){
+            if(slot.Generation==null||slot.DiskRoot==null)continue;
+            Local.Require(!Names.Equals(target,slot.DiskRoot)&&!Inside(target,slot.DiskRoot),
+                "Scegli una cartella esterna ai dischi delle AS.");
+        }
+        foreach(var suffix in new[]{"-journal","-shm","-wal"})
+            Local.Require(!Path.Exists(Path.Combine(target,Database+suffix)),conflict);
+        if(!Names.Equals(target,profile))Local.Require(!Path.Exists(Path.Combine(target,Locator)),conflict);
+        if(previous.TryGetValue(target,out var old)){
+            Local.Require(Stamp(target)==old,conflict);
+        }else{
+            foreach(var name in Files.Concat(new[]{"Disks","Runtime","Recovery","gui-helper.dpapi","gui-projects.json"}))
+                Local.Require(!Path.Exists(Path.Combine(target,name)),conflict);
+        }
+        foreach(var name in new[]{"Disks","Runtime"}){
+            string sub=Path.Combine(target,name);
+            if(Path.Exists(sub))DiskStorage.CheckFolder(sub);
+        }
+    }
+
+    internal void Change(Request req,ref RegistryStore database,ref ManagerState state)
+    {
+        Local.Require(req.Revision==revision,"Cartella dati cambiata. Verificare il percorso e riprovare.");
+        Local.Require(!state.Slots.Values.Any(s=>s.Active!=null),"Fermare prima tutte le VM gestite dall’Helper.");
+        Local.Require(req.Mode is "default" or "pick","Scelta cartella non valida.");
+        string target=DiskStorage.CheckFolder(req.Mode=="default"?profile:req.Value);
+        if(Names.Equals(Current,target))return;
+        CheckTarget(target,state);
+        var saved=new Dictionary<string,string>(previous,Names);
+        saved.Remove(target);
+        saved[Current]=Stamp(Current);
+
+        // Una copia in memoria evita di cambiare l'inventario attivo prima del commit.
+        var next=JsonSerializer.Deserialize<ManagerState>(JsonSerializer.SerializeToUtf8Bytes(state,Local.Json),Local.Json)!;
+        foreach(var slot in next.Slots.Values)
+            if(slot.Generation!=null)slot.DiskRoot??=Path.Combine(Current,"Disks");
+        next.DiskRoot=null;
+        if(next.Legacy!=null&&File.Exists(Path.Combine(profile,"gui-projects.json"))){
+            foreach(string key in new[]{"rootOverride","archivePath","lastProjectId","dropped"})next.Legacy.Remove(key);
+        }
+        var stage=Path.Combine(target,".abtsim-"+Guid.NewGuid().ToString("N"));
+        var old=new List<string>();
+        var installed=new List<string>();
+        RegistryStore? opened=null;
+        bool committed=false,complete=false,copied=false,publishedRuntime=false;
+        Directory.CreateDirectory(stage);
+        try{
+            using(var fresh=new RegistryStore(stage))fresh.Save(next);
+            foreach(string name in Settings){
+                var file=Path.Combine(Current,name);
+                if(File.Exists(file))File.Copy(file,Path.Combine(stage,name));
+            }
+            string from=Runtime(Current),to=Runtime(target);
+            if(Path.Exists(to)){
+                Local.Require(Directory.Exists(from)&&RuntimePackage.SameDeployment(from,to),
+                    "Il simulatore nella destinazione è diverso o incompleto. Nessun file sostituito.");
+            }else if(Path.Exists(from)){
+                RuntimePackage.CopyDeployment(from,Runtime(stage));
+                copied=true;
+            }
+
+            // I file di un precedente passaggio possono essere riutilizzati solo
+            // se immutati. I file GUI e le cartelle dei dischi non vengono toccati.
+            CheckTarget(target,state);
+            foreach(string name in Files){
+                string actual=Path.Combine(target,name),ready=Path.Combine(stage,name);
+                if(File.Exists(actual)){
+                    File.Move(actual,Path.Combine(stage,name+".old"));
+                    old.Add(name);
+                }
+                if(File.Exists(ready)){
+                    File.Move(ready,actual);
+                    installed.Add(name);
+                }
+            }
+            if(copied){
+                Directory.Move(Path.Combine(stage,"Runtime"),Path.Combine(target,"Runtime"));
+                publishedRuntime=true;
+            }
+            opened=new RegistryStore(target);
+            var verified=opened.Read();
+            Local.Require(verified.Slots.Count==next.Slots.Count,"Verifica del registro di destinazione non riuscita.");
+            var nextRevision=Guid.NewGuid().ToString("N");
+            ProfileFiles.Save(pointer,new Location(target,saved));
+            committed=true;
+            var prior=database;
+            database=opened;
+            state=verified;
+            previous=saved;
+            Current=target;
+            revision=nextRevision;
+            if(live)Local.SetHelperRoot(Current);
+            prior.Dispose();
+        }finally{
+            if(!committed){
+                opened?.Dispose();
+                try{
+                    if(publishedRuntime)
+                        Directory.Move(Path.Combine(target,"Runtime"),Path.Combine(stage,"Runtime"));
+                    foreach(var name in installed)File.Move(Path.Combine(target,name),Path.Combine(stage,name));
+                    foreach(var name in old)File.Move(Path.Combine(stage,name+".old"),Path.Combine(target,name));
+                    complete=true;
+                }catch{
+                    throw new OperatorError("Cambio annullato. La cartella originale è attiva. Conservare i file temporanei nella destinazione per il recupero.");
+                }
+            }
+            if(committed||complete){
+                // Solo lo staging casuale creato in questa chiamata, mai la radice
+                // scelta dall'utente, il simulatore sorgente o le cartelle Disks.
+                try{
+                    var folder=new DirectoryInfo(stage);
+                    if(folder.Exists&&Names.Equals(folder.Parent?.FullName,target)&&folder.Name.StartsWith(".abtsim-")&&
+                        (folder.Attributes&FileAttributes.ReparsePoint)==0)folder.Delete(recursive:true);
+                }catch(IOException){}catch(UnauthorizedAccessException){}
+            }
+        }
+    }
+}
