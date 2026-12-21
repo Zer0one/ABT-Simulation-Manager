@@ -1,4 +1,4 @@
-# Richiede .NET 8 SDK x64. Eseguire senza sessioni gestite attive.
+# Richiede .NET 8 SDK x64. I controllori ABTSimVm restano in esecuzione.
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE = '1'
@@ -10,8 +10,9 @@ $binary = Join-Path $source 'bin\Release\net8.0-windows\win-x64\publish\ABTSimHe
 $helper = Join-Path $PSScriptRoot 'ABTSimHelper.exe'
 $gui = Join-Path $PSScriptRoot 'ABTSimGui.exe'
 
-if (Get-Process -Name 'ABTSimHelper','ABTSimGui' -ErrorAction SilentlyContinue) {
-    throw 'Chiudere le simulazioni gestite, Helper e WebApp prima di sostituire gli eseguibili.'
+if (((Test-Path -LiteralPath $helper) -or (Test-Path -LiteralPath $gui)) -and
+    (Get-Process -Name 'ABTSimHelper','ABTSimGui' -ErrorAction SilentlyContinue)) {
+    throw 'Chiudere GUI e Helper. Fermare solo le AS avviate prima della 0.4.14.'
 }
 dotnet restore $project --configfile $settings --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Ripristino offline non riuscito. Verificare SDK e runtime x64.' }

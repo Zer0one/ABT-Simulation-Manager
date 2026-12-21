@@ -51,6 +51,8 @@ internal static class Program
 
     static async Task<int> Main(string[] args)
     {
+        if(args is ["vm",var number] && int.TryParse(number,out int tap) &&
+            tap is >=1 and <=25 && number==tap.ToString("D2"))return VmHost.Run(tap);
         if(args is ["--self-test"]) {
             Vm.SelfTest();
             Console.WriteLine("OK QEMU ARM, QCOW2 e comandi QMP");
@@ -85,7 +87,7 @@ internal static class Program
             lock(gate){
                 if(preparing)return new(false,null,"Aggiornamento in corso.",503);
                 if(!remote && cmd.Op=="prepareUpdate"){
-                    engine!.CheckIdle();
+                    engine!.PrepareUpdate(cmd.Number);
                     preparing=true;
                     return new(true);
                 }
@@ -95,7 +97,7 @@ internal static class Program
                     return new(true);
                 }
                 if(!remote && cmd.Op=="health")
-                    return new(true,new {version=typeof(Program).Assembly.GetName().Version!.ToString(3)});
+                    return new(true,engine!.Health());
                 return engine!.Execute(cmd,remote);
             }
         }

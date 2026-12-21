@@ -16,7 +16,7 @@ internal static class Channels
     internal static string Agent(string token)=>"ABTSim.VM.1."+token;
     [DllImport("kernel32.dll")]static extern bool GetNamedPipeClientProcessId(SafePipeHandle p,out uint id);
     [DllImport("kernel32.dll")]static extern bool GetNamedPipeServerProcessId(SafePipeHandle p,out uint id);
-    static readonly Lazy<string> SelfHash=new(()=>Local.FileHash(Environment.ProcessPath!));
+    internal static readonly Lazy<string> SelfHash=new(()=>Local.FileHash(Environment.ProcessPath!));
 
     static bool HelperActive(){
         if(!Mutex.TryOpenExisting(HelperMutex,out var existing))return false;
@@ -24,8 +24,7 @@ internal static class Channels
         return true;
     }
 
-    // Solo all'avvio dell'eseguibile GUI. Anche i worker delle AS si chiamano
-    // ABTSimHelper.exe, ma solo l'istanza della SysTray detiene questo mutex.
+    // Solo l'istanza della SysTray detiene questo mutex.
     internal static string? StartHelperIfNeeded(){
         try{
             using var starting=new Mutex(false,HelperMutex+".Starting",out bool first);
@@ -50,13 +49,15 @@ internal static class Channels
         }
     }
 
-    // Both launchers use the same build. Check the actual peer,
-    // not a path or a PID supplied by a browser.
-    internal static void Check(PipeStream pipe,bool server,string name,int? expected=null){
+    // Il PID del peer è quello fornito da Windows sulla pipe già connessa.
+    internal static Process Peer(PipeStream pipe,bool server,int? expected=null){
         uint pid;
         var ok=server?GetNamedPipeClientProcessId(pipe.SafePipeHandle,out pid):GetNamedPipeServerProcessId(pipe.SafePipeHandle,out pid);
         Local.Require(ok&&(expected==null||pid==expected),"Identità del processo non confermata.");
-        using var other=Process.GetProcessById((int)pid);
+        return Process.GetProcessById((int)pid);
+    }
+    internal static void Check(PipeStream pipe,bool server,string name,int? expected=null){
+        using var other=Peer(pipe,server,expected);
         var path=other.MainModule?.FileName;
         Local.Require(path!=null&&string.Equals(Path.GetFileName(path),name,StringComparison.OrdinalIgnoreCase)
             &&Local.FileHash(path)==SelfHash.Value
@@ -76,18 +77,24 @@ internal static class Channels
         byte[] n=new byte[4];BinaryPrimitives.WriteInt32LittleEndian(n,bytes.Length);
         await pipe.WriteAsync(n,cancel);await pipe.WriteAsync(bytes,cancel);await pipe.FlushAsync(cancel);
     }
-    public static async Task<T> Call<T>(string pipeName,object request,int timeout,int? owner=null,int connectMs=1400,string peer=HelperExe){
+    public static async Task<T> Call<T>(string pipeName,object request,int timeout,int? owner=null,int connectMs=1400,string peer=HelperExe,Session? monitor=null){
         using var stream=new NamedPipeClientStream(".",pipeName,PipeDirection.InOut,PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly,TokenImpersonationLevel.Identification);
         using var cap=new CancellationTokenSource(timeout);
         await stream.ConnectAsync(connectMs,cap.Token);
-        Check(stream,false,peer,owner);
+        if(monitor!=null){
+            using var worker=Peer(stream,false,owner);
+            VmProcess.CheckMonitor(worker,monitor);
+        }else Check(stream,false,peer,owner);
         await Send(stream,request,cap.Token);
         return await Read<T>(stream,cap.Token);
     }
     public static async Task Serve<T>(NamedPipeServerStream stream,string peer,Func<T,object> reply){
         using(stream)using(var io=new CancellationTokenSource(240000)){
             try{
-                Check(stream,true,peer);
+                if(typeof(T)==typeof(MonitorRequest)&&VmProcess.IsVm){
+                    using var helper=Peer(stream,true);
+                    VmProcess.CheckHelper(helper);
+                }else Check(stream,true,peer);
                 var request=await Read<T>(stream,io.Token);
                 if (request is Request { Op: "export" or "import" or "exportRuntime" or "deployRuntime" or "helperFolder" })
                     io.CancelAfter(TimeSpan.FromMinutes(15));
@@ -111,7 +118,8 @@ internal sealed class MonitorWorker(bool isolated=false):IDisposable
     internal static MonitorResult Send(Session session,MonitorRequest req){
         var limit=req.Op switch{"start"=>StartupTimeouts.WorkerMs,"stop" or "forceStop"=>12000,"status"=>6500,_=>18000};
         return Channels.Call<MonitorResult>(Channels.Agent(session.Token),req,limit,session.Worker,
-            req.Op=="start"?15000:1200).GetAwaiter().GetResult();
+            req.Op=="start"?15000:1200,monitor:session.WorkerHash==null&&session.WorkerProtocol==0?null:session)
+            .GetAwaiter().GetResult();
     }
     MonitorResult Handle(MonitorRequest req){
         bool creating=req.Op=="start"&&guest==null;

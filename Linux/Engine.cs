@@ -3,21 +3,20 @@ using System.Text.Json;
 
 namespace AbtSim;
 
-// Una sola istanza nel servizio Helper. Le GUI possono collegarsi e scollegarsi
-// senza possedere le VM. Il registro su disco contiene solo associazioni e dischi.
+// Il registro conserva l'identità delle AS gestite da processi indipendenti.
+// Nessuna chiave di immagine viene salvata insieme alla sessione.
 internal sealed class Engine : IDisposable
 {
     const int Protocol = 3;
     const int PoolSize = 25;
     const string Bridge = "br-abt";
-    sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware);
-    sealed record Live(Vm Machine, int Tap, Station Station);
+    sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null);
     sealed record Tap(int Number, string Name, string Status, string? Reason,
         string? Owner, string? Project, bool Fixed, string Revision);
 
     readonly object gate = new();
     readonly Dictionary<string, Slot> slots;
-    readonly Dictionary<string, Live> active = new();
+    readonly Dictionary<string, VmControl> active = new();
     readonly Dictionary<string, string> changes = new();
     readonly string registry = Path.Combine(Local.Root, "stations.json");
     readonly RemoteProjectCache shared;
@@ -52,11 +51,17 @@ internal sealed class Engine : IDisposable
               ?? throw new OperatorError("Registro AS non valido.")
             : new();
         var pins = new HashSet<int>();
-        foreach (var (id, slot) in slots)
+        foreach (var (id, slot) in slots) {
             Local.Require(id.Length == 64 && id.All(char.IsAsciiHexDigit) && slot != null &&
-                (slot.Pin == null || slot.Pin is >= 1 and <= PoolSize && pins.Add(slot.Pin.Value)),
+                (slot.Pin == null || slot.Pin is >= 1 and <= PoolSize && pins.Add(slot.Pin.Value)) &&
+                (slot.Lease==null || slot.Lease.Tap is >= 1 and <= PoolSize &&
+                    (slot.Pin==slot.Lease.Tap || slot.Pin==null && pins.Add(slot.Lease.Tap)) &&
+                    slot.Firmware!=null && slot.Lease.Station!=null && Guid.TryParseExact(slot.Lease.Token,"N",out _)),
                 "Registro AS non valido o associazione TAP duplicata.");
+            if(slot!.Lease is { } lease)active.Add(id,new VmControl(id,lease));
+        }
         ReloadRuntime();
+        Reap();
     }
 
     void ReloadRuntime()
@@ -77,14 +82,7 @@ internal sealed class Engine : IDisposable
         var next = new Dictionary<string,Slot>(slots);
         if (slot.Pin == null && slot.Firmware == null) next.Remove(id);
         else next[id] = slot;
-        string tmp = registry + "." + NewRevision();
-        try {
-            using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
-                JsonSerializer.Serialize(file, next, Local.Json);
-                file.Flush(true);
-            }
-            File.Move(tmp, registry, true);
-        } finally { File.Delete(tmp); }
+        PrivateSettings.Save(registry,next);
         if (next.ContainsKey(id)) slots[id] = slot;
         else slots.Remove(id);
         changes[id] = NewRevision();
@@ -94,11 +92,38 @@ internal sealed class Engine : IDisposable
     // imprevisti. La prenotazione permanente rimane in slots.
     void Reap()
     {
+        if(active.Count==0)return;
+        // Il timeout di un controllore non si somma a quello delle altre AS.
+        if(active.Count==1)active.Values.First().Refresh();
+        else Parallel.ForEach(active.Values, vm=>vm.Refresh());
         foreach (var (id, vm) in active.ToArray()) {
-            if (vm.Machine.State != "stopped") continue;
-            vm.Machine.Dispose();
-            active.Remove(id);
-            changes[id] = NewRevision();
+            if(vm.State=="stopped")Release(id,vm);
+        }
+    }
+
+    void Release(string id,VmControl vm)
+    {
+        var slot=slots[id];
+        Save(id,slot with {Lease=null,Firmware=vm.Creating&&!File.Exists(Disk(id))?null:slot.Firmware});
+        active.Remove(id);
+    }
+
+    internal object Health()
+    {
+        lock(gate){
+            Reap();
+            return new {version=typeof(Engine).Assembly.GetName().Version!.ToString(3),
+                running=active.Values.Count(vm=>vm.State=="running"),paused=active.Values.Count(vm=>vm.State=="paused"),
+                unreachable=active.Values.Count(vm=>vm.Issue!=null)};
+        }
+    }
+
+    internal void PrepareUpdate(int? protocol)
+    {
+        lock(gate){
+            Reap();
+            Local.Require(active.Count==0 || protocol==VmControl.Protocol && active.Values.All(vm=>vm.Issue==null),
+                "Aggiornamento sospeso. Verificare la raggiungibilità e la compatibilità dei controllori delle AS.");
         }
     }
 
@@ -152,10 +177,10 @@ internal sealed class Engine : IDisposable
             var pair = active.SingleOrDefault(x => x.Value.Tap == n);
             var slot = pair.Value != null ? slots[pair.Key] : slots.Values.SingleOrDefault(s => s.Pin == n);
             string name = Name(n);
-            var reason = CheckTap(name, pair.Value != null);
+            var reason = pair.Value?.Issue ?? CheckTap(name, pair.Value != null);
             string status = reason != null ? (reason == "TAP mancante" ? "missing" : "blocked")
                 : pair.Value == null ? (slot == null ? "free" : "reserved")
-                : pair.Value.Machine.State switch { "running"=>"used", "paused"=>"paused", _=>"blocked" };
+                : pair.Value.State switch { "running"=>"used", "paused"=>"paused", _=>"blocked" };
             return new Tap(n, name, status, reason, slot?.Code, slot?.Project, slot?.Pin == n,
                 Local.Hash($"{name}|{status}|{slot?.Code}|{slot?.Project}"));
         }).ToArray();
@@ -195,11 +220,11 @@ internal sealed class Engine : IDisposable
             string id = project!.StationKey(s);
             var vm = active.GetValueOrDefault(id);
             var slot = slots.GetValueOrDefault(id);
-            string state = vm?.Machine.State ?? "stopped";
+            string state = vm?.State ?? "stopped";
             string? reason = Reason(project, s, id, taps);
             return new {
                 s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason,
-                pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Machine.Pid,
+                pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
                 mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=(string?)null, serialNumber=(string?)null,
                 bacnet=vm == null ? "off" : state == "paused" ? "paused" : "unavailable",
                 bacnetDetail=vm == null ? null : "Risposta BACnet non verificata sul bridge Linux.",
@@ -280,17 +305,17 @@ internal sealed class Engine : IDisposable
         var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
         string id = project.StationKey(station);
         var vm = active.GetValueOrDefault(id);
-        string state = vm?.Machine.State ?? "stopped";
+        string state = vm?.State ?? "stopped";
         Local.Require(req.Revision == Revision(id, station, state), "Stato della AS cambiato. Aggiornare la vista.");
         if (vm != null) {
-            switch (req.Op) {
-                case "pause" when state == "running": vm.Machine.Pause(); break;
-                case "resume" when state == "paused": vm.Machine.Resume(); break;
-                case "restart" when state is "running" or "paused": vm.Machine.Restart(); break;
-                case "stop": vm.Machine.Stop(); Reap(); break;
-                default: throw new OperatorError("Comando non disponibile con la AS attiva.");
-            }
-            changes[id] = NewRevision();
+            Local.Require(req.Op switch {
+                "pause"=>state=="running", "resume"=>state=="paused",
+                "restart"=>state is "running" or "paused", "stop"=>true, _=>false
+            },"Comando non disponibile con la AS attiva.");
+            try{
+                vm.Act(req.Op);
+                if(vm.State=="stopped")Release(id,vm);
+            }finally{changes[id]=NewRevision();}
             return null;
         }
 
@@ -314,18 +339,18 @@ internal sealed class Engine : IDisposable
                 string model = station.Model.ToUpperInvariant();
                 string mac = SimulationProject.VmMac(id);
                 Local.Require(!active.Keys.Any(x => SimulationProject.VmMac(x) == mac), "MAC già in uso.");
-                Save(id, new Slot(station.Code, project.Name, model, slot.Pin, firmware));
-                Vm process;
+                var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null);
+                Save(id,new Slot(station.Code, project.Name, model, slot.Pin, firmware,lease));
+                var control=new VmControl(id,lease);
+                active.Add(id,control);
                 try {
-                    process = Vm.Start(RuntimeStore.BaseDisk, RuntimeStore.Kernel, Disk(id), model, mac, Name(tap), key);
+                    control.Act("start",model,key);
                 }
                 catch {
-                    // Un errore successivo alla creazione del disco deve lasciarlo
-                    // associato alla sua AS, anche se QEMU non ha aperto il monitor.
-                    if (slot.Firmware == null && !File.Exists(Disk(id))) Save(id, slot);
+                    control.Refresh();
+                    if(control.State=="stopped")Release(id,control);
                     throw;
                 }
-                active.Add(id, new Live(process, tap, station));
                 break;
             default: throw new OperatorError("Comando non disponibile.");
         }
@@ -337,10 +362,8 @@ internal sealed class Engine : IDisposable
         lock (gate) {
             closed = true;
             key = "";
-            Parallel.ForEach(active.Values, vm => {
-                try { vm.Machine.Dispose(); }
-                catch { /* Il servizio chiude anche i processi QEMU residui nel suo gruppo. */ }
-            });
+            // Il solo comando Ferma termina una AS. I controllori mantengono
+            // le socket QMP quando questo processo viene sostituito.
             active.Clear();
         }
     }

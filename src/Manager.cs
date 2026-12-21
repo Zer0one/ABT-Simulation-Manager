@@ -469,10 +469,7 @@ internal sealed class Manager:IDisposable
     void Start(Slot slot,string id,TapDevice? device,Station station,LanDevice? lan=null){
         var session=new Session{Tap=device?.Number,DeviceId=lan?.Id??device!.Guid,Npcap=lan!=null,NetworkName=lan?.Name,Ip=station.Ip,Instance=station.Instance,UdpPort=station.UdpPort};
         slot.LastRun=session.Token;
-        var info=new ProcessStartInfo(Environment.ProcessPath!){UseShellExecute=false,CreateNoWindow=true};
-        info.ArgumentList.Add("--agent");info.ArgumentList.Add(session.Token);
-        using var worker=Process.Start(info)??throw new OperatorError("Processo di controllo non avviato.");
-        session.Worker=worker.Id;session.Created=worker.StartTime.ToUniversalTime().Ticks;
+        using var worker=VmProcess.StartMonitor(session);
         slot.Active=session;
         try{
             db.Save(store); // no launch request before this reservation is durable

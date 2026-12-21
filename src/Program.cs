@@ -4,19 +4,26 @@ internal static class Program
     [STAThread] public static int Main(string[] args){
         bool test=args.Length==1&&args[0] is "--test-web" or "--test-helper";
         bool web=string.Equals(Path.GetFileName(Environment.ProcessPath),Channels.GuiExe,StringComparison.OrdinalIgnoreCase);
-        bool worker=args.Length==2&&args[0] is "--agent" or "--probe-agent";
+        bool worker=args.Length==2&&args[0]=="--probe-agent";
         try{
+            if(VmProcess.IsVm){
+                if(args.Length!=2||args[0] is not ("--agent" or "--switch"))return 2;
+                using var registration=VmProcess.Claim(args[0][2..],args[1]);
+                if(args[0]=="--switch")return SwitchHost.Run(args[1]);
+                Local.SetHelperRoot(new HelperStorage(Local.Profile).Current);
+                using var vm=new MonitorWorker();
+                return vm.Run(args[1]);
+            }
             if(web){
                 if(args.Length!=0 && !test)return 2;
                 return LocalWeb.Serve(test).GetAwaiter().GetResult();
             }
-            if(args is ["--switch",var adapter])return SwitchHost.Run(adapter);
             if(args.Length!=0&&args[0]=="--tap-admin")return TapDevices.RunElevated(args);
             if(worker||args.FirstOrDefault() is "--initialize" or "--probe-image" or "--check-models")
                 Local.SetHelperRoot(new HelperStorage(Local.Profile).Current);
             if(args.Length==1&&args[0] is "--initialize" or "--probe-image" or "--check-models")return Diagnostics.Run(args[0]);
             if(args.Length==2&&args[0]=="--probe-image")return Diagnostics.Run(args[0],args[1]);
-            if(worker){using var vm=new MonitorWorker(args[0]=="--probe-agent");return vm.Run(args[1]);}
+            if(worker){using var vm=new MonitorWorker(isolated:true);return vm.Run(args[1]);}
             bool automatic=args is ["--from-gui"];
             if(args.Length!=0&&!automatic&&(!test||args[0]!="--test-helper"||!Console.IsInputRedirected))return 2;
             using var single=new Mutex(true,Channels.HelperMutex,out bool acquired);
@@ -26,6 +33,7 @@ internal static class Program
                 MessageBox.Show("L’Helper è già attivo. Controlla l’area di notifica di Windows.","ABT Simulation Manager");
                 return 0;
             }
+            using var registrationHelper=test?null:VmProcess.RegisterHelper();
             ApplicationConfiguration.Initialize();
             using var tray=new Tray(test);
             Application.Run(tray);

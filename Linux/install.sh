@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.3
-digest=56f248d6f10c87b53dde145dc96cef41f3464d9c3d2e626f7c3928168d93b14c
+version=0.1.4
+digest=c744913bfb84fffb2b1b24f2b3aeed38e78ada0061a3658c32d8a61abc2118f4
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -11,8 +11,12 @@ cfg=/etc/abt-sim
 state=/var/lib/abt-sim
 tool=/usr/local/sbin/abt-manager
 units=/etc/systemd/system
-services=(abt-setup.service abt-helper.service abt-gui.service)
+services=(abt-helper.service abt-gui.service)
+templates=(abt-vm@.socket abt-vm@.service)
+sockets=(abt-vm@{01..25}.socket)
+vm_dir=/run/abt-vm
 switch=0
+new_sockets=0
 old=
 die(){ echo "$*" >&2; exit 1; }
 
@@ -23,18 +27,28 @@ cleanup(){
     if ((err && switch)); then
         echo "Installazione non riuscita. Ripristino dei servizi precedenti." >&2
         systemctl stop abt-gui abt-helper
+        # Solo la prima installazione o la migrazione da 0.1.3 possono
+        # aver aggiunto le socket. Quelle già esistenti non vengono fermate.
+        if ((new_sockets)); then
+            if systemctl is-active --quiet abt-vm@{01..25}.service; then
+                echo "VM attive durante la migrazione. Lascio i processi e le socket in esecuzione." >&2
+            else
+                systemctl disable --now "${sockets[@]}" >/dev/null 2>&1
+                rm -f -- "$units"/abt-vm@.{socket,service}
+            fi
+        fi
         if [[ -n $old ]]; then
             ln -sfnT "$old" "$app/current"
-            for unit in "${services[@]}"; do
+            for unit in "${services[@]}" "${templates[@]}"; do
                 [[ ! -f $work/$unit ]] || install -m 644 "$work/$unit" "$units/$unit"
             done
             systemctl daemon-reload
-            systemctl start abt-setup abt-helper abt-gui
+            systemctl start "${services[@]}"
         else
-            systemctl disable "${services[@]}" >/dev/null 2>&1
+            systemctl disable abt-setup.service "${services[@]}" >/dev/null 2>&1
             systemctl stop abt-setup >/dev/null 2>&1
             for unit in "${services[@]}"; do rm -f -- "$units/$unit"; done
-            rm -f -- "$app/current" "$tool"
+            rm -f -- "$units/abt-setup.service" "$app/current" "$tool"
             systemctl daemon-reload
         fi
     fi
@@ -74,7 +88,7 @@ dependencies(){
         die "Questo QEMU ARM non offre la macchina virt-2.8."
 }
 
-create_units(){
+create_setup_unit(){
     cat > "$units/abt-setup.service" <<'SETUP'
 [Unit]
 Description=ABT Simulation Manager - bridge isolato e TAP
@@ -90,10 +104,53 @@ RemainAfterExit=yes
 [Install]
 WantedBy=multi-user.target
 SETUP
+    chmod 644 "$units/abt-setup.service"
+}
+
+create_units(){
+    # La directory è creata da PID 1 anche dopo un riavvio a freddo.
+    # Nessuna RuntimeDirectory condivisa con abt-helper: arrestarlo non
+    # deve rimuovere i canali dei processi che controllano QEMU.
+    cat > "$units/abt-vm@.socket" <<'SOCKET'
+[Unit]
+Description=ABT Simulation Manager - canale VM %i
+
+[Socket]
+ListenStream=/run/abt-vm/%i.sock
+Accept=no
+SocketUser=abt-sim
+SocketGroup=abt-sim
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+SOCKET
+    cat > "$units/abt-vm@.service" <<UNIT
+[Unit]
+Description=ABT Simulation Manager - controllo VM %i
+
+[Service]
+User=abt-sim
+Group=abt-sim
+WorkingDirectory=$app/current
+ExecStart=$app/current/abt-sim vm %i
+KillMode=mixed
+TimeoutStopSec=150
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=$state
+UNIT
     for part in helper gui; do
         local extra= after=
         if [[ $part == helper ]]; then
             extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700'
+            after="${sockets[*]}"
         else
             after=abt-helper.service
         fi
@@ -125,7 +182,7 @@ $extra
 WantedBy=multi-user.target
 UNIT
     done
-    chmod 644 "$units"/abt-{setup,gui,helper}.service
+    chmod 644 "$units"/abt-{gui,helper}.service "$units"/abt-vm@.{socket,service}
 }
 
 credentials(){
@@ -153,16 +210,34 @@ credentials(){
     done
 }
 
+socket_directory(){
+    [[ -d $vm_dir && ! -L $vm_dir && $(stat -c '%u:%g:%a' "$vm_dir") == 0:0:755 ]]
+}
+
+sockets_ready(){
+    local path
+    socket_directory || return 1
+    # is-active --quiet su più unità verifica soltanto che almeno una sia
+    # attiva. Controllare tutte le istanze senza attivare i relativi servizi.
+    [[ $(systemctl is-active "${sockets[@]}" | grep -cx active) == ${#sockets[@]} ]] || return 1
+    [[ $(systemctl is-enabled "${sockets[@]}" | grep -cx enabled) == ${#sockets[@]} ]] || return 1
+    for path in "$vm_dir"/{01..25}.sock; do
+        [[ -S $path && ! -L $path && $(stat -c '%U:%G:%a' "$path") == abt-sim:abt-sim:600 ]] || return 1
+    done
+}
+
 healthy(){
     # Verifica i due servizi locali anche se la GUI è collegata a un altro
     # Helper. Non occorre leggere la password attiva né pubblicare progetti.
-    local url="https://$(cat /run/abt-address/ip):47891"
-    systemctl is-active --quiet abt-helper && systemctl is-active --quiet abt-gui &&
-        curl -q --noproxy '*' -fsS --max-time 10 --unix-socket /run/abt-sim/helper.sock \
-            -H 'Content-Type: application/json' -d '{"op":"health"}' http://localhost/api |
-            grep -F "\"version\":\"$version\"" >/dev/null &&
-        [[ $(curl -q --noproxy '*' -sS --max-time 10 --cacert "$cfg/cert.pem" \
-            -o /dev/null -w '%{http_code}' "$url/") == 401 ]]
+    local result url="https://$(cat /run/abt-address/ip):47891"
+    systemctl is-active --quiet abt-helper && systemctl is-active --quiet abt-gui || return 1
+    sockets_ready || return 1
+    result=$(curl -q --noproxy '*' -fsS --max-time 10 --unix-socket /run/abt-sim/helper.sock \
+        -H 'Content-Type: application/json' -d '{"op":"health"}' http://localhost/api) || return 1
+    [[ $result == *'"ok":true'* && $result == *"\"version\":\"$version\""* &&
+       $result == *'"unreachable":0'* ]] || return 1
+    [[ $(curl -q --noproxy '*' -sS --max-time 10 --cacert "$cfg/cert.pem" \
+        -o /dev/null -w '%{http_code}' "$url/") == 401 ]]
 }
 
 finish(){
@@ -194,11 +269,27 @@ main(){
         [[ $old == "$app/"* && -x $old/abt-sim ]] || die "Installazione precedente non riconosciuta."
         if [[ $old == "$dest" ]] && healthy 2>/dev/null; then finish; return; fi
         [[ $(readlink "$tool") == "$app/current/manager.sh" ]] || die "Percorso abt-manager non riconosciuto."
+        systemctl is-active --quiet abt-setup.service ||
+            die "abt-setup non è attivo. Verificare la rete di simulazione prima di aggiornare."
     else
         for path in "$app/current" "$tool" "$units"/abt-{setup,gui,helper}.service; do
             [[ ! -e $path && ! -L $path ]] || die "Percorso già in uso: $path"
         done
     fi
+    if [[ -e $vm_dir || -L $vm_dir ]]; then
+        socket_directory || die "Directory $vm_dir non valida. Sono richiesti root:root e permessi 0755."
+    fi
+    if [[ ! -e $units/abt-vm@.socket && ! -e $units/abt-vm@.service ]]; then
+        new_sockets=1
+        for path in "$vm_dir"/{01..25}.sock; do
+            [[ ! -e $path && ! -L $path ]] || die "Canale VM già in uso: $path"
+        done
+    elif [[ -z $old || ! -f $units/abt-vm@.socket || ! -f $units/abt-vm@.service ]]; then
+        die "Unità abt-vm già in uso o incomplete."
+    fi
+    for unit in "${services[@]}" "${templates[@]}"; do
+        [[ ! -L $units/$unit ]] || die "Collegamento inatteso: $units/$unit"
+    done
     work=$(mktemp -d /var/tmp/abt-install.XXXXXXXX)
     trap cleanup EXIT
     echo "Installazione di GUI e Helper Linux $version"
@@ -223,23 +314,30 @@ main(){
     credentials
     cd /
     runuser -u abt-sim -- "$dest/abt-sim" --self-test </dev/null
-    for unit in "${services[@]}"; do
+    for unit in "${services[@]}" "${templates[@]}"; do
         [[ ! -f $units/$unit ]] || cp "$units/$unit" "$work/"
     done
     if systemctl is-active --quiet abt-helper.service; then
         curl -q -fsS --noproxy '*' --max-time 120 --unix-socket /run/abt-sim/helper.sock \
-            -H 'Content-Type: application/json' -d '{"op":"prepareUpdate"}' http://localhost/api |
-            grep -q '"ok":true' || die "Helper occupato. Fermare le AS prima di aggiornare."
+            -H 'Content-Type: application/json' -d '{"op":"prepareUpdate","number":1}' http://localhost/api |
+            grep -F '"ok":true' >/dev/null || {
+                if ((new_sockets)); then
+                    die "Aggiornamento bloccato. Fino alla versione 0.1.3 occorre fermare tutte le AS prima di aggiornare."
+                fi
+                die "Aggiornamento bloccato. Verificare l’Helper e la raggiungibilità di tutte le VM."
+            }
     fi
     switch=1
-    if [[ -n $old ]]; then systemctl stop abt-gui abt-helper; fi
+    if [[ -n $old ]]; then systemctl stop abt-gui abt-helper; else create_setup_unit; fi
     ln -sfnT "$dest" "$app/current.next"
     mv -Tf "$app/current.next" "$app/current"
     ln -sfnT "$app/current/manager.sh" "$tool"
     create_units
     systemctl daemon-reload
     systemctl enable "${services[@]}"
-    systemctl restart abt-setup
+    if [[ -z $old ]]; then systemctl enable --now abt-setup.service; fi
+    systemctl enable --now "${sockets[@]}"
+    sockets_ready || die "Verifica delle 25 socket abt-vm fallita."
     systemctl start abt-helper abt-gui
     for attempt in {1..60}; do
         if healthy 2>/dev/null; then

@@ -15,7 +15,15 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 
 - Su Debian lo script installa da APT le dipendenze mancanti. Il collaudo completo dei servizi è stato eseguito su Debian 12. Su Debian 13 sono stati controllati i pacchetti e provati separatamente i binari QEMU 10.0.13 con dati sintetici.
 - Su altre distribuzioni con systemd prepara prima Bash, curl, certificati CA, OpenSSL, ICU, zlib, libstdc++, tar, coreutils, util-linux, useradd e iproute2. Servono `/usr/bin/7z`, `/usr/bin/qemu-img` e `/usr/bin/qemu-system-arm` con TCG e macchina `virt-2.8`. Queste distribuzioni restano da collaudare.
-- La prima esecuzione scarica il pacchetto del tag Linux indicato nello script, verifica SHA-256 e prova QEMU con un disco sintetico senza rete. Prima di un aggiornamento ferma le AS. L’Helper rifiuta il cambio di versione durante la simulazione. Rilanciare lo script sulla stessa versione funzionante lascia i servizi in esecuzione.
+- La prima esecuzione scarica il pacchetto del tag Linux indicato nello script, verifica SHA-256 e prova QEMU con un disco sintetico senza rete. Prima di passare dalla 0.1.3 o da una versione precedente ferma le AS una volta. Dalla 0.1.4 gli aggiornamenti compatibili mantengono le simulazioni attive. Rilanciare lo script sulla stessa versione funzionante lascia i servizi in esecuzione.
+
+## Aggiornamento con AS in funzione
+
+L’installer sostituisce GUI e Helper senza riavviare il bridge e i servizi delle VM. Mantieni attive anche le AS in pausa. A installazione conclusa, ricarica la GUI. Puoi ritrovare le macchine nel progetto o in **Sessioni e riserve**. La chiave della base è mantenuta solo in memoria dall’Helper. Dopo un riavvio reinseriscila per avviare altre AS. Le AS già attive restano gestibili.
+
+Ogni TAP ha un canale locale di systemd, da `abt-vm@01.socket` ad `abt-vm@25.socket`. Un servizio dedicato parte su richiesta e controlla QEMU tramite QMP. Il servizio resta in esecuzione fino alla chiusura della VM. L’Helper registra l’identità della sessione prima dell’avvio. Dopo un’interruzione riprende il controllo solo se il servizio conferma l’identità. In caso di timeout la TAP e il disco rimangono riservati.
+
+Per fermare una VM usa **Ferma** nella GUI. Il riavvio del sistema operativo arresta le VM. La sostituzione del runtime Siemens continua a richiedere tutte le AS ferme.
 
 ## Primo accesso
 
@@ -41,7 +49,7 @@ Le credenziali web, gli abbinamenti dell’Helper e il collegamento in uscita de
 
 ### Ultimo progetto remoto
 
-Quando la GUI Windows o Linux autorizzata pubblica un progetto, l’Helper Linux ne salva le informazioni in `/var/lib/abt-sim/remote-project.json` nella cartella privata del servizio. La voce **Progetto aperto sulla GUI remota** rimane selezionabile come **Ultimo progetto remoto** dopo 15 secondi di inattività. Lo stato delle AS arriva dall’Helper locale. I comandi agiscono sulle stesse VM e sugli stessi dischi. La copia sopravvive al riavvio dell’Helper, che su Linux arresta le VM. La selezione dell’archivio locale è indipendente.
+Quando la GUI Windows o Linux autorizzata pubblica un progetto, l’Helper Linux ne salva le informazioni in `/var/lib/abt-sim/remote-project.json` nella cartella privata del servizio. La voce **Progetto aperto sulla GUI remota** rimane selezionabile come **Ultimo progetto remoto** dopo 15 secondi di inattività. Lo stato delle AS arriva dall’Helper locale. I comandi agiscono sulle stesse VM e sugli stessi dischi. La copia sopravvive al riavvio dell’Helper. La selezione dell’archivio locale è indipendente.
 
 Se il progetto cambia, selezionalo di nuovo. Per le sessioni di altri progetti usa **Sessioni e riserve**. Una nuova associazione o la revoca dell’accesso remoto rimuove la copia. Non vengono memorizzati il percorso, l’archivio del Guest, la chiave o uno stato delle VM da riprodurre al riavvio.
 
@@ -57,9 +65,10 @@ Con l’Helper Linux il collegamento predefinito è **TAP su br-abt**. Le TAP de
 systemctl status abt-setup abt-helper abt-gui
 sudo journalctl -u abt-setup -u abt-helper -u abt-gui -b
 sudo systemctl restart abt-gui
+systemctl list-units 'abt-vm@*.service'
 ```
 
-Riavviare la sola GUI lascia attive le simulazioni. I dati sono in `/var/lib/abt-sim`, la configurazione riservata in `/etc/abt-sim`, i programmi in `/opt/abt-sim`. Il servizio usa l’account dedicato `abt-sim`. Fai il backup dei dati a stazioni ferme.
+Riavviare la GUI o l’Helper lascia attive le simulazioni. I dati sono in `/var/lib/abt-sim`, la configurazione riservata in `/etc/abt-sim`, i programmi in `/opt/abt-sim`. Il servizio usa l’account dedicato `abt-sim`. Fai il backup dei dati a stazioni ferme.
 
 ## Compilazione del pacchetto Linux
 

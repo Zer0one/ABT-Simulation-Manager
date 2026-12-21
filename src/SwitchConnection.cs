@@ -39,12 +39,13 @@ internal sealed class SwitchConnection : IDisposable
         try {
             try { pipe.Connect(200); }
             catch(TimeoutException){
-                var info=new ProcessStartInfo(Environment.ProcessPath!){CreateNoWindow=true,UseShellExecute=false,
-                    ArgumentList={"--switch",adapter.Id}};
-                using var process=Process.Start(info)??throw new OperatorError("Avvio switch non riuscito.");
+                using var process=VmProcess.StartSwitch(adapter.Id);
                 pipe.Connect(8000);
             }
-            Channels.Check(pipe,false,Channels.HelperExe);
+            if(VmProcess.IsVm){
+                using var peer=Channels.Peer(pipe,false);
+                VmProcess.CheckSwitch(peer,adapter.Id);
+            }else Channels.Check(pipe,false,Channels.HelperExe);
             using var timeout=new CancellationTokenSource(10000);
             Channels.Send(pipe,new SwitchHost.Join(id,adapter.Mac),timeout.Token).GetAwaiter().GetResult();
             var reply=Channels.Read<Answer>(pipe,timeout.Token).GetAwaiter().GetResult();
@@ -134,7 +135,7 @@ internal sealed class SwitchConnection : IDisposable
     }
 }
 
-// Un processo dello stesso Helper per interfaccia. Nessuna dipendenza dalla
+// Un processo di simulazione per interfaccia. Nessuna dipendenza dalla
 // finestra della GUI o dall'icona della SysTray. Si chiude dopo l'ultima AS.
 internal sealed class SwitchHost
 {
@@ -224,7 +225,10 @@ internal sealed class SwitchHost
         string? assigned=null;
         bool verified=false;
         try {
-            Channels.Check(stream,true,Channels.HelperExe);
+            if(VmProcess.IsVm){
+                using var peer=Channels.Peer(stream,true);
+                VmProcess.CheckMonitor(peer);
+            }else Channels.Check(stream,true,Channels.HelperExe);
             verified=true;
             var request=await Channels.Read<Join>(stream,timeout.Token);
             Local.Require(request.Id is {Length:64} && request.Id.All(Uri.IsHexDigit),"Identità AS non valida.");

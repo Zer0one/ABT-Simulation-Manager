@@ -37,6 +37,8 @@ internal sealed class Session
     public string DeviceId{get;set;}="";
     public int Worker{get;set;}
     public long Created{get;set;}
+    public string? WorkerHash{get;set;}
+    public int WorkerProtocol{get;set;}
     public int Pid{get;set;}
     public long Started{get;set;}
     public long BootUtc{get;set;}

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>ABTSimHelper</AssemblyName>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>false</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)..\..\src\NuGet.Config</RestoreConfigFile>
+    <NuGetAudit>false</NuGetAudit>
+    <Sources>..\..\src</Sources>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(Sources)\Channels.cs;$(Sources)\VmProcess.cs;$(Sources)\State.cs;$(Sources)\StartupTimeouts.cs;$(Sources)\SwitchConnection.cs;$(Sources)\GuestAddress.cs;$(Sources)\EthernetSwitch.cs" />
+  </ItemGroup>
+</Project>

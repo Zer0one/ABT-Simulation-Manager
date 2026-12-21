@@ -2,6 +2,12 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
+## Aggiornare senza interrompere le AS
+
+Le funzioni comuni avanzano in parallelo su Windows e Linux. Le due piattaforme mantengono pacchetti separati. Le AS avviate da **Windows 0.4.14** o **Linux 0.1.4** conservano processo QEMU, stato di esecuzione o pausa e collegamento di rete mentre riavvii o aggiorni GUI e Helper. I comandi tornano disponibili quando il nuovo Helper si ricollega. Puoi usare anche **Sessioni e riserve**.
+
+Per il primo passaggio dalle versioni precedenti ferma le AS avviate con quelle versioni. Per le successive versioni compatibili non serve. **Ferma** chiude sempre la singola VM. Il riavvio del sistema operativo e la disconnessione della sessione utente Windows possono interrompere le simulazioni.
+
 ## Gestire le AS quando la GUI remota si disconnette
 
 Da Windows 0.4.13 e Linux 0.1.2 l’Helper conserva sul proprio disco l’ultimo progetto di simulazione ricevuto da una GUI remota autorizzata. Nella GUI collegata all’Helper locale, apri **Progetto** e scegli **Progetto della GUI remota** oppure **Ultimo progetto remoto**. Dopo 15 secondi senza aggiornamenti cambia l’etichetta e la selezione resta valida. Puoi continuare a comandare le AS anche dopo aver chiuso il browser o la GUI remota.
@@ -35,7 +41,9 @@ La GUI rimane attiva anche se chiudi il browser. Dal menu dell’Helper nell’a
 
 Dalla versione 0.4.9 il comando usa Windows PowerShell e scarica la release pubblica senza GitHub CLI o account GitHub. Se hai ancora il comando della 0.4.7 o 0.4.8, sostituisci una sola volta **Aggiorna da GitHub.cmd** con la copia inclusa nello ZIP più recente.
 
-Ferma le AS. Nel menu dell’Helper nell’area di notifica scegli **Chiudi GUI e Helper**. Fai doppio clic su **Aggiorna da GitHub.cmd**, poi riapri il Manager. Il comando usa l’ultima release stabile, scarica lo ZIP nella cartella temporanea di Windows, ne verifica il digest e aggiorna solo i due eseguibili nella cartella corrente. Se usi cartelle diverse su più PC, ripeti l’aggiornamento in ciascuna cartella.
+Nel menu dell’Helper nell’area di notifica scegli **Chiudi GUI e Helper**. Fai doppio clic su **Aggiorna da GitHub.cmd**, poi riapri il Manager. Il comando usa l’ultima release stabile, scarica lo ZIP nella cartella temporanea di Windows, ne verifica il digest e aggiorna solo i due eseguibili nella cartella corrente. Se usi cartelle diverse su più PC, ripeti l’aggiornamento in ciascuna cartella.
+
+Il monitor di ciascuna AS e lo switch Npcap condiviso girano come **ABTSimVm.exe** in copie distinte per build nel profilo locale. Lasciali in esecuzione. Riapri il Manager con lo stesso account Windows. La GUI e l’Helper devono essere della stessa versione. I controllori già attivi conservano la versione con cui sono partiti fino alla chiusura delle rispettive VM.
 
 ## Windows · Sviluppo
 

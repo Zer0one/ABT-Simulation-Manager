@@ -16,7 +16,7 @@ powershell.exe -NoProfile -NonInteractive -Command ^
   "  $stream=[IO.File]::OpenRead($p); $sha=[Security.Cryptography.SHA256]::Create();" ^
   "  try{[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}finally{$sha.Dispose(); $stream.Dispose()}" ^
   "};" ^
-  "function Check-Closed { if(Get-Process -Name ABTSimGui,ABTSimHelper -ErrorAction SilentlyContinue){throw 'Ferma le AS, chiudi GUI e Helper e riprova.'} };" ^
+  "function Check-Closed { if(Get-Process -Name ABTSimGui,ABTSimHelper -ErrorAction SilentlyContinue){throw 'Chiudi GUI e Helper. Ferma solo le AS avviate con versioni precedenti alla 0.4.14.'} };" ^
   "function Version-Of($path){ [version](([Diagnostics.FileVersionInfo]::GetVersionInfo($path).ProductVersion -split '\+')[0]) };" ^
   "$installed=@(foreach($f in $files){ $p=Join-Path $root $f; if(Test-Path -LiteralPath $p){Version-Of $p} });" ^
   "if(@($installed | Where-Object {$_ -gt $version}).Count){throw 'La versione locale e piu recente. Nessun downgrade.'};" ^
