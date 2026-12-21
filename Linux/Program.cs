@@ -136,7 +136,7 @@ internal static class Program
                         Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");
                         engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime"));
                         result=new(true,null);
-                    }else result=engine!.Execute(cmd);
+                    }else result=engine!.Execute(cmd,remote:!socket);
                 }
                 await Write(context,result);
             }catch(Exception e) when(!res.HasStarted){

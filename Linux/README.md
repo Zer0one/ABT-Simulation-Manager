@@ -28,6 +28,12 @@ Gli aggiornamenti mantengono le credenziali esistenti. Se provieni dalla 0.1.0, 
 3. Usa **Apri archivio** per selezionare un progetto `.ABTArchive`. Il server conserva le informazioni delle stazioni dell’ultimo progetto e rimuove l’archivio temporaneo. Lo stesso file ritrova i suoi dischi anche se cambia nome. Un archivio con contenuto diverso identifica un nuovo progetto.
 4. Avvia una stazione con assegnazione automatica o prenota una TAP. **Sessioni e riserve** permette di gestire le simulazioni rimaste aperte quando cambi progetto. **Ripristina** elimina il disco differenziale della singola AS ferma.
 
+### Ultimo progetto remoto
+
+Quando la GUI Windows autorizzata pubblica un progetto, l’Helper Linux ne salva le informazioni in `/var/lib/abt-sim/remote-project.json` nella cartella privata del servizio. La voce **Progetto della GUI remota** rimane selezionabile come **Ultimo progetto remoto** dopo 15 secondi di inattività. Lo stato delle AS arriva dall’Helper locale. I comandi agiscono sulle stesse VM e sugli stessi dischi. La copia sopravvive al riavvio dell’Helper, che su Linux arresta le VM. La selezione dell’archivio locale è indipendente.
+
+Se il progetto cambia, selezionalo di nuovo. Per le sessioni di altri progetti usa **Sessioni e riserve**. Una nuova associazione o la revoca dell’accesso remoto rimuove la copia. Non vengono memorizzati il percorso, l’archivio del Guest, la chiave o uno stato delle VM da riprodurre al riavvio.
+
 ### Rete di simulazione
 
 Il servizio di preparazione crea 25 TAP, da `ABTSimTAP01` a `ABTSimTAP25`, sul bridge interno `br-abt`. Le VM condividono questo segmento isolato. La scheda di gestione rimane separata. In questa versione ABT Site esterno non può raggiungere le AS attraverso il bridge. La GUI mostra lo stato QEMU. La verifica BACnet, il collegamento esterno e il trasferimento dei dischi delle singole AS restano da implementare su Linux.

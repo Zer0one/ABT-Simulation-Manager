@@ -221,6 +221,7 @@ internal static class ProvaProgettiGui
             File.Delete(profile);
             File.Delete(oldDb);
             File.Delete(Path.Combine(root,"manager.db"));
+            File.Delete(Path.Combine(root,"remote-project.dpapi"));
             Directory.Delete(gui);
             Directory.Delete(root);
         }

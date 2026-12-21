@@ -813,7 +813,7 @@
         options.push(placeholder);
       }
       if (local()) {
-        // Alla scadenza conserva il segnaposto anche se il Guest ha già cambiato progetto.
+          // Non trasferire i comandi al nuovo progetto senza una scelta esplicita.
         if (!shared || expired) {
           const unavailable = new Option('Progetto della GUI remota · Non disponibile', 'remote:unavailable');
           unavailable.disabled = true;
@@ -821,8 +821,9 @@
           options.push(unavailable);
         }
         if (shared) {
-          const option = new Option('Progetto della GUI remota · ' + shared.name, shared.id);
-          option.title = [option.textContent, shared.version].filter(Boolean).join(' · ');
+            const option = new Option((shared.cached ? 'Ultimo progetto remoto · ' : 'Progetto della GUI remota · ') + shared.name, shared.id);
+            option.title = [option.textContent, shared.version, shared.cached ?
+              'Copia salvata sull’Helper. Stato delle VM aggiornato in tempo reale.' : ''].filter(Boolean).join(' · ');
           options.push(option);
         }
       }
@@ -852,7 +853,7 @@
     empty.querySelector('h2').textContent = expired ? 'Progetto remoto non più disponibile' :
       hasProjects ? 'Seleziona un progetto' : 'Nessun progetto trovato';
     empty.querySelector('p').textContent = expired ?
-      'La GUI remota si è scollegata o ha cambiato progetto. Seleziona di nuovo il progetto dal menu in alto.' : hasProjects ?
+        'Il progetto remoto è cambiato o è stato rimosso. Seleziona di nuovo il progetto dal menu in alto.' : hasProjects ?
       'Scegli un progetto dal menu in alto per visualizzare le stazioni.' :
       'Scegli la cartella dei progetti ABT Site. La ricerca include le sottocartelle. Puoi anche aprire un file .ABTArchive.';
     folderControls();

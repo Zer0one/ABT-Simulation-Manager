@@ -65,8 +65,7 @@ internal sealed class HelperAccess : IDisposable
         var old=listener;
         listener=null;
         if(old==null)return;
-        try{Task.Run(async()=>await old.DisposeAsync()).GetAwaiter().GetResult();}
-        finally{clearRemote?.Invoke();}
+        Task.Run(async()=>await old.DisposeAsync()).GetAwaiter().GetResult();
     }
 
     void Apply(Access cfg)
@@ -74,6 +73,10 @@ internal sealed class HelperAccess : IDisposable
         bool wasActive=listener!=null;
         Stop();
         try{
+            // La chiusura dell'Helper conserva la copia. La revoca esplicita
+            // e la sostituzione del client autorizzato la eliminano.
+            if(!cfg.Enabled || cfg.Client!=access.Client || cfg.Code!=access.Code)
+                clearRemote?.Invoke();
             if(cfg.Enabled)Start(cfg);
             ProfileFiles.Save(FilePath,cfg);
             access=cfg;issue=null;revision=Guid.NewGuid().ToString("N");

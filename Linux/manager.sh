@@ -105,6 +105,8 @@ case "${1:-}" in
         fi
         prepare
         trap 'systemctl restart abt-helper.service' EXIT
+        # La sostituzione o revoca dell'abbinamento invalida l'ultima copia.
+        rm -f -- /var/lib/abt-sim/remote-project.json
         openssl rand -hex 32 | tr 'a-f' 'A-F' > "$cfg/pair-token"
         chown root:abt-sim "$cfg/pair-token"
         chmod 640 "$cfg/pair-token"

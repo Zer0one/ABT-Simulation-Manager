@@ -9,7 +9,7 @@ internal sealed class HelperStorage
 {
     const string Locator="helper-root.dpapi";
     const string Database="manager.db";
-    static readonly string[] Settings=["helper-access.dpapi","helper-https.dpapi"];
+    static readonly string[] Settings=["helper-access.dpapi","helper-https.dpapi","remote-project.dpapi"];
     static readonly string[] Files=[Database,..Settings];
     static readonly StringComparer Names=StringComparer.OrdinalIgnoreCase;
     sealed record Location(string Path,Dictionary<string,string> Previous);
@@ -65,7 +65,11 @@ internal sealed class HelperStorage
         var hashes=new List<string>();
         foreach(var name in Files){
             var file=Path.Combine(folder,name);
-            if(!Path.Exists(file)){hashes.Add("-");continue;}
+            if(!Path.Exists(file)){
+                // Mantiene le impronte già salvate prima dell'introduzione della cache.
+                if(name!="remote-project.dpapi")hashes.Add("-");
+                continue;
+            }
             Local.Require((File.GetAttributes(file)&(FileAttributes.ReparsePoint|FileAttributes.Directory))==0,
                 "File dati non valido o collegamento nella cartella dell’Helper.");
             using var input=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);

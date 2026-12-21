@@ -65,15 +65,18 @@ internal sealed class Gui : IDisposable
         if(req.Path=="/project"||req.Path=="/runtime") return await Upload(ctx,req.Path=="/project");
         if(req.Path!="/api")return new(false,null,"Percorso non disponibile.",404);
         var cmd=await Program.Read(req,ctx.RequestAborted);
+        Local.Require(cmd.Snapshot==null,"Dati di progetto non ammessi dal browser.");
         if(cmd.Op is "keySet" or "keyClear")
             return await Send(new(cmd.Op,ImageId:cmd.ImageId,Value:cmd.Value,Revision:cmd.Revision));
         Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin",
             "Comando non disponibile.");
         var project=selected;
-        bool sessions=cmd.ProjectId==SimulationProject.Sessions;
-        var id=sessions ? SimulationProject.Sessions : project?.Id;
+        // Per le viste dell’Helper il browser invia solo l’identificatore scelto.
+        // L’Helper controlla che corrisponda ancora al progetto condiviso.
+        bool helperView=cmd.ProjectId==SimulationProject.Sessions || SimulationProject.IsRemote(cmd.ProjectId);
+        var id=helperView ? cmd.ProjectId : project?.Id;
         if(cmd.Op!="status")Local.Require(id!=null && cmd.ProjectId==id,"Progetto cambiato. Aggiornare la vista.");
-        var answer=await Send(new(cmd.Op,id,cmd.StationId,cmd.Number,Revision:cmd.Revision,Snapshot:sessions?null:project));
+        var answer=await Send(new(cmd.Op,id,cmd.StationId,cmd.Number,Revision:cmd.Revision,Snapshot:helperView?null:project));
         if(!answer.Ok || cmd.Op!="status")return answer;
         return new(true,new {
             project=project==null?null:new {project.Id,project.Name},

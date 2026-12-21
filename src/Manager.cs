@@ -9,25 +9,8 @@ internal sealed record TapRow(int Number,string Name,string Status,string? Reaso
 internal sealed class Manager:IDisposable
 {
     readonly object gate=new();
-    // Accesso sotto gate. Solo lo status ricevuto dal canale HTTPS autenticato
-    // può pubblicare un progetto o prolungarne la disponibilità sulla GUI locale.
-    sealed record RemoteView(string Id,SimulationProject Project,long Updated);
-    readonly Func<long> clockMs;
-    RemoteView? shared;
-    RemoteView? Available(){
-        if(shared!=null&&clockMs()-shared.Updated>=15000)shared=null;
-        return shared;
-    }
-    internal void ClearRemote(){lock(gate)shared=null;}
-    void Publish(SimulationProject? project){
-        if(project==null||project==Recovery){shared=null;return;}
-        var currentView=Available();
-        // Aggiornare le descrizioni anche se la configurazione è rimasta la stessa.
-        // Un cambio tecnico invalida invece i comandi ancora aperti sull'Host.
-        var id=currentView!=null&&currentView.Project.SameConfigurationAs(project)
-            ?currentView.Id:SimulationProject.RemotePrefix+Guid.NewGuid().ToString("N");
-        shared=new(id,project with{Stations=project.Stations.ToList()},clockMs());
-    }
+    readonly RemoteProjectCache shared;
+    internal void ClearRemote(){lock(gate)shared.Clear();}
 
     int commandBusy;
     readonly BacnetWatch bacnet=new();
@@ -45,12 +28,16 @@ internal sealed class Manager:IDisposable
     internal bool Connected=>Environment.TickCount64-Interlocked.Read(ref lastPing)<15000&&lastPing!=0;
     internal string Tooltip=>$"ABT Simulation Manager\nWebApp {(Connected?"connessa":"scollegata")}\n{Volatile.Read(ref tip)}";
     internal Manager(bool testing=false,IArchiveDialogs? archives=null,Func<ManagerState,NetworkOptions>? readNetwork=null,Func<long>? clockMs=null){
-        this.clockMs=clockMs??(()=>Environment.TickCount64);
         this.archives=archives;
         this.readNetwork=readNetwork??NetworkOptions.Read;
         var testId=Guid.TryParseExact(Environment.GetEnvironmentVariable("ABTSIM_TEST_ID"),"N",out var guid)?guid:Guid.NewGuid();
         var profile=testing?Path.Combine(Path.GetTempPath(),"ABTSimTest-"+testId.ToString("N")):Local.Profile;
         storage=new HelperStorage(profile,live:!testing);
+        string CopyFile()=>Path.Combine(storage.Current,"remote-project.dpapi");
+        shared=new(()=>ProfileFiles.Load<RemoteProjectCopy>(CopyFile()),copy=>{
+            if(copy==null)File.Delete(CopyFile());
+            else ProfileFiles.Save(CopyFile(),copy);
+        },clockMs);
         db=new RegistryStore(storage.Current);
         store=db.Read();
         // Le destinazioni esplicite della 0.4.1 restano nel rispettivo Slot.
@@ -147,7 +134,7 @@ internal sealed class Manager:IDisposable
     }
     internal void Refresh(){
         if((lastScan!=0&&Environment.TickCount64-lastScan<4800)||!Monitor.TryEnter(gate))return;
-        try{if(!disposed){Available();Inventory();}}catch{Volatile.Write(ref tip,"Inventario da verificare");}finally{Monitor.Exit(gate);}
+        try{if(!disposed)Inventory();}catch{Volatile.Write(ref tip,"Inventario da verificare");}finally{Monitor.Exit(gate);}
     }
     internal string[]? Running(){
         if(!Monitor.TryEnter(gate))return null;
@@ -237,10 +224,9 @@ internal sealed class Manager:IDisposable
             .Select(kv=>(object)new{kv.Value.Code,kv.Value.Project,name=kv.Value.Active?.NetworkName??network.DeviceName,
                 state=current.GetValueOrDefault(kv.Key,"stopped"),@fixed=kv.Value.Npcap,active=kv.Value.Active!=null}).ToArray() };
         var info=storage.Info(store);
-        if(remote)Publish(p);
-        var view=remote?null:Available();
+        if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,
-            remoteProject=view==null?null:new{view.Id,view.Project.Name,view.Project.Version}};
+            remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
         var network=readNetwork(store);
@@ -264,7 +250,7 @@ internal sealed class Manager:IDisposable
         string? viewId=null;
         if(SimulationProject.IsRemote(req.ProjectId)){
             Local.Require(!remote&&req.Snapshot==null,"La selezione remota è disponibile solo nella GUI locale.");
-            var view=Available();
+            var view=shared.Current;
             if(view==null||req.ProjectId!=view.Id){
                 Local.Require(req.Op=="status","Progetto remoto cambiato o non disponibile. Selezionalo di nuovo.");
                 return Status(null,[],Inventory(),false,SimulationProject.Unavailable);

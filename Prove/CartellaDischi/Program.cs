@@ -68,7 +68,7 @@ internal static class ProvaCartellaDischi
         return nomi.Append("manifest.json").ToDictionary(name=>name,name=>Local.FileHash(Path.Combine(dir,name)));
     }
 
-    static readonly string[] Impostazioni=["helper-access.dpapi","helper-https.dpapi"];
+    static readonly string[] Impostazioni=["helper-access.dpapi","helper-https.dpapi","remote-project.dpapi"];
     static void ScriviImpostazioni(string root,byte valore)
     {
         for(int i=0;i<Impostazioni.Length;i++)

@@ -185,7 +185,7 @@ internal sealed class GuiProjects
         state.Remove("remoteProject");
         if(local){
             bool expired=state["projectId"]?.GetValue<string>()==SimulationProject.Unavailable;
-            if(expired)notice="La GUI remota ha cambiato progetto o non è più connessa. Seleziona un progetto.";
+            if(expired)notice="Il progetto remoto è cambiato o non è più disponibile. Seleziona un progetto.";
             if(remote==null)
                 list.Add(new JsonObject{["id"]=SimulationProject.Unavailable,["name"]="Progetto remoto non disponibile",
                     ["folder"]="",["kind"]="remote",["version"]="",["available"]=false});

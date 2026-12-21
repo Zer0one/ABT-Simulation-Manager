@@ -2,6 +2,12 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
+## Gestire le AS quando la GUI remota si disconnette
+
+Da Windows 0.4.13 e Linux 0.1.2 l’Helper conserva sul proprio disco l’ultimo progetto di simulazione ricevuto da una GUI remota autorizzata. Nella GUI collegata all’Helper locale, apri **Progetto** e scegli **Progetto della GUI remota** oppure **Ultimo progetto remoto**. Dopo 15 secondi senza aggiornamenti cambia l’etichetta e la selezione resta valida. Puoi continuare a comandare le AS anche dopo aver chiuso il browser o la GUI remota.
+
+La copia contiene i dati delle stazioni, comprese le descrizioni. L’Helper rilegge lo stato delle VM e delle interfacce a ogni aggiornamento. Il progetto rimane selezionabile al riavvio dell’Helper. Un nuovo progetto remoto sostituisce la copia. Per le AS di altri progetti usa **Sessioni e riserve**. Revocare o sostituire l’abbinamento cancella la copia attiva.
+
 ## Linux x64 · Anteprima
 
 Per installare o aggiornare GUI e Helper su una macchina fisica o virtuale con systemd, esegui nella shell Linux

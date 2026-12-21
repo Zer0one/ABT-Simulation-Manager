@@ -20,6 +20,7 @@ internal sealed class Engine : IDisposable
     readonly Dictionary<string, Live> active = new();
     readonly Dictionary<string, string> changes = new();
     readonly string registry = Path.Combine(Local.Root, "stations.json");
+    readonly RemoteProjectCache shared;
     readonly string disks = Path.Combine(Local.Root, "Disks");
     string[] models = [];
     string firmware = "", imageId = "", key = "", keyRevision = NewRevision();
@@ -32,6 +33,20 @@ internal sealed class Engine : IDisposable
     internal Engine()
     {
         Directory.CreateDirectory(disks);
+        var path = Path.Combine(Local.Root, "remote-project.json");
+        shared = new(() => File.Exists(path) && new FileInfo(path).LinkTarget == null
+            ? JsonSerializer.Deserialize<RemoteProjectCopy>(File.ReadAllBytes(path), Local.Json) : null,
+            copy => {
+                if (copy == null) { File.Delete(path); return; }
+                string tmp = path + "." + NewRevision();
+                try {
+                    using (var file = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                        JsonSerializer.Serialize(file, copy, Local.Json);
+                        file.Flush(true);
+                    }
+                    File.Move(tmp, path, true);
+                } finally { File.Delete(tmp); }
+            });
         slots = File.Exists(registry)
             ? JsonSerializer.Deserialize<Dictionary<string,Slot>>(File.ReadAllBytes(registry), Local.Json)
               ?? throw new OperatorError("Registro AS non valido.")
@@ -166,7 +181,7 @@ internal sealed class Engine : IDisposable
         return taps.Any(t => t.Status == "free") ? null : "Nessuna TAP libera.";
     }
 
-    object Status(SimulationProject? project, Tap[] taps)
+    object Status(SimulationProject? project, Tap[] taps, bool remote, string? viewId = null)
     {
         bool available = models.Length != 0, configured = available && key.Length != 0;
         bool recovery = project?.Id == SimulationProject.Sessions;
@@ -194,11 +209,12 @@ internal sealed class Engine : IDisposable
         var storage = new {path=Local.Root, defaultPath=Local.Root, revision=keyRevision, busy=active.Count != 0};
         var network = new {mode="tap", deviceId=(string?)null, deviceName=Bridge, devices=Array.Empty<object>(),
             revision=Local.Hash(Bridge), issue=(string?)null, users=Array.Empty<object>()};
-        return new {projectId=project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
-            stations=rows, taps, models=installed, image, storage, network, remoteProject=(object?)null};
+        if (remote) shared.Publish(project);
+        return new {projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
+            stations=rows, taps, models=installed, image, storage, network, remoteProject=remote ? null : shared.Description()};
     }
 
-    internal Answer Execute(Request req)
+    internal Answer Execute(Request req, bool remote = false)
     {
         if (req.Protocol != 0 && req.Protocol != Protocol)
             return new(false,null,"Versione del protocollo incompatibile.",409);
@@ -209,15 +225,26 @@ internal sealed class Engine : IDisposable
         try {
             Local.Require(!closed, "Helper in chiusura.");
             Reap();
-            return new(true, Dispatch(req));
+            return new(true, Dispatch(req, remote));
         }
         catch (OperatorError e) { return new(false,null,e.Message,400); }
         catch (Exception e) { return new(false,null,Local.Error(e),500); }
         finally { Monitor.Exit(gate); }
     }
 
-    object? Dispatch(Request req)
+    object? Dispatch(Request req, bool remote)
     {
+        string? viewId = null;
+        if (SimulationProject.IsRemote(req.ProjectId)) {
+            Local.Require(!remote && req.Snapshot == null, "Questa vista è disponibile solo nella GUI locale.");
+            var view = shared.Current;
+            if (view == null || req.ProjectId != view.Id) {
+                Local.Require(req.Op == "status", "Progetto remoto cambiato. Selezionalo di nuovo.");
+                return Status(null, Inventory(), false, SimulationProject.Unavailable);
+            }
+            viewId = view.Id;
+            req = req with {ProjectId=view.Project.Id, Snapshot=view.Project};
+        }
         if (req.Op is "keySet" or "keyClear") {
             Local.Require(models.Length != 0 && req.ImageId == imageId && req.Revision == keyRevision,
                 "Base o configurazione cambiata. Aggiornare la vista.");
@@ -240,11 +267,11 @@ internal sealed class Engine : IDisposable
         }
         else if (project == null) {
             Local.Require(req.Op == "status" && req.ProjectId == null, "Scegliere un progetto.");
-            return Status(null, Inventory());
+            return Status(null, Inventory(), remote);
         }
         else project.Validate(req.ProjectId);
 
-        if (req.Op == "status") return Status(project, Inventory());
+        if (req.Op == "status") return Status(project, Inventory(), remote, viewId);
         var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
         string id = project.StationKey(station);
         var vm = active.GetValueOrDefault(id);

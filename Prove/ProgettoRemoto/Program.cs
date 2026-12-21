@@ -1,6 +1,7 @@
 // dotnet run --project .\Prove\ProgettoRemoto\ProgettoRemoto.csproj -c Release
 // Trasporto in memoria dopo l'autenticazione. Nessun listener, driver, disco AS o chiave.
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace AbtSim;
 
@@ -21,6 +22,21 @@ internal static class ProvaProgettoRemoto
         return JsonSerializer.Deserialize<T>(json,Local.Json)!;
     }
 
+    static void CheckCache(string file,string id,SimulationProject project)
+    {
+        var saved=ProfileFiles.Load<JsonObject>(file);
+        var expected=JsonSerializer.SerializeToNode(new{id,project},Local.Json);
+        Check(JsonNode.DeepEquals(saved,expected),
+            "La cache protetta deve contenere solo l’alias e il progetto corrente, senza percorsi o cataloghi");
+    }
+
+    sealed class HelperProfile(Func<Manager> open):IDisposable
+    {
+        internal Manager Current{get;private set;}=open();
+        internal void Restart(){Current.Dispose();Current=open();}
+        public void Dispose()=>Current.Dispose();
+    }
+
     static JsonElement View(Answer answer)
     {
         Check(answer.Ok,answer.Error??"Risposta negativa");
@@ -30,7 +46,7 @@ internal static class ProvaProgettoRemoto
     static JsonElement Row(JsonElement state)=>state.GetProperty("stations").EnumerateArray().Single();
     static IEnumerable<JsonElement> Remote(JsonElement state)=>
         state.GetProperty("projects").EnumerateArray().Where(p=>Text(p,"kind")=="remote");
-    static string Option(JsonElement state,string? name)
+    static string Option(JsonElement state,string? name,bool cached=false)
     {
         var choices=Remote(state).ToArray();
         Check(choices.Length==1,"Numero di voci remote errato");
@@ -39,7 +55,16 @@ internal static class ProvaProgettoRemoto
         Check(option.GetProperty("available").GetBoolean()==(name!=null),"Disponibilità errata");
         Check(name==null?id==Unavailable:Text(option,"name")==name&&id.StartsWith("remote:")&&id!=Unavailable,
             "Voce del progetto remoto errata");
+        if(name!=null)Check(option.GetProperty("cached").GetBoolean()==cached,
+            $"Stato della cache errato per {name}, atteso cached={cached}");
         return id;
+    }
+    static void Cached(JsonElement state,string id,string name,JsonElement expected)
+    {
+        Check(Option(state,name,cached:true)==id&&Text(state,"projectId")==id,
+            "Riferimento locale cambiato durante la disconnessione");
+        Check(Row(state).GetRawText()==Row(expected).GetRawText(),
+            "Dati AS, descrizione, identità o revisione cambiati nella copia locale");
     }
     static void Invalidated(JsonElement state)
     {
@@ -71,7 +96,9 @@ internal static class ProvaProgettoRemoto
         var guest=new GuiProjects(guestPath);
         var nic=new LanDevice(Guid.NewGuid().ToString(),"Ethernet test","192.0.2.1/24",true,"020000000001");
         long now=100000;
-        using var manager=new Manager(testing:true,readNetwork:_=>new("tap",nic.Id,nic.Name,[nic],"test",null),clockMs:()=>now);
+        string cache=Path.Combine(root,"remote-project.dpapi");
+        using var helper=new HelperProfile(()=>new Manager(testing:true,
+            readNetwork:_=>new("tap",nic.Id,nic.Name,[nic],"test",null),clockMs:()=>now));
 
         Task<Answer> Send(Request request,bool local)
         {
@@ -80,7 +107,7 @@ internal static class ProvaProgettoRemoto
             if(input.Snapshot!=null)
                 Check(!string.IsNullOrEmpty(input.Snapshot.Stations.Single().Description),
                     "Campo mancante nell’oggetto progetto inviato all’Helper");
-            var reply=local?manager.Accept(input):manager.AcceptRemote(input);
+            var reply=local?helper.Current.Accept(input):helper.Current.AcceptRemote(input);
             return Task.FromResult(OnWire(reply));
         }
 
@@ -131,6 +158,8 @@ internal static class ProvaProgettoRemoto
         Check(Text(Row(updated),"description")==UpdatedDescription&&updated.GetProperty("stations").EnumerateArray()
             .Any(s=>Text(s,"id")==Node&&Text(s,"description").Contains("VENTILAZ",StringComparison.OrdinalIgnoreCase)),
             "Testo aggiornato assente nella riga usata dal filtro");
+        var alfa=new SimulationProject(ids[0],"Alfa","6.1",stations);
+        CheckCache(cache,token,alfa);
 
         var pin=new Request("pin",token,Node,Mode:"npcap",Revision:revision);
         View(await LocalRequest(pin));
@@ -160,27 +189,75 @@ internal static class ProvaProgettoRemoto
         var pinBeta=pin with{ProjectId=next,Revision=Text(Row(second),"revision")};
         now+=14999;
         Check(Option(await Host(next),"Beta")==next,"Progetto scaduto in anticipo");
-        now+=2;
+        now++;
+        Cached(await Host(next),next,"Beta",second);
+        host=new GuiProjects(hostPath);
+        var reopened=await Host();
+        Check(Text(reopened,"projectId")==localId&&Option(reopened,"Beta",cached:true)==next,
+            "Catalogo locale o progetto in cache perso riaprendo la GUI");
+        Cached(await Host(next),next,"Beta",second);
+
+        // La cache mantiene i dati tecnici. Le riserve e le revisioni restano quelle del Manager.
+        Check(!(await Send(pinBeta,false)).Ok,"Alias in cache accettato sul canale remoto");
+        Check(!(await Send(pinBeta with{Snapshot=new(ids[1],"Beta","6.1",drop.Items[1].Stations)},true)).Ok,
+            "Accettato uno snapshot esterno al posto dei dati in cache");
+        View(await LocalRequest(pinBeta));
+        var pinned=await Host(next);
+        string betaRevision=Text(Row(pinned),"revision");
+        Check(Option(pinned,"Beta",cached:true)==next&&Row(pinned).GetProperty("npcap").GetBoolean()&&
+            betaRevision!=pinBeta.Revision&&Text(Row(pinned),"mac")==Text(Row(second),"mac"),
+            "Associazione locale in cache o identità della AS errata");
         await Reject(pinBeta);
-        var expired=await Host(next);
-        Invalidated(expired);
-        Option(expired,null);
-        Check(!Row(await GuestStatus(ids[1])).GetProperty("npcap").GetBoolean(),"Comando scaduto applicato a Beta");
-        string renewed=Option(await Host(),"Beta");
-        Check(renewed!=next,"Riattivato il riferimento scaduto");
-        await Reject(pinBeta);
+        var reconnected=await GuestStatus(ids[1]);
+        Check(Row(reconnected).GetRawText()==Row(pinned).GetRawText()&&Option(await Host(next),"Beta")==next,
+            "Riconnessione allo stesso progetto con alias o riserva diversi");
+
+        // Anche senza timeout il Guest può smettere di pubblicare un progetto.
+        View(await Send(new("status"),false));
+        Cached(await Host(next),next,"Beta",pinned);
+        await GuestStatus(ids[1]);
+        Check(Option(await Host(next),"Beta")==next,"Alias cambiato dopo uno stato remoto senza progetto");
+        await GuestStatus(SimulationProject.Sessions);
+        Cached(await Host(next),next,"Beta",pinned);
+
+        // Cambia solo l'IP. L'identità della AS resta la stessa, l'alias precedente va respinto.
+        var unpinBeta=pinBeta with{Mode=null,Revision=betaRevision};
+        var betaStations=drop.Items[1].Stations;
+        betaStations[0]=betaStations[0] with{Ip="192.0.2.77"};
+        View(await guest.Dispatch(new("dropFolder",ids[1],Value:JsonSerializer.Serialize(drop,Local.Json)),
+            _=>throw new InvalidOperationException("Cartella inoltrata all'Helper"),local:false));
+        var modified=await GuestStatus(ids[1]);
+        var stale=await Host(next);
+        Invalidated(stale);
+        string replacement=Option(stale,"Beta");
+        Check(replacement!=next&&Text(Row(modified),"ip")=="192.0.2.77"&&Text(Row(modified),"revision")==betaRevision,
+            "Cambio tecnico non rilevato o identità della AS perduta");
+        await Reject(unpinBeta);
+        View(await LocalRequest(unpinBeta with{ProjectId=replacement}));
 
         await GuestStatus(ids[0]);
         string back=Option(await Host(),"Alfa");
-        Check(back!=token&&Row(await Host(back)).GetProperty("npcap").GetBoolean(),"Rientro su Alfa o riserva errati");
+        var restored=await Host(back);
+        Check(back!=token&&Row(restored).GetProperty("npcap").GetBoolean()&&Text(Row(restored),"description")==UpdatedDescription,
+            "Rientro su Alfa, descrizione o riserva errati");
         await Reject(unpin);
-        manager.ClearRemote();
+        helper.Restart();
+        host=new GuiProjects(hostPath);
+        Cached(await Host(back),back,"Alfa",restored);
+        CheckCache(cache,back,alfa);
+        helper.Current.ClearRemote();
+        Check(!File.Exists(cache),"Cache ancora sul disco dopo la revoca");
         await Reject(unpin with{ProjectId=back});
         var revoked=await Host(back);
         Invalidated(revoked);
         Option(revoked,null);
+        helper.Restart();
+        var empty=await Host(back);
+        Invalidated(empty);
+        Option(empty,null);
+        await Reject(unpin with{ProjectId=back});
         Check(Text(Row(await Host(SimulationProject.Sessions)),"id")==Local.Hash(ids[0]+"/"+Node),
-            "Riserva persa dopo scadenza o revoca");
+            "Riserva persa dopo disconnessione, riavvio o revoca");
     }
 
     static async Task<int> Main()
@@ -192,7 +269,7 @@ internal static class ProvaProgettoRemoto
         Environment.SetEnvironmentVariable("ABTSIM_TEST_ID",id);
         try{
             await Test(root);
-            Console.WriteLine("OK · Progetto remoto, descrizioni AS, identità e riserva, cambio, scadenza, riconnessione e revoca.");
+            Console.WriteLine("OK · Progetto remoto, cache protetta, identità e riserve, riconnessione, cambi tecnici, riavvio e revoca.");
             return 0;
         }catch(Exception ex){
             Console.Error.WriteLine(ex);

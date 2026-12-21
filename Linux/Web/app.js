@@ -1,6 +1,7 @@
 "use strict";
 const $ = id => document.getElementById(id);
-let inventory, project, sessions = false, busy = false, connected = false;
+let inventory, busy = false, connected = false;
+let selection = "", beforeSessions = "", filterProject, lastProjects;
 let generation = 0, lastTable, lastTaps, lastError = "";
 const names = {running:"In esecuzione", paused:"In pausa", stopped:"Ferma", fault:"Da verificare"};
 const tapNames = {free:"Libera", reserved:"Riservata", used:"In uso", paused:"In pausa",
@@ -69,21 +70,50 @@ function connection(ok) {
   $("helper").textContent = ok ? "Helper connesso" : "Helper non raggiungibile";
   controls();
 }
+function projectList(local) {
+  const remote = inventory.remoteProject;
+  const unavailable = inventory.projectId === "remote:unavailable";
+  const signature = JSON.stringify([local, remote, unavailable, selection]);
+  if (lastProjects === signature) return;
+  const options = [];
+  function add(value, name, tooltip = name, disabled = false) {
+    const option = node("option", name);
+    option.value = value;
+    option.title = tooltip;
+    option.disabled = disabled;
+    options.push(option);
+  }
+  add("", local?.name || "Nessun progetto locale");
+  if (unavailable) add(selection, "Progetto remoto non disponibile",
+    "Scegli un progetto dall’elenco.", true);
+  if (remote && (!unavailable || remote.id !== selection)) {
+    const label = remote.cached ? "Ultimo progetto remoto" : "Progetto della GUI remota";
+    const source = remote.cached
+      ? "Copia dell’ultimo progetto condiviso. Lo stato delle VM è aggiornato dall’Helper."
+      : "Progetto condiviso dalla GUI Windows collegata all’Helper.";
+    add(remote.id, label + " · " + remote.name, remote.name + " · " + source);
+  }
+  add("sessions", "Sessioni e riserve");
+  $("project").replaceChildren(...options);
+  $("project").value = selection;
+  $("project").title = options.find(o => o.value === selection)?.title || "";
+  lastProjects = signature;
+}
 async function refresh() {
   const current = ++generation;
   try {
-    const data = await post({op:"status", projectId:sessions ? "sessions" : undefined});
+    const data = await post({op:"status", projectId:selection || undefined});
     if (current !== generation) return;
     if (inventory?.image.revision !== data.inventory.image.revision) $("key").value = "";
-    if (inventory?.projectId !== data.inventory.projectId) {
+    const view = selection || data.inventory.projectId;
+    if (filterProject !== view) {
       $("filter").value = "";
       $("station-table").parentElement.scrollTop = 0;
+      filterProject = view;
     }
     inventory = data.inventory;
-    project = data.project;
     $("version").textContent = "Linux · " + data.version;
-    $("project").options[0].textContent = project?.name || "Nessun progetto";
-    $("project").value = sessions ? "sessions" : "";
+    projectList(data.project);
     if (lastError) message("Connessione ripristinata.");
     lastError = "";
     connection(true);
@@ -105,7 +135,7 @@ async function command(cmd, progress, done, file) {
   try {
     await post(cmd, file);
     if (cmd.op === "project") {
-      sessions = false;
+      selection = "";
       tab("stations");
     }
     message(done);
@@ -195,11 +225,20 @@ function filterRows() {
     heading = "Nessuna stazione corrisponde al filtro";
     action = "Cancella filtro";
     fn = () => { $("filter").value = ""; filterRows(); };
-  } else if (sessions) {
+  } else if (inventory.projectId === "remote:unavailable") {
+    heading = "Progetto remoto non disponibile";
+    detail = "Il progetto condiviso è cambiato o non è più disponibile. Scegli un progetto dall’elenco.";
+    action = "Verifica di nuovo";
+    fn = refresh;
+  } else if (selection === "sessions") {
     heading = "Nessuna sessione o riserva";
     detail = "Qui compaiono le VM attive e le stazioni con una TAP riservata.";
     action = "Torna al progetto";
-    fn = () => selectProject(false);
+    fn = () => selectProject(beforeSessions);
+  } else if (selection.startsWith("remote:")) {
+    heading = "Nessuna stazione nel progetto remoto";
+    action = "Verifica di nuovo";
+    fn = refresh;
   } else {
     heading = "Apri un progetto ABT";
     detail = "Seleziona un file .ABTArchive per visualizzare le stazioni.";
@@ -238,14 +277,15 @@ function paint() {
   $("key-state").textContent = !image.available ? "Importa prima il simulatore." :
     image.configured ? "Chiave configurata." : "Chiave da inserire.";
 }
-function selectProject(special) {
-  sessions = special;
+function selectProject(id) {
+  if (id === "sessions") beforeSessions = selection;
+  selection = id;
   tab("stations");
   connected = false;
   controls();
   refresh();
 }
-$("project").onchange = () => selectProject($("project").value === "sessions");
+$("project").onchange = () => selectProject($("project").value);
 $("helper").onclick = refresh;
 $("filter").oninput = filterRows;
 $("open").onclick = () => $("archive").click();
