@@ -162,6 +162,13 @@ internal sealed class Manager:IDisposable
             return tap.Reason??"TAP indisponibile";
         return null;
     }
+    // Prima di Assign l'IPv4 può essere diverso da quello di progetto. Npcap
+    // lo ricava dai frame della porta QEMU, la TAP dalla cache del relativo MAC.
+    internal static string? ObservedIp(string state,Session? vm,TapRow? tap,string mac,Func<string,string,string?> readTap){
+        if(state!="running"||vm==null||vm.LinkIssue!=null||!Guid.TryParse(vm.DeviceId,out _))return null;
+        if(vm.Npcap)return vm.CurrentIp;
+        return tap is {Status:"used"}&&tap.Number==vm.Tap?readTap(vm.DeviceId,mac):null;
+    }
     object Status(SimulationProject? p,List<Station> stations,List<TapRow> taps,bool remote,string? viewId=null){
         var network=readNetwork(store);
         var installed=Firmware.Models().ToHashSet(StringComparer.Ordinal);
@@ -181,17 +188,18 @@ internal sealed class Manager:IDisposable
             string? reason=state=="unknown"?"Processo da verificare":Reason(model,slot,taps,supported,ready);
             bool npc=NetworkOptions.UsesNpcap(store,slot);
             string? link=null;
+            var tap=slot?.Active?.Tap is int number?taps.FirstOrDefault(t=>t.Number==number):null;
             if(slot?.Active is Session active){
                 if(npc){
                     var nic=network.Devices.FirstOrDefault(x=>x.Id==active.DeviceId);
                     link=nic?.Name??active.NetworkName;
                     reason??=active.LinkIssue??(nic?.Up==true?null:"Interfaccia Npcap non disponibile.");
-                }else if(active.Tap is int n)link=taps.FirstOrDefault(x=>x.Number==n)?.Name??Alias(n);
+                }else if(active.Tap is int n)link=tap?.Name??Alias(n);
             }else if(npc)reason??=network.Issue;
             if(slot?.Active==null&&p?.Version.StartsWith("5.")==true)reason="Versione precedente. Convertire in ABT Site.";
             bool hasDisk=slot?.Generation is string g && File.Exists(Firmware.Layer(id,g,slot.DiskRoot));
             if(slot?.Generation!=null&&!hasDisk)reason="Disco locale assente";
-            if(slot?.Active!=null&&taps.FirstOrDefault(t=>t.Number==slot.Active.Tap) is {Status:"blocked" or "missing"} problem)
+            if(tap is {Status:"blocked" or "missing"} problem)
                 reason=problem.Reason??"Verificare la TAP della sessione";
             var recovery=p==Recovery;
             bool editable=!recovery&&p?.Version.StartsWith("5.")!=true&&state=="stopped"&&slot?.Active==null;
@@ -199,16 +207,10 @@ internal sealed class Manager:IDisposable
             if(state=="fault")reason="Stato QEMU anomalo";
             bool forceStop=slot?.Active?.ForceStop==true;
             if(forceStop)reason="QEMU è ancora attiva. Ferma richiederà conferma per terminare il processo.";
-            var lamp=bacnet.Read(id,state,slot?.Active,
-                slot?.Active is Session vm ? taps.FirstOrDefault(t=>t.Number==vm.Tap) : null,a);
             var mac=SimulationProject.VmMac(id).ToUpperInvariant();
-            string? currentIp=null;
-            if(state=="running" && slot?.Active is Session live){
-                if(live.Npcap)currentIp=live.CurrentIp;
-                else if(lamp.State=="online")currentIp=a.Ip;
-                else if(taps.Any(t=>t.Number==live.Tap&&t.Status=="used"))
-                    currentIp=TapAddress.Read(live.DeviceId,mac);
-            }
+            var currentIp=ObservedIp(state,slot?.Active,tap,mac,TapAddress.Read);
+            var lamp=bacnet.Read(id,state,slot?.Active,tap,a,currentIp);
+            if(lamp.State=="online")currentIp??=a.Ip;
             return new{a.Id,a.Code,a.Description,a.Model,a.Instance,a.Ip,state,reason,pin=slot?.Pin,tap=slot?.Active?.Tap,
                 mac,currentIp,serialNumber=slot?.Active?.SerialNumber,
                 bacnet=lamp.State,bacnetDetail=lamp.Detail,

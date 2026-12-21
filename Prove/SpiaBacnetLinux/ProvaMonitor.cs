@@ -80,6 +80,7 @@ internal static class ProvaMonitor
             Local.Require(SpinWait.SpinUntil(()=>Read().State==expected,2000),"Stato atteso "+expected);
         }
         now=300001;WaitFor("offline");
+        reply="unassigned";now+=5000;WaitFor("unassigned");
         reply="busy";now+=5000;WaitFor("busy");
         reply="online";now+=5000;WaitFor("online");
         Local.Require(Read().SerialNumber=="test"&&Read().CurrentIp!=station.Ip,"Seriale o IP della AS");

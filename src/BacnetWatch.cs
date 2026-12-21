@@ -18,8 +18,15 @@ internal static class BacnetWatch
 internal sealed class BacnetWatch : IDisposable
 #endif
 {
+    internal const int Wildcard=4194303;
     internal sealed record Lamp(string State, string Detail);
-    internal sealed record Target(string Session, string Device, string Ip, int Instance, int Port, string? GuestMac = null);
+    internal sealed record Target(string Session,string Device,string Ip,int Instance,int Port,
+        string? GuestMac=null,bool Tap=false,bool Observed=false)
+    {
+        // Anche la richiesta wildcard è unicast e usa un indirizzo attribuito
+        // al MAC della VM. L'istanza attesa resta sempre quella di progetto.
+        internal int RequestInstance=>Observed && !string.IsNullOrEmpty(GuestMac) ? Wildcard : Instance;
+    }
 #if !ABT_LINUX
     sealed record Sample(long At, Lamp Outcome,string? SerialNumber=null,bool SerialTried=false);
     sealed class Watch(Target target, long boot)
@@ -58,7 +65,7 @@ internal sealed class BacnetWatch : IDisposable
         foreach (var id in watches.Keys.ToArray()) Forget(id);
     }
 
-    internal Lamp Read(string id, string state, Session? vm, TapRow? tap, Station station)
+    internal Lamp Read(string id, string state, Session? vm, TapRow? tap, Station station,string? observedIp=null)
     {
         if (state != "running" || vm == null) {
             Forget(id);
@@ -75,13 +82,14 @@ internal sealed class BacnetWatch : IDisposable
             Forget(id);
             return Unknown("TAP della VM non disponibile per la verifica BACnet.");
         }
-        if (station.Ip == null || station.Instance is not (>=0 and <4194303) ||
+        var address=observedIp??station.Ip;
+        if (address == null || station.Instance is not (>=0 and <Wildcard) ||
             station.UdpPort is not (>0 and <=65535)) {
             Forget(id);
-            return Unknown("Indirizzo IP, istanza o porta BACnet di progetto assenti.");
+            return Unknown("Indirizzo IP, istanza o porta BACnet assenti.");
         }
-        var target = new Target(vm.Token, vm.DeviceId, station.Ip, station.Instance.Value, station.UdpPort.Value,
-            vm.Npcap ? Firmware.Mac(id) : null);
+        var target = new Target(vm.Token, vm.DeviceId,address,station.Instance.Value,station.UdpPort.Value,
+            Firmware.Mac(id),Tap:!vm.Npcap,Observed:observedIp!=null);
         if (!watches.TryGetValue(id,out var item) || item.Target != target) {
             Forget(id);
             item = new Watch(target, vm.BootUtc > 0 ? vm.BootUtc : vm.Started);
@@ -168,14 +176,15 @@ internal sealed class BacnetWatch : IDisposable
         }catch(DecoderFallbackException){return null;}
     }
 
-    internal static bool Confirmed(ReadOnlySpan<byte> reply, ReadOnlySpan<byte> request)
+    static int? DeviceInstance(ReadOnlySpan<byte> reply,byte invoke)
     {
-        // ComplexACK non segmentato, risposta diretta dalla AS sulla TAP.
-        return request.Length==17 && reply.Length==23 &&
-            reply[..6].SequenceEqual(new byte[]{0x81,0x0a,0,23,1,0}) &&
-            reply[6]==0x30 && reply[7..16].SequenceEqual(request[8..17]) &&
-            reply[16]==62 && reply[17]==196 &&
-            reply[18..22].SequenceEqual(request[11..15]) && reply[22]==63;
+        // ComplexACK diretto. Anche con la wildcard il riferimento Device e
+        // il valore Object_Identifier devono identificare lo stesso oggetto.
+        if(reply.Length!=23 || reply[..7] is not [0x81,0x0a,0,23,1,0,0x30] ||
+            reply[7]!=invoke || reply[8..10] is not [12,12] || reply[14..18] is not [25,75,62,196] ||
+            reply[22]!=63 || !reply[10..14].SequenceEqual(reply[18..22]))return null;
+        uint oid=BinaryPrimitives.ReadUInt32BigEndian(reply[10..14]);
+        return oid>>22==8?(int)(oid&Wildcard):null;
     }
 
 #if !ABT_LINUX
@@ -200,13 +209,19 @@ internal sealed class BacnetWatch : IDisposable
     internal static Lamp ClassifyReply(ReadOnlySpan<byte> reply, ReadOnlySpan<byte> request,
         Target target, string nicName)
     {
-        if (Confirmed(reply,request))
-            return new("online",$"Risposta BACnet confermata da {target.Ip}, istanza {target.Instance}, su {nicName}.");
+        if(target.Instance is <0 or >=Wildcard || request.Length!=17 ||
+            !request.SequenceEqual(Request(target.RequestInstance,request[8])))return Silent(target);
+        if(DeviceInstance(reply,request[8]) is int instance){
+            if(instance==Wildcard && target.RequestInstance==Wildcard)
+                return new("unassigned",$"La AS su {target.Ip} ha risposto con istanza {Wildcard}. Eseguire Assign in ABT Site.");
+            if(instance==target.Instance)
+                return new("online",$"Risposta BACnet confermata da {target.Ip}, istanza {target.Instance}, su {nicName}.");
+            return new("offline",$"La AS su {target.Ip} ha risposto con istanza {instance}. Istanza attesa {target.Instance}.");
+        }
 
         // Error-PDU diretto per la stessa ReadProperty. Device (0), Device Busy (3).
         // L'errore non riporta l'Object_Identifier e non conferma l'istanza.
-        if (request.Length==17 && request[9]==12 &&
-            reply is [0x81,0x0a,0,13,1,0,0x50,var invoke,12,0x91,0,0x91,3] && invoke==request[8])
+        if (reply is [0x81,0x0a,0,13,1,0,0x50,var invoke,12,0x91,0,0x91,3] && invoke==request[8])
             return new("busy",$"La AS su {target.Ip} ha risposto Device Busy. Il controllo BACnet verrà ripetuto.");
         return Silent(target);
     }
@@ -235,8 +250,8 @@ internal sealed class BacnetWatch : IDisposable
         static Sample Unavailable(string detail) => Result(Unknown(detail));
         try {
             cancel.ThrowIfCancellationRequested();
-            var tap = target.GuestMac == null ? TapDevices.Scan().SingleOrDefault(d => d.Guid==target.Device) : null;
-            if (target.GuestMac == null && (tap == null || tap.Reason != TapDevices.InUse))
+            var tap = target.Tap ? TapDevices.Scan().SingleOrDefault(d => d.Guid==target.Device) : null;
+            if (target.Tap && (tap == null || tap.Reason != TapDevices.InUse))
                 return Unavailable("TAP non attiva o isolamento non confermato.");
             var all = NetworkInterface.GetAllNetworkInterfaces();
             var nic = all.SingleOrDefault(n => Guid.TryParse(n.Id,out var id) && id==Guid.Parse(target.Device));
@@ -244,7 +259,7 @@ internal sealed class BacnetWatch : IDisposable
                 return Unavailable("Collegamento di rete non attivo.");
             var ip = IPAddress.Parse(target.Ip);
             if (all.Any(n => n.GetIPProperties().UnicastAddresses.Any(u => u.Address.Equals(ip))))
-                return Unavailable("L’IP di progetto della AS è assegnato anche a Windows.");
+                return Unavailable("L’IP della AS è assegnato anche a Windows.");
             var properties = nic.GetIPProperties();
             var source = properties.UnicastAddresses.FirstOrDefault(u =>
                 u.Address.AddressFamily==AddressFamily.InterNetwork &&
@@ -263,7 +278,7 @@ internal sealed class BacnetWatch : IDisposable
             socket.Connect(new IPEndPoint(ip,target.Port));
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             budget.CancelAfter(1800);
-            var request = Request(target.Instance,(byte)RandomNumberGenerator.GetInt32(256));
+            var request = Request(target.RequestInstance,(byte)RandomNumberGenerator.GetInt32(256));
             cancel.ThrowIfCancellationRequested();
             await socket.SendAsync(request,SocketFlags.None,budget.Token);
             var reply = new byte[512];

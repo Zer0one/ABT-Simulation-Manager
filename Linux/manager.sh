@@ -9,12 +9,30 @@ sock=/run/abt-sim/helper.sock
 die(){ echo "$*" >&2; exit 1; }
 
 setup(){
-    local dev ip name n
+    local dev ip name n bridge=br-abt gateway
     dev=$(ip -4 route show default | awk '/^default/{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
     [[ -n $dev && $dev != br-abt ]] || die "Interfaccia di gestione non trovata."
-    ip=$(ip -4 -o addr show dev "$dev" scope global | awk 'NR==1 {sub("/.*","",$4); print $4}')
+    # Su un bridge con più reti il primo IPv4 può essere quello delle AS.
+    # Usare la sorgente della rotta di gestione, anche dopo un rinnovo DHCP.
+    gateway=$(ip -4 route show default dev "$dev" | awk 'NR==1 && $2=="via"{print $3}')
+    ip=
+    if [[ -n $gateway ]]; then
+        ip=$(ip -4 route get "$gateway" oif "$dev" | awk 'NR==1{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}')
+    fi
+    if [[ -z $ip ]]; then
+        ip=$(ip -4 -o addr show dev "$dev" scope global | awk 'NR==1 {sub("/.*","",$4); print $4}')
+    fi
     [[ -n $ip ]] || die "IPv4 di gestione assente."
     install -d -m 0755 /run/abt-address
+    if [[ -e $cfg/shared-bridge ]]; then
+        bridge=$(cat "$cfg/shared-bridge")
+        [[ $bridge =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,14}$ && $bridge == "$dev" &&
+           -d /sys/class/net/$bridge/bridge && ! -e /sys/class/net/$bridge/master ]] ||
+            die "Il bridge condiviso deve essere il bridge di gestione attivo."
+        install -m 0644 "$cfg/shared-bridge" /run/abt-address/shared-bridge
+    else
+        rm -f -- /run/abt-address/shared-bridge
+    fi
     echo "$ip" > "$addr"
     chmod 644 "$addr"
     if [[ ! -s $cfg/key.pem || ! -s $cfg/cert.pem ]] ||
@@ -30,17 +48,19 @@ setup(){
         done
     fi
     [[ -c /dev/net/tun ]] || die "Dispositivo TUN/TAP assente."
-    if [[ ! -d /sys/class/net/br-abt ]]; then
-        ip link add br-abt type bridge
-        ip link set br-abt alias abt-sim
+    if [[ $bridge == br-abt ]]; then
+        if [[ ! -d /sys/class/net/br-abt ]]; then
+            ip link add br-abt type bridge
+            ip link set br-abt alias abt-sim
+        fi
+        [[ -d /sys/class/net/br-abt/bridge && $(cat /sys/class/net/br-abt/ifalias) == abt-sim ]] ||
+            die "br-abt appartiene a un altro servizio."
+        for name in /sys/class/net/br-abt/brif/*; do
+            [[ ! -e $name ]] && continue
+            [[ $name =~ /ABTSimTAP(0[1-9]|1[0-9]|2[0-5])$ && $(cat "/sys/class/net/${name##*/}/ifalias") == abt-sim ]] ||
+                die "Il bridge di simulazione contiene una porta esterna."
+        done
     fi
-    [[ -d /sys/class/net/br-abt/bridge && $(cat /sys/class/net/br-abt/ifalias) == abt-sim ]] ||
-        die "br-abt appartiene a un altro servizio."
-    for name in /sys/class/net/br-abt/brif/*; do
-        [[ ! -e $name ]] && continue
-        [[ $name =~ /ABTSimTAP(0[1-9]|1[0-9]|2[0-5])$ && $(cat "/sys/class/net/${name##*/}/ifalias") == abt-sim ]] ||
-            die "Il bridge di simulazione contiene una porta esterna."
-    done
     for n in $(seq -w 1 25); do
         name=ABTSimTAP$n
         if [[ ! -d /sys/class/net/$name ]]; then
@@ -51,13 +71,13 @@ setup(){
            $(cat "/sys/class/net/$name/owner") == "$(id -u abt-sim)" ]] ||
             die "$name già in uso da un altro servizio."
         if [[ -e /sys/class/net/$name/master ]]; then
-            [[ -e /sys/class/net/br-abt/brif/$name ]] || die "$name collegata a un altro bridge."
+            [[ -e /sys/class/net/$bridge/brif/$name ]] || die "$name collegata a un altro bridge."
         else
-            ip link set "$name" master br-abt
+            ip link set "$name" master "$bridge"
         fi
         ip link set "$name" up
     done
-    ip link set br-abt up
+    if [[ $bridge == br-abt ]]; then ip link set br-abt up; fi
 }
 
 # Il canale di amministrazione è la stessa socket privata usata dalla GUI.

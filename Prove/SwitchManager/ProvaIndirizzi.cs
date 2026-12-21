@@ -50,5 +50,33 @@ internal static partial class ProvaSwitch
         Verifica(TapAddress.Select(3,mac,[good,(3,mac,other,5)])==null,"Indirizzo TAP ambiguo");
         Verifica(TapAddress.Select(3,mac,[(3,mac,other,4)])==null,"Indirizzo TAP obsoleto");
         Console.WriteLine("OK  IP attuale, MAC, Auto-IP, cambio, scadenza, riavvio e cache TAP");
+
+        var vm=new Session{DeviceId=Scheda.Id,Npcap=true,Ip="192.0.2.10",CurrentIp="169.254.2.3"};
+        var tap=new TapRow(1,"ABTSimTAP01","used",null,null,null,false,"");
+        int letture=0;
+        string? LeggiTap(string device,string atteso){
+            letture++;
+            Verifica(device==Scheda.Id && atteso==mac,"Scheda o MAC errati");
+            return TapAddress.Select(3,atteso,[good]);
+        }
+        string? Osservato(string stato,TapRow? porta=null)=>Manager.ObservedIp(stato,vm,porta,mac,LeggiTap);
+        Verifica(Osservato("running")=="169.254.2.3","Auto-IP Npcap ignorato prima di Assign");
+        vm.CurrentIp=vm.Ip;
+        Verifica(Osservato("running")==vm.Ip,"Cambio IP Npcap ignorato dopo Assign");
+        vm.CurrentIp=null;
+        Verifica(Osservato("running")==null,"IP di progetto preso per IP osservato");
+        vm.CurrentIp="192.0.2.14";
+        vm.LinkIssue="Ethernet non disponibile";
+        Verifica(Osservato("running")==null,"IPv4 Npcap senza collegamento");
+        vm.LinkIssue=null;
+        foreach(var stato in new[]{"paused","fault","unknown","stopped"})
+            Verifica(Osservato(stato)==null,"IPv4 obsoleto con VM "+stato);
+        vm.Npcap=false;
+        vm.Tap=1;
+        Verifica(Osservato("running")==null && Osservato("running",tap with{Number=2})==null &&
+            Osservato("running",tap with{Status="blocked"})==null && Osservato("paused",tap)==null &&
+            letture==0,"Usata TAP estranea o non disponibile");
+        Verifica(Osservato("running",tap)=="192.0.2.25" && letture==1,"Ignorato IP della TAP attiva");
+        Console.WriteLine("OK  IP della sessione per BACnet prima e dopo Assign, Npcap e TAP");
     }
 }

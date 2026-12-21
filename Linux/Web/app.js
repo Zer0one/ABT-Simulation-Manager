@@ -1143,6 +1143,7 @@
     off: ['Controllo inattivo', 'La VM è ferma.'],
     starting: ['In attesa', 'Avvio in corso. In attesa della prima risposta della AS.'],
     busy: ['AS occupata', 'La AS ha risposto Device Busy. Il controllo BACnet verrà ripetuto.'],
+    unassigned: ['AS da assegnare', 'AS raggiungibile via BACnet, da assegnare (istanza 4194303).'],
     online: ['Online', 'La AS ha risposto al controllo BACnet.'],
     offline: ['Nessuna risposta', 'La AS non risponde al controllo BACnet dopo l’avvio.'],
     paused: ['Controllo sospeso', 'La VM è in pausa.'],

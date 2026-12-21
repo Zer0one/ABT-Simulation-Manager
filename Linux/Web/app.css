@@ -357,7 +357,7 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   background:var(--lamp); box-shadow:0 0 0 2px color-mix(in srgb,var(--lamp) 19%,transparent)
 }
 .bacnet-light[data-bacnet=online] { --lamp:light-dark(#129152,#4bdf90) }
-.bacnet-light:is([data-bacnet=starting],[data-bacnet=busy]) { --lamp:light-dark(#e2ab00,#ffd454) }
+.bacnet-light:is([data-bacnet=starting],[data-bacnet=busy],[data-bacnet=unassigned]) { --lamp:light-dark(#e2ab00,#ffd454) }
 .bacnet-light[data-bacnet=offline] { --lamp:light-dark(#cf2935,#ff696f) }
 .bacnet-light[aria-expanded=true] { background:var(--tint); color:var(--hi) }
 .station-description { font-size:13px }

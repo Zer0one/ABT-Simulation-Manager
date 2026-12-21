@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.6
-digest=4844707b8199b137b896796678689f5bc915efc414c2530d4e83fc0185535b31
+version=0.1.7
+digest=514f9afc785fa77464c5879f4d1ada0590d252fb9ae1e0f38e1a30c28bbe351b
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -104,7 +104,7 @@ dependencies(){
 create_setup_unit(){
     cat > "$units/abt-setup.service" <<'SETUP'
 [Unit]
-Description=ABT Simulation Manager - bridge isolato e TAP
+Description=ABT Simulation Manager - bridge e TAP
 Wants=network-online.target
 After=network-online.target
 Before=abt-helper.service abt-gui.service

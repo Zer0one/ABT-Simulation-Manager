@@ -16,6 +16,8 @@ La copia contiene i dati delle stazioni, comprese le descrizioni. L’Helper ril
 
 ## Linux x64 · Anteprima
 
+Con **Windows 0.4.16** e **Linux 0.1.7** la spia gialla distingue una risposta BACnet prima di Assign (istanza 4194303). La spia verde conferma l’istanza di progetto. Servono un IP attuale rilevato per il MAC della VM e un IPv4 compatibile sull’interfaccia. Linux ora supporta anche [un bridge condiviso con la gestione](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux#una-sola-scheda-per-gestione-e-simulazione).
+
 Con **Linux 0.1.6** o con **Windows 0.4.15** collegato a un Helper Linux 0.1.6, apri **Interfacce di rete** per scegliere un bridge Linux già configurato e aggiungere più IPv4 al bridge attivo. Il passaggio sposta le 25 TAP e richiede le AS ferme. Puoi cambiare gli indirizzi a VM accese. Il tooltip mostra l’IP osservato sulla TAP e la spia indica la risposta BACnet. Per collegare ABT Site esterno serve una porta del bridge sulla rete di prova. Leggi [configurazione e limiti](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux#rete-di-simulazione).
 
 Dalla 0.1.5 l’Helper Linux conserva la chiave Siemens per immagine di base, come su Windows. Dopo il primo aggiornamento apri **Chiavi Siemens**, inserisci la chiave e premi **Applica** una volta. Ritroverai lo stato **Configurata** dopo i riavvii. **Pulisci** rimuove la chiave per tutti i modelli della base corrente.

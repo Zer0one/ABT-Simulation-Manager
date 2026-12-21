@@ -123,7 +123,9 @@ internal sealed class BacnetMonitor : IDisposable
         if(nic==null || nics.Any(n=>n.GetIPProperties().UnicastAddresses.Any(u=>u.Address.Equals(destination))))return null;
         var addresses=nic.GetIPProperties().UnicastAddresses;
         string management=File.ReadAllText("/run/abt-address/ip").Trim();
-        if(addresses.Any(a=>a.Address.ToString()==management))return null;
+        const string shared="/run/abt-address/shared-bridge";
+        if(addresses.Any(a=>a.Address.ToString()==management) &&
+            !(File.Exists(shared)&&File.ReadAllText(shared).Trim()==bridge))return null;
         return addresses.Where(a=>a.Address.AddressFamily==AddressFamily.InterNetwork &&
             BacnetWatch.SameLink(a.Address,destination,a.PrefixLength) &&
             BacnetWatch.SameLink(destination,a.Address,a.PrefixLength))
@@ -207,17 +209,18 @@ internal sealed class BacnetMonitor : IDisposable
             var ip=Observed(target,observation,index,now);
             if(ip==null)return Result("waiting",$"In attesa di un IPv4 dal MAC della AS su {target.Tap}.");
             actual=ip.ToString();
-            if(target.Instance is not (>=0 and <4194303)||target.Port is not (>0 and <=65535))
+            if(target.Instance is not (>=0 and <BacnetWatch.Wildcard)||target.Port is not (>0 and <=65535))
                 return Result("unavailable","Istanza o porta BACnet di progetto assente.");
             var source=Source(target.Bridge,ip);
             if(source==null)return Result("unavailable",$"Verifica l’IPv4 del bridge {target.Bridge} per raggiungere {actual}.");
             if(!SameGuest(target,index,ip,false))return Result("unavailable","MAC non confermato sulla TAP della AS.");
             using var socket=Open(target.Bridge,source,ip,target.Port.Value);
             byte invoke=(byte)RandomNumberGenerator.GetInt32(256);
-            var request=BacnetWatch.Request(target.Instance.Value,invoke);
+            var peer=new BacnetWatch.Target(target.Owner,target.Bridge,actual,target.Instance.Value,target.Port.Value,
+                target.Mac,Tap:true,Observed:true);
+            var request=BacnetWatch.Request(peer.RequestInstance,invoke);
             var response=await Exchange(socket,request,1800,cancel);
             if(!SameGuest(target,index,ip,true))return Result("unavailable","Risposta non attribuibile alla AS sulla TAP.");
-            var peer=new BacnetWatch.Target(target.Owner,target.Bridge,actual,target.Instance.Value,target.Port.Value,target.Mac);
             var lamp=BacnetWatch.ClassifyReply(response,request,peer,target.Bridge);
             if(lamp.State!="online"||!serial)return Result(lamp.State,lamp.Detail);
             string? number=null;

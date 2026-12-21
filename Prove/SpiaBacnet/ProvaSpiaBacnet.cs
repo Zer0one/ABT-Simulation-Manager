@@ -56,6 +56,7 @@ internal static class ProvaSpiaBacnet
                 Verifica("Byte in eccesso",[..trama,0],"offline");
             }
             Console.WriteLine($"OK  {verifiche} verifiche della spia BACnet, inclusa la sequenza online, busy, online");
+            VerificaAssign(target,occupata,conferma,altraAs);
             VerificaSeriale();
 #if ABT_LINUX
             ProvaMonitor.Verifica();
@@ -65,6 +66,53 @@ internal static class ProvaSpiaBacnet
             Console.Error.WriteLine(e.Message);
             return 1;
         }
+    }
+
+    static void VerificaAssign(BacnetWatch.Target project,byte[] busy,byte[] expected,byte[] other)
+    {
+        var target=project with{GuestMac="02:00:00:00:00:0A",Ip="169.254.2.3",Tap=true,Observed=true};
+        var query=BacnetWatch.Request(target.RequestInstance,1);
+        if(!query.SequenceEqual(Convert.FromHexString("810A001101040005010C0C023FFFFF194B")) ||
+           (target with{Observed=false}).RequestInstance!=project.Instance ||
+           (target with{GuestMac=null}).RequestInstance!=project.Instance)
+            throw new InvalidOperationException("Uso errato della wildcard BACnet");
+        var factory=Convert.FromHexString("810A0017010030010C0C023FFFFF194B3EC4023FFFFF3F");
+        int checks=0;
+        void Check(byte[] reply,string state,BacnetWatch.Target? peer=null,byte[]? request=null)
+        {
+            var lamp=BacnetWatch.ClassifyReply(reply,request??query,peer??target,"br-abt");
+            if(lamp.State!=state||state=="unassigned"&&(!lamp.Detail.Contains("4194303")||!lamp.Detail.Contains("Assign")))
+                throw new InvalidOperationException($"Pre-Assign {checks}: atteso {state}, ricevuto {lamp.State}");
+            checks++;
+        }
+        Check(factory,"unassigned");
+        Check(busy,"busy");
+        Check(expected,"online");
+        Check(other,"offline");
+        Check(factory,"unassigned",target with{Tap=false});
+        Check(expected,"online",target with{Tap=false});
+        Check(factory,"offline",target with{Instance=BacnetWatch.Wildcard});
+        Check(expected,"offline",target with{Instance=900002});
+        Check(factory,"offline",target with{Observed=false});
+        Check(factory,"offline",target with{GuestMac=null});
+        Check(factory,"offline",project,BacnetWatch.Request(project.Instance,1));
+        Check(expected,"offline",project,BacnetWatch.Request(900002,1));
+        Check(factory,"offline",request:BacnetWatch.Request(BacnetWatch.Wildcard,2));
+        Check(busy,"offline",request:BacnetWatch.Request(BacnetWatch.Wildcard,2));
+        foreach(var frame in new[]{factory,expected}){
+            for(int i=0;i<frame.Length;i++){
+                var invalid=(byte[])frame.Clone();
+                invalid[i]^=1;
+                Check(invalid,"offline");
+            }
+            var type=(byte[])frame.Clone();
+            type[10]=type[18]=3; // Non è un oggetto Device.
+            Check(type,"offline");
+            var mixed=(byte[])frame.Clone();
+            (frame==factory?expected:factory).AsSpan(18,4).CopyTo(mixed.AsSpan(18,4));
+            Check(mixed,"offline");
+        }
+        Console.WriteLine($"OK  {checks} verifiche pre-Assign, istanza di progetto, wildcard e MAC osservato");
     }
 
     static void VerificaSeriale()

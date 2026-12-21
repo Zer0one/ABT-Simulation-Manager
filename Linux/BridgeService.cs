@@ -15,7 +15,7 @@ internal sealed class BridgeService
     sealed record Config(string Bridge, Dictionary<string,string[]> Profiles);
     sealed record Address(string Cidr, string Label, bool Secondary);
     sealed record Link(string Name, string? Master, bool Up, bool Carrier, bool IsBridge, Address[] Ips);
-    sealed record View(Dictionary<string,Link> Links, HashSet<string> Protected);
+    sealed record View(Dictionary<string,Link> Links, HashSet<string> Protected, string Management, string? Shared);
     Config config=new(Home,new());
     string? failure;
 
@@ -46,6 +46,8 @@ internal sealed class BridgeService
         var links=new Dictionary<string,Link>();
         var reserved=new HashSet<string>();
         string management=File.ReadAllText("/run/abt-address/ip").Trim();
+        const string sharedPath="/run/abt-address/shared-bridge";
+        string? shared=File.Exists(sharedPath)?File.ReadAllText(sharedPath).Trim():null;
         foreach(var item in doc.RootElement.EnumerateArray()){
             string name=item.GetProperty("ifname").GetString()!;
             var flags=item.GetProperty("flags").EnumerateArray().Select(f=>f.GetString()).ToArray();
@@ -69,7 +71,7 @@ internal sealed class BridgeService
         }
         foreach(string dev in reserved.ToArray())
             if(links.GetValueOrDefault(dev)?.Master is { } parent)reserved.Add(parent);
-        return new(links,reserved);
+        return new(links,reserved,management,shared);
     }
 
     static string[] OtherPorts(View view,string name) => view.Links.Values
@@ -78,7 +80,11 @@ internal sealed class BridgeService
     static string? Problem(View view,string name)
     {
         if(!view.Links.TryGetValue(name,out var link) || !link.IsBridge)return "Bridge non disponibile.";
-        if(view.Protected.Contains(name))return "Bridge di gestione o con gateway predefinito.";
+        if(view.Shared!=null){
+            if(name!=view.Shared || name==Home)return "È configurato un unico bridge condiviso con la gestione.";
+            if(!link.Ips.Any(a=>a.Cidr.Split('/')[0]==view.Management))
+                return "IPv4 di gestione assente sul bridge condiviso.";
+        }else if(view.Protected.Contains(name))return "Bridge di gestione o con gateway predefinito.";
         if(link.Master!=null || !link.Up)return "Bridge disattivato o subordinato a un’altra interfaccia.";
         var ports=OtherPorts(view,name);
         if(ports.Any(view.Protected.Contains))return "Il bridge contiene una porta di gestione.";
@@ -96,14 +102,15 @@ internal sealed class BridgeService
     }
 
     string[] Profile(string name)=>config.Profiles.GetValueOrDefault(name)??[];
-    bool Managed(Link link,Address a)=>Profile(link.Name).Contains(a.Cidr) && a.Label==Label(link.Name);
+    bool Managed(View view,Link link,Address a)=>a.Cidr.Split('/')[0]!=view.Management &&
+        Profile(link.Name).Contains(a.Cidr) && a.Label==Label(link.Name);
 
     BridgeInfo Snapshot(View view)
     {
         string selected=config.Bridge;
         var devices=view.Links.Values.Where(v=>v.IsBridge).OrderBy(v=>v.Name!=Home).ThenBy(v=>v.Name)
             .Select(v=>new BridgeDevice(v.Name,v.Name,OtherPorts(view,v.Name),
-                v.Ips.Select(a=>new BridgeAddress(a.Cidr,Managed(v,a))).ToArray(),Problem(view,v.Name))).ToArray();
+                v.Ips.Select(a=>new BridgeAddress(a.Cidr,Managed(view,v,a))).ToArray(),Problem(view,v.Name))).ToArray();
         string? issue=failure??Problem(view,selected);
         if(Pool.Any(name=>view.Links.GetValueOrDefault(name)?.Master!=selected))
             issue??="Una o più TAP non sono collegate al bridge selezionato.";
@@ -141,6 +148,8 @@ internal sealed class BridgeService
             foreach(var current in link.Ips){
                 var old=Parse(current.Cidr,false);
                 Check(old.Ip!=next.Ip,"Indirizzo già assegnato sulla macchina.");
+                if(link.Name==view.Shared && current.Cidr.Split('/')[0]==view.Management)
+                    Check(!Overlap(cidr,current.Cidr),"La rete di gestione è già disponibile sul bridge.");
                 if(Overlap(cidr,current.Cidr))
                     Check(name==link.Name && next.Prefix==old.Prefix,
                         "La sottorete coincide o si sovrappone alla rete di "+link.Name+".");
@@ -169,11 +178,12 @@ internal sealed class BridgeService
     void Withdraw(Link link,string cidr,Stack<Action> undo)
     {
         var item=link.Ips.Single(a=>a.Cidr==cidr);
-        Check(Managed(link,item),"Rimuovere soltanto gli indirizzi creati dal Manager.");
+        var view=Inspect();
+        Check(Managed(view,link,item),"Rimuovere soltanto gli indirizzi creati dal Manager.");
         var others=link.Ips.Where(a=>a.Secondary && Overlap(a.Cidr,cidr) && a.Cidr!=cidr).ToArray();
         if(!item.Secondary && others.Length!=0 &&
            Sysctl("all")!="1" && Sysctl(link.Name)!="1")
-            Check(others.All(x=>Managed(link,x)),"Indirizzi secondari di sistema dipendono da questo IPv4.");
+            Check(others.All(x=>Managed(view,link,x)),"Indirizzi secondari di sistema dipendono da questo IPv4.");
         Remove(link.Name,cidr);
         undo.Push(()=>Add(link.Name,cidr));
         if(item.Secondary || others.Length==0)return;
@@ -202,7 +212,7 @@ internal sealed class BridgeService
                 "Una TAP è stata collegata a un altro bridge fuori dal Manager.");
             if(config.Bridge!=dest && view.Links.TryGetValue(config.Bridge,out var old) && old.IsBridge){
                 Check(!view.Protected.Contains(old.Name),"Il vecchio bridge è ora usato per la gestione.");
-                foreach(var a in old.Ips.Where(a=>Managed(old,a)).OrderByDescending(a=>a.Secondary)){
+                foreach(var a in old.Ips.Where(a=>Managed(view,old,a)).OrderByDescending(a=>a.Secondary)){
                     var current=Inspect().Links[old.Name];
                     if(current.Ips.Any(i=>i.Cidr==a.Cidr))Withdraw(current,a.Cidr,undo);
                 }
@@ -212,7 +222,7 @@ internal sealed class BridgeService
         foreach(var cidr in Profile(dest)){
             var match=link.Ips.FirstOrDefault(a=>a.Cidr==cidr);
             if(match==null)Assign(dest,cidr,undo);
-            else Check(Managed(link,match),"Un indirizzo salvato è ora gestito dal sistema.");
+            else Check(Managed(view,link,match),"Un indirizzo salvato è ora gestito dal sistema.");
         }
         if(!changing)return;
         foreach(string tap in Pool){
@@ -282,6 +292,10 @@ internal sealed class BridgeService
     {
         try{
             var saved=PrivateSettings.Load<Config>(FileName);
+            // Il solo amministratore sceglie la modalità condivisa al boot.
+            // Un precedente profilo isolato non deve riportare le TAP su br-abt.
+            var shared=Inspect().Shared;
+            if(shared!=null)saved=new(shared,saved?.Profiles??new());
             if(saved==null)return;
             Check(Valid(saved.Bridge) && saved.Profiles!=null,"Configurazione del bridge illeggibile.");
             config=saved;

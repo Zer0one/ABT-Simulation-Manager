@@ -33,8 +33,9 @@ internal static partial class ProvaSwitch
 
     public static int Main(string[] args)
     {
-        if(args.Length!=0 && args is not ["--solo-lso"])return 2;
+        if(args.Length!=0 && args is not ["--solo-lso"] and not ["--solo-indirizzi"])return 2;
         try {
+            if(args is ["--solo-indirizzi"]){ProvaIndirizzi();return 0;}
             ProvaSegmentazione();
             if(args.Length!=0)return 0;
             ProvaIndirizzi();
