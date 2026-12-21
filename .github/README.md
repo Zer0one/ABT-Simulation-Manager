@@ -10,7 +10,7 @@ Gestione delle stazioni di automazione simulate in Windows x64. La GUI apre i pr
 
 ## Aggiornamento
 
-Sul PC Windows installa [GitHub CLI](https://cli.github.com/) e accedi una volta con `gh auth login` usando un account autorizzato al repository privato.
+Dalla versione 0.4.9 il comando usa Windows PowerShell e scarica la release pubblica senza GitHub CLI o account GitHub. Se hai ancora il comando della 0.4.7 o 0.4.8, sostituisci una sola volta **Aggiorna da GitHub.cmd** con la copia inclusa nello ZIP più recente.
 
 Ferma le AS. Nel menu dell’Helper nell’area di notifica scegli **Chiudi GUI e Helper**. Fai doppio clic su **Aggiorna da GitHub.cmd**, poi riapri il Manager. Il comando usa l’ultima release stabile, scarica lo ZIP nella cartella temporanea di Windows, ne verifica il digest e aggiorna solo i due eseguibili nella cartella corrente. Se usi cartelle diverse su più PC, ripeti l’aggiornamento in ciascuna cartella.
 

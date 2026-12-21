@@ -1,18 +1,14 @@
 @echo off
 setlocal
 set "ASM_UPDATE_ROOT=%~dp0"
-set "GH_PROMPT_DISABLED=1"
-set "GH_NO_UPDATE_NOTIFIER=1"
 powershell.exe -NoProfile -NonInteractive -Command ^
   "$ErrorActionPreference='Stop';" ^
   "$root=$env:ASM_UPDATE_ROOT; $repo='Zer0one/ABT-Simulation-Manager'; $name='ABTSimManager-win-x64.zip';" ^
   "$files=@('ABTSimGui.exe','ABTSimHelper.exe');" ^
-  "$gh=Join-Path $env:ProgramFiles 'GitHub CLI\gh.exe';" ^
-  "if(!(Test-Path -LiteralPath $gh)){ $gh=(Get-Command gh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source };" ^
-  "if(!$gh){throw 'Installa GitHub CLI e avvia gh auth login.'};" ^
+  "$ProgressPreference='SilentlyContinue';" ^
+  "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;" ^
   "Write-Host 'Verifica aggiornamenti su GitHub...';" ^
-  "$release=(& $gh api --hostname github.com ('repos/'+$repo+'/releases/latest') | ConvertFrom-Json);" ^
-  "if($LASTEXITCODE -ne 0){throw 'Controlla gh auth status e accesso alla release privata.'};" ^
+  "$release=Invoke-RestMethod -UseBasicParsing -Uri ('https://api.github.com/repos/'+$repo+'/releases/latest') -UserAgent 'ABT-Simulation-Manager' -TimeoutSec 30;" ^
   "if($release.tag_name -cnotmatch '^v(\d+\.\d+\.\d+)$'){throw 'Tag non valido.'}; $version=[version]$Matches[1];" ^
   "$asset=@($release.assets | Where-Object name -CEQ $name);" ^
   "if($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[0-9a-f]{64}$'){throw 'Pacchetto o impronta GitHub assente.'};" ^
@@ -32,8 +28,9 @@ powershell.exe -NoProfile -NonInteractive -Command ^
   "[void][IO.Directory]::CreateDirectory($tmp); $keep=$false;" ^
   "try {" ^
   "  [void][IO.Directory]::CreateDirectory($download);" ^
-  "  & $gh release download $release.tag_name --repo ('github.com/'+$repo) --pattern $name --dir $download;" ^
-  "  if($LASTEXITCODE -ne 0 -or ('sha256:'+(Hash-Of $zip)) -ne $asset[0].digest){throw 'Download non riuscito o impronta ZIP errata.'};" ^
+  "  $url='https://github.com/'+$repo+'/releases/download/'+$release.tag_name+'/'+$name;" ^
+  "  Invoke-WebRequest -UseBasicParsing -Uri $url -UserAgent 'ABT-Simulation-Manager' -TimeoutSec 90 -OutFile $zip;" ^
+  "  if(('sha256:'+(Hash-Of $zip)) -ne $asset[0].digest){throw 'Impronta ZIP errata. Aggiornamento annullato.'};" ^
   "  Add-Type -AssemblyName System.IO.Compression.FileSystem;" ^
   "  $archive=[IO.Compression.ZipFile]::OpenRead($zip); $hash=$null;" ^
   "  try {" ^
