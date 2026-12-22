@@ -60,6 +60,8 @@ internal static class ProvaSpiaBacnet
             VerificaSeriale();
 #if ABT_LINUX
             ProvaMonitor.Verifica();
+#else
+            ProvaIndirizzo.Verifica();
 #endif
             return 0;
         }catch(Exception e){

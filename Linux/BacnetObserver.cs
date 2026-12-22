@@ -7,14 +7,15 @@ namespace AbtSim;
 
 // L'osservatore separato usa CAP_NET_RAW solo per ricevere dalle TAP delle
 // sessioni attive. Non apre la scheda di gestione, il bridge o la LAN fisica.
-// In /run resta un indirizzo per TAP, senza trame né token di controllo.
+// In /run restano l'osservazione e un candidato per TAP, senza trame né token di controllo.
 internal static class BacnetObserver
 {
     const string DirectoryName = "/run/abt-observer";
     sealed record Slot(Lease? Lease);
     sealed record Lease(int Tap, string Token);
     sealed record Identity(string Owner, string Mac);
-    internal sealed record Observation(string Owner, string Mac, string? Ip, int Index, long At, bool Dhcp=false);
+    internal sealed record Observation(string Owner, string Mac, string? Ip, int Index, long At, bool Dhcp=false,
+        string? PrimaryHint=null);
 
     internal static string Owner(string id,string token) => Local.Hash(id+"/"+token);
     internal static string PathFor(string tap) => Path.Combine(DirectoryName,tap+".json");
@@ -83,11 +84,22 @@ internal static class BacnetObserver
         readonly SafeFileHandle fd=Open(index);
         readonly GuestAddress ip=new(guest.Mac);
         readonly byte[] mac=Convert.FromHexString(guest.Mac.Replace(":",""));
-        string? published;
+        string? published,prior;
         bool publishedDhcp;
         long next,dhcpUntil;
 
         internal bool Matches(Identity other,int current) => guest==other && index==current;
+        internal void Restore()
+        {
+            // Il processo QEMU può sopravvivere all'aggiornamento dei servizi.
+            // Un campione precedente non viene mai ripubblicato come IP attuale.
+            try{
+                var saved=PrivateSettings.Load<Observation>(PathFor(tap));
+                if(saved!=null && saved.Owner==guest.Owner && saved.Index==index &&
+                    saved.Mac==guest.Mac && saved.At<=Environment.TickCount64)
+                    prior=saved.PrimaryHint;
+            }catch(Exception e) when(e is IOException or UnauthorizedAccessException or JsonException){}
+        }
         internal void Poll(byte[] buffer,long now)
         {
             // MSG_TRUNC restituisce la dimensione originale per verificare la
@@ -104,21 +116,27 @@ internal static class BacnetObserver
                 // solo MAC sorgente, indirizzo e campi di validazione.
                 if(n<14||n>buffer.Length)continue;
                 var frame=buffer.AsSpan(0,n);
-                if(DhcpRequest(frame,mac))dhcpUntil=now+120000;
+                if(DhcpRequest(frame,mac)){
+                    dhcpUntil=now+120000;
+                    prior=null;
+                    ip.Clear();
+                }
                 ip.Observe(frame,now);
             }
             var value=ip.Read(now);
             bool dhcp=value==null&&now<dhcpUntil;
-            if(value==published && dhcp==publishedDhcp && (value==null&&!dhcp || now<next))return;
-            if(value==null&&!dhcp)File.Delete(PathFor(tap));
-            else PrivateSettings.Save(PathFor(tap),new Observation(guest.Owner,guest.Mac,value,index,now,dhcp));
+            if(value==published && dhcp==publishedDhcp && now<next)return;
+            prior=ip.PrimaryHint()??prior;
+            if(value==null&&!dhcp&&prior==null)File.Delete(PathFor(tap));
+            else PrivateSettings.Save(PathFor(tap),new Observation(guest.Owner,guest.Mac,value,index,now,dhcp,prior));
             published=value;
             publishedDhcp=dhcp;
             next=now+5000;
         }
+        internal void Close() => fd.Dispose();
         public void Dispose()
         {
-            fd.Dispose();
+            Close();
             try{File.Delete(PathFor(tap));}catch(IOException){}catch(UnauthorizedAccessException){}
         }
     }
@@ -150,7 +168,9 @@ internal static class BacnetObserver
                                 if(old.Matches(guest,index))continue;
                                 old.Dispose();ports.Remove(name);
                             }
-                            ports.Add(name,new Port(name,guest,index));
+                            var port=new Port(name,guest,index);
+                            ports.Add(name,port);
+                            port.Restore();
                             errors.Remove(name);
                         }catch(Exception e) when(e is IOException or UnauthorizedAccessException or FormatException){
                             if(ports.Remove(name,out var old))old.Dispose();
@@ -165,6 +185,8 @@ internal static class BacnetObserver
                 await Task.Delay(ports.Count==0?500:100,cancel);
             }
         }catch(OperationCanceledException) when(cancel.IsCancellationRequested){}
-        finally{foreach(var port in ports.Values)port.Dispose();}
+        // All'arresto del solo servizio lascia il candidato alla medesima VM.
+        // Alla rimozione o riassegnazione della TAP Dispose elimina il file.
+        finally{foreach(var port in ports.Values)port.Close();}
     }
 }

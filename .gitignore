@@ -42,6 +42,7 @@
 !/Prove/TapLinux/TestPool.sh
 !/Prove/ParitaGui/prova.js
 !/Prove/ParitaLinux/TestManager.sh
+!/Prove/ParitaLinux/TestBacnet.sh
 
 **/bin/
 **/obj/

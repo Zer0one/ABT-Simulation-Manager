@@ -20,6 +20,7 @@ internal sealed class SwitchConnection : IDisposable
     Task? relay;
     readonly GuestAddress address;
     internal string? CurrentIp=>Issue==null ? address.Read(Environment.TickCount64) : null;
+    internal string? PrimaryHint=>Issue==null ? address.PrimaryHint() : null;
     internal void ClearAddress()=>address.Clear();
     internal int Port=>((IPEndPoint)listener.LocalEndpoint).Port;
     internal string? Issue=>relay?.IsCompleted==true?"Collegamento Npcap interrotto. Fermare e riavviare la AS.":null;

@@ -28,7 +28,10 @@ internal sealed class BacnetWatch : IDisposable
         internal int RequestInstance=>Observed && !string.IsNullOrEmpty(GuestMac) ? Wildcard : Instance;
     }
 #if !ABT_LINUX
-    sealed record Sample(long At, Lamp Outcome,string? SerialNumber=null,bool SerialTried=false);
+    internal sealed record Sample(long At, Lamp Outcome,string? SerialNumber=null,bool SerialTried=false,string? Address=null)
+    {
+        internal bool Responded => Outcome.State is "online" or "unassigned" or "busy";
+    }
     sealed class Watch(Target target, long boot)
     {
         internal readonly Target Target = target;
@@ -36,6 +39,7 @@ internal sealed class BacnetWatch : IDisposable
         internal readonly CancellationTokenSource Stop = new();
         internal Task<Sample>? Pending;
         internal Sample? Last;
+        internal string? Observed, Confirmed;
         internal long Next, NextSerial;
         internal bool Answered;
     }
@@ -46,6 +50,17 @@ internal sealed class BacnetWatch : IDisposable
     static readonly Lamp Off = new("off","VM ferma. Verifica BACnet sospesa.");
     static readonly Lamp Paused = new("paused","VM in pausa. Verifica BACnet sospesa.");
     static Lamp Unknown(string detail) => new("unavailable", detail);
+    readonly Func<long> clock;
+    readonly Func<Target,bool,CancellationToken,Task<Sample>> query;
+    readonly Func<string,string,string?> neighbor;
+
+    internal BacnetWatch(Func<long>? clock=null,Func<Target,bool,CancellationToken,Task<Sample>>? query=null,
+        Func<string,string,string?>? neighbor=null)
+    {
+        this.clock=clock??(()=>Environment.TickCount64);
+        this.query=query??Probe;
+        this.neighbor=neighbor??TapAddress.PrimaryHint;
+    }
 
     internal void Forget(string id)
     {
@@ -65,8 +80,9 @@ internal sealed class BacnetWatch : IDisposable
         foreach (var id in watches.Keys.ToArray()) Forget(id);
     }
 
-    internal Lamp Read(string id, string state, Session? vm, TapRow? tap, Station station,string? observedIp=null)
+    internal Lamp Read(string id, string state, Session? vm, TapRow? tap, Station station,string? observedIp,out string? currentIp)
     {
+        currentIp=null;
         if (state != "running" || vm == null) {
             Forget(id);
             return state switch {
@@ -82,42 +98,95 @@ internal sealed class BacnetWatch : IDisposable
             Forget(id);
             return Unknown("TAP della VM non disponibile per la verifica BACnet.");
         }
-        var address=observedIp??station.Ip;
-        if (address == null || station.Instance is not (>=0 and <Wildcard) ||
+        currentIp=observedIp;
+        if (station.Instance is not (>=0 and <Wildcard) ||
             station.UdpPort is not (>0 and <=65535)) {
             Forget(id);
-            return Unknown("Indirizzo IP, istanza o porta BACnet assenti.");
+            return Unknown("Istanza o porta BACnet assenti.");
         }
-        var target = new Target(vm.Token, vm.DeviceId,address,station.Instance.Value,station.UdpPort.Value,
-            Firmware.Mac(id),Tap:!vm.Npcap,Observed:observedIp!=null);
-        if (!watches.TryGetValue(id,out var item) || item.Target != target) {
+        // La sessione conserva soltanto una destinazione da riprovare. Un
+        // nuovo IP primario osservato dopo Assign ha sempre la precedenza.
+        var target = new Target(vm.Token, vm.DeviceId,station.Ip??"",station.Instance.Value,station.UdpPort.Value,
+            Firmware.Mac(id),Tap:!vm.Npcap);
+        long boot=vm.BootUtc>0?vm.BootUtc:vm.Started;
+        var item=watches.GetValueOrDefault(id);
+        if(item!=null && (item.Target!=target || item.Boot!=boot)){
             Forget(id);
-            item = new Watch(target, vm.BootUtc > 0 ? vm.BootUtc : vm.Started);
+            item=null;
+        }
+        if(item==null || item.Observed!=observedIp && Primary(observedIp) && item.Last?.Address!=observedIp){
+            Forget(id);
+            item = new Watch(target,boot){Answered=item?.Answered==true};
             watches.Add(id,item);
         }
-        long now = Environment.TickCount64;
+        item.Observed=observedIp;
+        long now = clock();
         if (item.Pending is {IsCompleted:true} done) {
             item.Pending = null;
             item.Last = done.IsCompletedSuccessfully ? done.Result : null;
+            if (item.Last is {Responded:true}) item.Answered=true;
+            if (item.Last is {Outcome.State:"online" or "unassigned"} answer && Primary(answer.Address))
+                item.Confirmed=answer.Address;
             if (item.Last?.Outcome.State == "online"){
-                item.Answered = true;
                 if(item.Last.SerialNumber!=null)vm.SerialNumber=item.Last.SerialNumber;
                 else if(item.Last.SerialTried)item.NextSerial=now+60000;
             }
+        }
+        // Scartare anche l'esito tardivo di un Auto-IP già cambiato.
+        if(item.Last is {Address:{ } ip} && !Primary(ip) && ip!=(observedIp??target.Ip)){
+            item.Last=null;
+            item.Next=0;
         }
         if (item.Pending == null && now >= item.Next) {
             item.Next = now + PeriodMs;
             var cancel = item.Stop.Token;
             bool readSerial=vm.SerialNumber==null&&now>=item.NextSerial;
-            item.Pending = Task.Run(() => Probe(target,readSerial,cancel), cancel);
+            var confirmed=item.Confirmed;
+            var hint=vm.Npcap?vm.PrimaryHint:null;
+            item.Pending = Task.Run(() => Poll(target,observedIp,confirmed,hint,readSerial,cancel),cancel);
         }
         var last = item.Last;
         if (last == null || now - last.At > LifetimeMs)
             return new("starting","Verifica della risposta BACnet in corso.");
+        if (last.Responded)currentIp=last.Address;
         if (last.Outcome.State != "offline") return last.Outcome;
         if (!item.Answered && DateTime.UtcNow.Ticks - item.Boot < TimeSpan.FromSeconds(StartupSeconds).Ticks)
-            return new("starting","Avvio della AS. In attesa della risposta BACnet da " + target.Ip + ".");
+            return new("starting","Avvio della AS. In attesa della risposta BACnet da " + last.Address + ".");
         return last.Outcome;
+    }
+
+    static bool Primary(string? value) => IPAddress.TryParse(value,out var ip) && ip.ToString()==value &&
+        ip.AddressFamily==AddressFamily.InterNetwork && ip.GetAddressBytes()[0] is >0 and <224 and not 127 &&
+        !value.StartsWith("169.254.",StringComparison.Ordinal);
+
+    async Task<Sample> Poll(Target project,string? observed,string? confirmed,string? hint,bool serial,CancellationToken cancel)
+    {
+        async Task<Sample> Check(string ip,bool attributed=true)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var sample=await query(project with{Ip=ip,Observed=attributed},serial,cancel);
+            return sample with{Address=ip};
+        }
+        if(Primary(observed))return await Check(observed!);
+
+        // L'Auto-IP può restare attivo mentre BACnet ascolta solo su DHCP.
+        // Ricontrollare il MAC e la risposta anche per gli IP già verificati.
+        var tried=new HashSet<string>();
+        Sample? failed=null;
+        foreach(var ip in Candidates()){
+            if(!Primary(ip)||!tried.Add(ip!))continue;
+            failed=await Check(ip!);
+            if(failed.Responded)return failed;
+        }
+        if(observed!=null)return await Check(observed);
+        if(project.Ip.Length>0&&tried.Add(project.Ip))return await Check(project.Ip,false);
+        return failed??new(clock(),Unknown("In attesa di un IPv4 della AS."));
+
+        IEnumerable<string?> Candidates(){
+            yield return confirmed;
+            yield return hint;
+            yield return neighbor(project.Device,project.GuestMac!);
+        }
     }
 
 #endif
@@ -191,14 +260,18 @@ internal sealed class BacnetWatch : IDisposable
     // MIB_IPNET_ROW2 x64. Leggere solo il vicino appena interrogato sulla
     // scheda scelta evita di attribuire la risposta di una AS fisica alla VM.
     [DllImport("iphlpapi.dll")] static extern uint GetIpNetEntry2([In,Out] byte[] row);
-    internal static bool MatchesGuest(int index, IPAddress ip, string mac)
+    internal static bool MatchesGuest(int index, IPAddress ip, string mac,bool allowMissing=false)
     {
         if (ip.AddressFamily != AddressFamily.InterNetwork || index <= 0) return false;
         var row = new byte[88];
         BinaryPrimitives.WriteUInt16LittleEndian(row,(ushort)AddressFamily.InterNetwork);
         ip.GetAddressBytes().CopyTo(row,4);
         BinaryPrimitives.WriteInt32LittleEndian(row.AsSpan(28),index);
-        return GetIpNetEntry2(row)==0 && BinaryPrimitives.ReadUInt32LittleEndian(row.AsSpan(72))==6 &&
+        var result=GetIpNetEntry2(row);
+        if(result!=0)return allowMissing&&result==1168; // ERROR_NOT_FOUND, su questa interfaccia
+        uint length=BinaryPrimitives.ReadUInt32LittleEndian(row.AsSpan(72));
+        if(length==0)return allowMissing;
+        return length==6 && (row[80]&2)==0 &&
             row.AsSpan(40,6).SequenceEqual(Convert.FromHexString(mac.Replace(":","")));
     }
 
@@ -273,6 +346,9 @@ internal sealed class BacnetWatch : IDisposable
             using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             int index = properties.GetIPv4Properties().Index;
             if (index <= 0) return Unavailable("Indice di rete non disponibile.");
+            // Una vecchia concessione DHCP può essere già passata a un altro MAC.
+            if(target.GuestMac!=null&&!MatchesGuest(index,ip,target.GuestMac,allowMissing:true))
+                return Unavailable("L’indirizzo non corrisponde al MAC della AS su "+nic.Name+".");
             socket.SetSocketOption(SocketOptionLevel.IP, (SocketOptionName)31 /* IP_UNICAST_IF */, IPAddress.HostToNetworkOrder(index));
             socket.Bind(new IPEndPoint(source.Address,0));
             socket.Connect(new IPEndPoint(ip,target.Port));

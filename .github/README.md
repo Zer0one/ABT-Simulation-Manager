@@ -4,7 +4,7 @@ Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’He
 
 ## Trasferire il simulatore o una stazione
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.17** e **Linux 0.1.8**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.18** e **Linux 0.1.9**.
 
 | File | Cosa contiene | Come usarlo |
 |---|---|---|
@@ -44,6 +44,8 @@ Dal menu **Helper** puoi selezionare un Helper locale o remoto, Windows o Linux.
 In **Interfacce di rete** puoi gestire le TAP, scegliere il bridge e aggiungere più IPv4. All’avvio di una AS in automatico l’Helper riusa una TAP libera o ne crea una. La numerazione arriva a `ABTSimTAP9999`. Il numero di AS eseguibili dipende dalle risorse dell’host. Per raggiungerle da ABT Site esterno serve un bridge con una porta verso la LAN di simulazione. Leggi [requisiti e configurazione Linux](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux).
 
 La spia gialla può indicare una risposta BACnet prima di Assign (istanza 4194303). La spia verde conferma l’istanza di progetto. Il tooltip indica l’IP osservato e il motivo dello stato.
+
+Se una AS ha sia un IPv4 principale sia un Auto-IP `169.254.x.x`, l’Helper riprova prima il principale anche dopo un periodo senza traffico. Verifica il MAC e la risposta BACnet prima di confermare l’indirizzo recuperato. Dopo Assign o un cambio DHCP ha precedenza il nuovo IPv4 principale rilevato sulla AS.
 
 ## Windows x64 · Installazione
 

@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.8** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e usa il QEMU ARM della distribuzione. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.17**.
+**Linux 0.1.9** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e usa il QEMU ARM della distribuzione. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.18**.
 
 ## Installare o aggiornare
 
@@ -91,6 +91,8 @@ Con un Helper Linux tutte le TAP usano un bridge comune. In **Interfacce di rete
 2. Ferma le AS prima di cambiare **Bridge di simulazione**. Controlla che il segmento sia autorizzato, senza conflitti di IP, MAC o istanze BACnet. Scegli il bridge e premi **Applica**. Tutte le TAP seguono il bridge selezionato e le prenotazioni restano valide. Per tornare alla rete interna seleziona di nuovo `br-abt`. Il servizio protegge la gestione e i bridge con gateway predefinito.
 3. Per il controllo BACnet scegli un **IPv4 del bridge** libero e distinto dalle AS. Indica il prefisso CIDR e premi **Aggiungi**. Ripeti per ogni rete desiderata. Le modifiche agli IP sono disponibili a VM accese. Puoi rimuovere soltanto gli indirizzi aggiunti tramite il Manager. Il servizio conserva i profili per bridge, ritira i propri indirizzi quando cambi bridge e li riapplica al ritorno. Gli IP di sistema rimangono al loro posto. Le sottoreti sovrapposte ad altre interfacce vengono rifiutate.
 4. In **Stazioni**, passa sul nome della AS. **IP attuale** viene rilevato dai pacchetti della sua TAP e può differire dall’IP del progetto. Quando la AS richiede DHCP senza ancora un IPv4, il tooltip della spia lo segnala. Il Manager non assegna IP alle AS e non fornisce DHCP. **Assign** e **Load** si eseguono in ABT Site.
+
+L’Auto-IP `169.254.x.x` può rispondere al ping anche quando BACnet usa l’indirizzo DHCP. Dopo due minuti senza traffico sull’IP principale, l’Helper lo riprova prima dell’Auto-IP. L’osservatore conserva in `/run` un candidato per la stessa sessione, TAP e MAC. Se manca, l’Helper può ricavarlo da una voce ARP univoca sul bridge. Per confermarlo occorrono una risposta BACnet e il MAC corretto sulla TAP prevista. Un nuovo IPv4 principale osservato dopo Assign o un cambio DHCP prevale subito sui dati precedenti.
 
 La spia verde richiede una risposta BACnet all’istanza del progetto sul MAC e sulla porta del bridge corrispondenti. Durante l’avvio o con Device Busy è gialla. La mancata risposta dopo l’avvio è rossa. La spia è grigia a VM ferma, in pausa o se mancano i requisiti della verifica. Il tooltip ne specifica il motivo. Dalla 0.1.7 l’Helper legge in unicast Device.Object_Identifier sull’IP osservato. Se la AS risponde con l’istanza 4194303, la spia gialla indica che è raggiungibile ed è ancora da assegnare. Un’altra istanza diversa da quella di progetto viene segnalata nel tooltip. La sola acquisizione di un IP tramite DHCP non conferma BACnet. Serve un indirizzo del bridge nella sottorete corrente della AS.
 

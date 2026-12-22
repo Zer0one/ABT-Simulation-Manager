@@ -39,14 +39,26 @@ internal sealed class GuestAddress(string mac)
         }
     }
 
+    // Anche dopo la scadenza, il primario della stessa sessione è un
+    // candidato per una nuova lettura. Non è un IP attuale confermato.
+    internal string? PrimaryHint()
+    {
+        lock(gate)return primary.Ip==0 ? null : Format(primary.Ip);
+    }
+
+    static string Format(uint ip)
+    {
+        Span<byte> bytes=stackalloc byte[4];
+        BinaryPrimitives.WriteUInt32BigEndian(bytes,ip);
+        return new IPAddress(bytes).ToString();
+    }
+
     internal string? Read(long now)
     {
         lock(gate){
             var sample=primary.Ip!=0 && now-primary.At<LifetimeMs ? primary : linkLocal;
             if(sample.Ip==0 || now-sample.At>=LifetimeMs)return null;
-            Span<byte> bytes=stackalloc byte[4];
-            BinaryPrimitives.WriteUInt32BigEndian(bytes,sample.Ip);
-            return new IPAddress(bytes).ToString();
+            return Format(sample.Ip);
         }
     }
 }

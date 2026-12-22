@@ -8,12 +8,18 @@ namespace AbtSim;
 // Lettura passiva della cache IPv4 dell'Helper, senza richieste ARP.
 internal static class TapAddress
 {
-    const int Reachable = 5; // NL_NEIGHBOR_STATE.NlnsReachable
+    const int Probe = 2, Delay = 3, Stale = 4, Reachable = 5; // NL_NEIGHBOR_STATE
 
     [DllImport("iphlpapi.dll")] static extern uint GetIpNetTable2(ushort family, out IntPtr table);
     [DllImport("iphlpapi.dll")] static extern void FreeMibTable(IntPtr table);
 
-    internal static string? Read(string deviceId, string mac)
+    internal static string? Read(string deviceId, string mac) => Read(deviceId, mac, false);
+
+    // Anche su Npcap un vicino scaduto può suggerire l'IP DHCP dopo il riavvio
+    // dell'Helper. Resta un candidato da verificare su questa scheda.
+    internal static string? PrimaryHint(string deviceId, string mac) => Read(deviceId, mac, true);
+
+    static string? Read(string deviceId, string mac, bool hint)
     {
         try {
             if (!Guid.TryParse(deviceId, out var guid) || !Environment.Is64BitProcess) return null;
@@ -25,7 +31,7 @@ internal static class TapAddress
             if (index <= 0 || GetIpNetTable2((ushort)AddressFamily.InterNetwork, out var table) != 0 ||
                 table == IntPtr.Zero) return null;
             try {
-                var ip = Select(index, mac, Rows(table, index));
+                var ip = Select(index, mac, Rows(table, index), hint);
                 return ip != null && !props.UnicastAddresses.Any(a => a.Address.ToString() == ip) ? ip : null;
             } finally { FreeMibTable(table); }
         } catch (Exception) {
@@ -50,21 +56,22 @@ internal static class TapAddress
         }
     }
 
-    internal static string? Select(int index, string mac, IEnumerable<(int Index, string Mac, IPAddress Ip, int State)> rows)
+    internal static string? Select(int index, string mac, IEnumerable<(int Index, string Mac, IPAddress Ip, int State)> rows,
+        bool hint=false)
     {
         if (index <= 0 || string.IsNullOrEmpty(mac)) return null;
         IPAddress? best = null;
         int priority = 0;
         bool ambiguous = false;
         foreach (var row in rows) {
-            if (row.Index != index || row.State != Reachable ||
+            if (row.Index != index || (row.State != Reachable && !(hint && row.State is Stale or Delay or Probe)) ||
                 !mac.Equals(row.Mac, StringComparison.OrdinalIgnoreCase) ||
                 row.Ip.AddressFamily != AddressFamily.InterNetwork) continue;
             var b = row.Ip.GetAddressBytes();
             if (b[0] is 0 or 127 or >= 224) continue;
             bool autoIp = b[0] == 169 && b[1] == 254;
-            if (autoIp && b[2] is 0 or 255) continue;
-            int rank = autoIp ? 1 : 2;
+            if (autoIp && (hint || b[2] is 0 or 255)) continue;
+            int rank = autoIp || row.State != Reachable ? 1 : 2;
             if (rank > priority) {
                 best = row.Ip;
                 priority = rank;

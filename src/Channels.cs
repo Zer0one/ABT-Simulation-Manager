@@ -109,7 +109,8 @@ internal static class Channels
 }
 
 internal record MonitorRequest(string Op,string? Id=null,string? Generation=null,string? FirmwareId=null,int? Tap=null,string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null);
-internal record MonitorResult(string State,int Pid,long Started,string? Error=null,bool ForceStop=false,string? LinkIssue=null,string? CurrentIp=null);
+internal record MonitorResult(string State,int Pid,long Started,string? Error=null,bool ForceStop=false,string? LinkIssue=null,
+    string? CurrentIp=null,string? PrimaryHint=null);
 internal sealed class MonitorWorker(bool isolated=false):IDisposable
 {
     Guest? guest;
@@ -151,7 +152,8 @@ internal sealed class MonitorWorker(bool isolated=false):IDisposable
             var state=guest!.State();
             if(creating)Local.Require(state=="running","Avvio non confermato da QEMU.");
             return new(state,guest.Pid,guest.Done?0:guest.Started,ForceStop:guest.CanForceStop,LinkIssue:network?.Issue,
-                CurrentIp:state=="running" ? network?.CurrentIp : null);
+                CurrentIp:state=="running" ? network?.CurrentIp : null,
+                PrimaryHint:state=="running" ? network?.PrimaryHint : null);
         }catch(Exception) when(req.Op=="status" && guest is {Done:false}){
             // Il worker conosce ancora il proprio processo anche se QMP non risponde.
             return new("fault",guest.Pid,guest.Started,ForceStop:guest.CanForceStop,LinkIssue:network?.Issue);

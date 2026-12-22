@@ -68,6 +68,32 @@ internal static class ProvaMonitor
         Convert.FromHexString("FFFFFFFFFFFF02000000000A0800450005CE0000000040010000C000020BC0000201").CopyTo(frame,0);
         observation.Observe(frame,200);
         Local.Require(observation.Read(300)=="192.0.2.11"&&observation.Read(120200)==null,"IPv4 osservato o scadenza");
+        const string primary="192.0.2.11",assigned="192.0.2.10";
+        observation.Observe(Convert.FromHexString("FFFFFFFFFFFF02000000000A0806000108000604000102000000000AA9FE0203000000000000C0000201"),120250);
+        Local.Require(observation.Read(120300)==auto && observation.PrimaryHint()==primary,
+            "L'Auto-IP ha cancellato il primario o l'indirizzo scaduto è stato restituito come attuale");
+        string? Hint(BacnetObserver.Observation? o,params string[] rows)=>
+            BacnetMonitor.Candidate(target,o,3,121000,rows)?.ToString();
+        var fallback=sample with{At=120500,PrimaryHint=observation.PrimaryHint()};
+        var row=primary+" 0x1 0x2 "+mac.ToLowerInvariant()+" * br-abt";
+        Local.Require(Hint(fallback)==primary && Hint(fallback with{Ip=null})==primary &&
+            Hint(fallback with{Ip=assigned},row)==null,"Precedenza indirizzo DHCP, scadenza e Assign");
+        foreach(var invalid in new[]{fallback with{Mac="02:00:00:00:00:0B"},fallback with{Index=5},
+            fallback with{Owner="vecchia"},fallback with{At=100},fallback with{At=122000},fallback with{Dhcp=true,Ip=null}})
+            Local.Require(Hint(invalid,row)==null,"Candidato di sessione diversa, scaduta o in attesa DHCP");
+        foreach(var invalid in new[]{auto,"0.0.0.0","127.0.0.1","224.0.0.1","::1","not-an-ip"})
+            Local.Require(Hint(fallback with{PrimaryHint=invalid})==null,"Candidato non valido "+invalid);
+        Local.Require(Hint(null,row)==primary && Hint(fallback with{PrimaryHint=null},row.Replace(primary,auto),row)==primary,
+            "Riavvio Helper senza IP recente");
+        Local.Require(Hint(null,row.Replace("br-abt","br-other"))==null && Hint(null,row.Replace("0x2","0x0"))==null &&
+            Hint(null,row.Replace(":0a",":0b"))==null && Hint(null,row,row.Replace(primary,assigned))==null,
+            "Candidato ARP ambiguo, incompleto o appartenente a un altro dispositivo");
+        frame[29]=10;
+        observation.Observe(frame,121001);
+        Local.Require(observation.PrimaryHint()==assigned && observation.Read(121002)==assigned,"Nuovo primario dopo Assign");
+        observation.Clear();
+        Local.Require(observation.PrimaryHint()==null && observation.Read(121003)==null,"Candidato sopravvissuto alla sessione");
+        Console.WriteLine("OK  Linux, primario scaduto, Auto-IP simultaneo, verifica ARP, riavvio e cambio IP");
 
         long now=0;
         var pending=new TaskCompletionSource<BacnetMonitor.Sample>(TaskCreationOptions.RunContinuationsAsynchronously);

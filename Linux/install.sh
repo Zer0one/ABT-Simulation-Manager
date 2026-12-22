@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.8
-digest=a33a81eb0691338b0519f69919d763c50bd6e9abb62fdbc88c8990c0e4d434af
+version=0.1.9
+digest=8ba3bbb48efee5f4695220e546d148041a8a229bb795fa07aed7afe23e13f81d
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -221,6 +221,7 @@ Restart=on-failure
 RestartSec=4
 RuntimeDirectory=abt-observer
 RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 UMask=0077
 LimitCORE=0
 CapabilityBoundingSet=CAP_NET_RAW

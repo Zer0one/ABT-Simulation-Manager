@@ -93,6 +93,7 @@ internal sealed class Manager:IDisposable
                         current[id]=r.State;
                         session.LinkIssue=r.LinkIssue;
                         session.CurrentIp=r.CurrentIp;
+                        session.PrimaryHint=r.PrimaryHint;
                         if(session.Pid==0){session.Pid=r.Pid;session.Started=r.Started;changed=true;}
                         if(session.ForceStop!=r.ForceStop){session.ForceStop=r.ForceStop;changed=true;}
                     }
@@ -208,9 +209,8 @@ internal sealed class Manager:IDisposable
             bool forceStop=slot?.Active?.ForceStop==true;
             if(forceStop)reason="QEMU è ancora attiva. Ferma richiederà conferma per terminare il processo.";
             var mac=SimulationProject.VmMac(id).ToUpperInvariant();
-            var currentIp=ObservedIp(state,slot?.Active,tap,mac,TapAddress.Read);
-            var lamp=bacnet.Read(id,state,slot?.Active,tap,a,currentIp);
-            if(lamp.State=="online")currentIp??=a.Ip;
+            var observed=ObservedIp(state,slot?.Active,tap,mac,TapAddress.Read);
+            var lamp=bacnet.Read(id,state,slot?.Active,tap,a,observed,out var currentIp);
             return new{a.Id,a.Code,a.Description,a.Model,a.Instance,a.Ip,state,reason,pin=slot?.Pin,tap=slot?.Active?.Tap,
                 mac,currentIp,serialNumber=slot?.Active?.SerialNumber,
                 bacnet=lamp.State,bacnetDetail=lamp.Detail,
@@ -335,7 +335,7 @@ internal sealed class Manager:IDisposable
             var reply=MonitorWorker.Send(active,new(req.Force?"forceStop":req.Op));
             if(active.ForceStop!=reply.ForceStop){active.ForceStop=reply.ForceStop;db.Save(store);}
             if(reply.Error!=null)throw new OperatorError(reply.Error);
-            if(req.Op=="restart"){active.SerialNumber=null;active.CurrentIp=null;active.BootUtc=DateTime.UtcNow.Ticks;db.Save(store);}
+            if(req.Op=="restart"){active.SerialNumber=null;active.CurrentIp=null;active.PrimaryHint=null;active.BootUtc=DateTime.UtcNow.Ticks;db.Save(store);}
             if(req.Op=="stop"){
                 Local.Require(reply.State=="stopped"&&reply.Pid==active.Pid&&!Alive(active.Pid,active.Started),"Attendere la chiusura del processo.");
                 slot.Active=null;db.Save(store);

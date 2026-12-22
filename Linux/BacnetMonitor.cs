@@ -67,8 +67,8 @@ internal sealed class BacnetMonitor : IDisposable
         if(item.Pending is {IsCompleted:true} done){
             item.Pending=null;
             item.Last=done.IsCompletedSuccessfully?done.Result:null;
+            if(item.Last?.Lamp.State is "online" or "unassigned" or "busy")item.Answered=true;
             if(item.Last?.Lamp.State=="online"){
-                item.Answered=true;
                 if(item.Last.Lamp.SerialNumber!=null)item.Serial=item.Last.Lamp.SerialNumber;
                 else if(item.Last.SerialTried)item.NextSerial=now+60000;
             }
@@ -114,6 +114,41 @@ internal sealed class BacnetMonitor : IDisposable
             Directory.Exists(bridge+"bridge") && Directory.Exists(bridge+"brif/"+target.Tap) &&
             File.ReadAllText(tap+"master/ifindex")==File.ReadAllText(bridge+"ifindex") &&
             File.ReadAllText(tap+"carrier").Trim()=="1" && BacnetObserver.TapIndex(target.Tap)==index;
+    }
+
+    static bool LinkLocal(IPAddress ip)=>ip.GetAddressBytes() is [169,254,_,_];
+
+    static IPAddress? Primary(string? text)
+    {
+        return IPAddress.TryParse(text,out var ip) && ip.AddressFamily==AddressFamily.InterNetwork &&
+            ip.ToString()==text && ip.GetAddressBytes()[0] is >0 and <224 and not 127 && !LinkLocal(ip)
+            ? ip : null;
+    }
+
+    // Una voce ARP può sopravvivere al riavvio dell'osservatore. Usarla solo come
+    // candidato univoco sullo stesso bridge e per lo stesso MAC, mai come esito.
+    internal static IPAddress? Neighbor(Target target,IEnumerable<string> rows)
+    {
+        IPAddress? found=null;
+        foreach(var line in rows){
+            var f=line.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+            if(f.Length!=6||f[5]!=target.Bridge||!f[3].Equals(target.Mac,StringComparison.OrdinalIgnoreCase)||
+                !f[2].StartsWith("0x",StringComparison.Ordinal)||
+                !int.TryParse(f[2].AsSpan(2),System.Globalization.NumberStyles.HexNumber,null,out var flags)||
+                (flags&2)==0||Primary(f[0]) is not {} ip)continue;
+            if(found!=null&&!ip.Equals(found))return null;
+            found=ip;
+        }
+        return found;
+    }
+
+    internal static IPAddress? Candidate(Target target,BacnetObserver.Observation? sample,int index,long now,
+        IEnumerable<string> rows)
+    {
+        if(index<=0 || sample!=null && (!Matches(target,sample,index,now) || sample.Dhcp))return null;
+        // Dopo Assign o un rinnovo prevale subito il nuovo indirizzo osservato.
+        if(Observed(target,sample,index,now) is {} live && !LinkLocal(live))return null;
+        return Primary(sample?.PrimaryHint)??Neighbor(target,rows);
     }
 
     static IPAddress? Source(string bridge,IPAddress destination)
@@ -195,9 +230,7 @@ internal sealed class BacnetMonitor : IDisposable
 
     static async Task<Sample> Probe(Target target,bool serial,CancellationToken cancel)
     {
-        string? actual=null;
-        Sample Result(string state,string detail,string? number=null,bool attempted=false)=>
-            new(Environment.TickCount64,new(state,detail,actual,number),attempted);
+        Sample Result(string state,string detail)=>new(Environment.TickCount64,new(state,detail));
         try{
             cancel.ThrowIfCancellationRequested();
             int index=BacnetObserver.TapIndex(target.Tap);
@@ -207,16 +240,35 @@ internal sealed class BacnetMonitor : IDisposable
             if(WaitingDhcp(target,observation,index,now))
                 return Result("waiting","Richiesta DHCP osservata. In attesa di un IPv4 della AS.");
             var ip=Observed(target,observation,index,now);
-            if(ip==null)return Result("waiting",$"In attesa di un IPv4 dal MAC della AS su {target.Tap}.");
-            actual=ip.ToString();
             if(target.Instance is not (>=0 and <BacnetWatch.Wildcard)||target.Port is not (>0 and <=65535))
                 return Result("unavailable","Istanza o porta BACnet di progetto assente.");
+            var candidate=Candidate(target,observation,index,now,File.ReadLines("/proc/net/arp"));
+            if(candidate!=null){
+                var test=await Query(target,index,candidate,serial,cancel);
+                if(test.Lamp.State is "online" or "unassigned" or "busy")return test;
+                // Un tentativo fallito non deve ripubblicare l'IP scaduto.
+                if(ip==null)return test with{Lamp=test.Lamp with{CurrentIp=null}};
+            }
+            if(ip==null)return Result("waiting",$"In attesa di un IPv4 dal MAC della AS su {target.Tap}.");
+            return await Query(target,index,ip,serial,cancel);
+        }catch(Exception){
+            return Result("unavailable",$"Verifica BACnet non disponibile su {target.Bridge} e {target.Tap}.");
+        }
+    }
+
+    static async Task<Sample> Query(Target target,int index,IPAddress ip,bool serial,CancellationToken cancel)
+    {
+        string actual=ip.ToString();
+        Sample Result(string state,string detail,string? number=null,bool attempted=false)=>
+            new(Environment.TickCount64,new(state,detail,actual,number),attempted);
+        try{
+            cancel.ThrowIfCancellationRequested();
             var source=Source(target.Bridge,ip);
             if(source==null)return Result("unavailable",$"Verifica l’IPv4 del bridge {target.Bridge} per raggiungere {actual}.");
             if(!SameGuest(target,index,ip,false))return Result("unavailable","MAC non confermato sulla TAP della AS.");
-            using var socket=Open(target.Bridge,source,ip,target.Port.Value);
+            using var socket=Open(target.Bridge,source,ip,target.Port!.Value);
             byte invoke=(byte)RandomNumberGenerator.GetInt32(256);
-            var peer=new BacnetWatch.Target(target.Owner,target.Bridge,actual,target.Instance.Value,target.Port.Value,
+            var peer=new BacnetWatch.Target(target.Owner,target.Bridge,actual,target.Instance!.Value,target.Port.Value,
                 target.Mac,Tap:true,Observed:true);
             var request=BacnetWatch.Request(peer.RequestInstance,invoke);
             var response=await Exchange(socket,request,1800,cancel);
