@@ -177,18 +177,19 @@ button.danger:enabled:hover { background:color-mix(in srgb,var(--red) 10%,var(--
 #connection output:empty { display:none }
 #connection output[data-level=error] { color:var(--red) }
 #connection output[data-level=ok] { color:var(--positive) }
-#access,#lan,#storage-folder { border-top:1px solid var(--edge); padding-top:7px; margin-top:3px }
-#storage-folder { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center }
+#access,#lan,#auto-start,#storage-folder { border-top:1px solid var(--edge); padding-top:7px; margin-top:3px }
+#auto-start,#storage-folder { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center }
 #storage-path { flex:1 1 270px; min-width:0; overflow-wrap:anywhere; user-select:all; font:13px/1.4 Consolas,monospace }
-#storage-folder p { flex-basis:100% }
+#storage-folder p,#auto-start p,#auto-start-issue { flex-basis:100% }
 #storage-actions { flex:1 1 100%; margin-top:4px }
 #storage-actions label { flex:1 1 280px; min-width:0 }
 #storage-input { font:13px/1.4 Consolas,monospace }
 #storage-actions p { margin:0 }
 #access summary,#lan summary { cursor:pointer; font-weight:600; color:var(--hi); width:fit-content }
 #access-settings,#lan-settings { margin:8px 0 }
-.connection-fields .access-check { display:flex; align-items:center; gap:6px; min-height:34px; font-size:13px; color:var(--ink) }
-#access-enabled,#lan-enabled { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
+.connection-fields .access-check,#auto-start .access-check { display:flex; align-items:center; gap:6px; min-height:34px; font-size:13px; color:var(--ink) }
+#access-enabled,#lan-enabled,#auto-start-enabled { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
+#auto-start-enabled { flex:none }
 #access-client,#access-ip,#lan-ip { width:158px }
 #access-port,#lan-port { width:92px }
 #lan-user { width:150px }

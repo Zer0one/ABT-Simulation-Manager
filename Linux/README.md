@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.17** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.25**.
+**Linux 0.1.18** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.27**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -26,6 +26,16 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 - Su Debian lo script installa da APT le dipendenze del Manager. La scelta di QEMU rimane separata e gli aggiornamenti mantengono la versione ARM presente.
 - Su altre distribuzioni con systemd prepara prima Bash, curl, certificati CA, OpenSSL, ICU, zlib, libstdc++, tar, coreutils, util-linux, useradd e iproute2. Servono `/usr/bin/7z`, `/usr/bin/qemu-img` e `/usr/bin/qemu-system-arm` con TCG e macchina `virt-2.8`. Queste distribuzioni restano da collaudare.
 - La prima esecuzione scarica il pacchetto del tag Linux indicato nello script e verifica SHA-256. Prima di passare dalla 0.1.3 o da una versione precedente ferma le AS una volta. Dalla 0.1.4 gli aggiornamenti compatibili mantengono le simulazioni attive. Rilanciare lo script sulla stessa versione funzionante lascia i servizi in esecuzione.
+
+## Riavvio automatico delle AS
+
+Nella GUI collegata all’Helper **Locale**, apri il pannello **Helper** e seleziona **Riavvia automaticamente le AS precedentemente in esecuzione**. L’opzione è disattivata nelle nuove installazioni. Quando la attivi, l’Helper memorizza le AS già in esecuzione su questa macchina, anche se avviate da una GUI remota. **Ferma** e **Pausa** le escludono. **Avvia** e **Riprendi** le includono nuovamente.
+
+All’avvio l’Helper si ricollega alle VM vive. Avvia le altre dai dischi esistenti, una alla volta, distanziando gli avvii di almeno tre secondi. La GUI può restare chiusa. Il programma riparte dall’ultimo salvataggio su disco e lo stato in RAM si perde. La spia BACnet indica quando la AS risponde.
+
+Il pannello mostra quante AS sono memorizzate e segnala eventuali problemi con il disco, la chiave o la rete. Se l’avvio fallisce, verifica il problema prima di usare **Avvia**. Disattivando l’opzione cancelli l’elenco e annulli gli avvii ancora in attesa. Le VM già in esecuzione restano accese. Se più Helper hanno una copia della stessa AS, abilita la ripartenza su uno solo per evitare conflitti in rete.
+
+Al riavvio di Linux, systemd avvia l’Helper e i servizi di rete. Per ritrovare le AS dopo lo spegnimento della macchina, lasciale in esecuzione. Se scegli **Ferma** prima di spegnere la macchina, alla riaccensione quelle AS rimarranno ferme.
 
 ## Aggiornamento con AS in funzione
 

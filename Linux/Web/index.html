@@ -84,6 +84,16 @@
             <p class="sub warn" id="storage-busy" role="status" hidden>Ferma tutte le VM prima di cambiare cartella.</p>
           </form>
         </div>
+        <div id="auto-start" hidden>
+          <label class="access-check">
+            <input id="auto-start-enabled" type="checkbox" autocomplete="off" disabled
+                   aria-describedby="auto-start-note auto-start-status auto-start-issue">
+            Riavvia automaticamente le AS precedentemente in esecuzione
+          </label>
+          <output id="auto-start-status" class="sub"></output>
+          <p id="auto-start-note" class="sub">Quando l’Helper si avvia, le AS ripartono dai dischi salvati una alla volta. Le AS ferme, in pausa o già attive restano invariate.</p>
+          <output id="auto-start-issue" data-level="error"></output>
+        </div>
         <details id="lan">
           <summary>Accesso remoto a questa GUI</summary>
           <form id="lan-settings" class="connection-fields" aria-label="Accesso remoto a questa GUI" aria-describedby="lan-note" autocomplete="off">

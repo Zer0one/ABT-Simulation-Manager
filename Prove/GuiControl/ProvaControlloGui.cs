@@ -122,6 +122,12 @@ internal static class ProvaControlloGui
                 return await Server(id!,Environment.GetEnvironmentVariable(Variabile+"_ATTESA")=="1");
             }
             Verifica(exe==Channels.HelperExe && id==null,"Avviare la prova tramite dotnet run");
+            var path=Path.Combine(@"C:\Simulazione AS",Channels.HelperExe);
+            Verifica(HelperLogin.Command(path)=="\""+path+"\" --from-login","Percorso di avvio senza virgolette");
+            foreach(var bad in new[]{Channels.HelperExe,@"C:\Test\ABTSimGui.exe",@"C:\"+new string('x',245)+@"\ABTSimHelper.exe"}){
+                try{HelperLogin.Command(bad);throw new InvalidOperationException("Percorso di avvio non valido accettato");}
+                catch(OperatorError){}
+            }
             id=Guid.NewGuid().ToString("N");
             Environment.SetEnvironmentVariable(Variabile,id);
             bool inattivita=args is ["--inattivita"];

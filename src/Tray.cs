@@ -52,6 +52,7 @@ internal sealed class Tray:ApplicationContext, IArchiveDialogs
             if(!ending.IsCancellationRequested)_=Task.Run(manager.Refresh);
         };
         heartbeat.Start();
+        if(!test)_=manager.RecoverAtStartup(()=>closing);
         _=Task.Run(manager.Refresh);
         _=Task.Run(Listen);
         if(test){

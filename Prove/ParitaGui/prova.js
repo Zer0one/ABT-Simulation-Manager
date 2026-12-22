@@ -41,6 +41,8 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       {id:'bad',label:'APT',version:null,installed:false,available:false,reason:'Macchina non supportata'}
     ]
   };
+  if (!legacy) inventory.autoStart = {enabled:false,count:0,busy:false,issue:null};
+  let rejectAutoStart = false;
   let rejectQemu = false, qemuRevision = 1, nextRuntime;
   const pending = new Map();
   function hold(id) {
@@ -80,6 +82,12 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       return res(gui === 'Linux' ? {inventory, projects:inventory.projects, version:'test'} : inventory);
     }
     sent.push({path:url.pathname,cmd,headers});
+    if (cmd.op === 'autoStartSet') {
+      if (rejectAutoStart) return route.fulfill({status:409,json:{ok:false,error:'Salvataggio non riuscito'}});
+      const enabled = cmd.mode === 'on';
+      Object.assign(inventory.autoStart,{enabled,count:enabled ? 1 : 0});
+      return res(null);
+    }
     if (cmd.op.startsWith('qemu')) {
       if (rejectQemu) return route.fulfill({status:409,json:{ok:false,error:'Versione non applicabile'}});
       const cfg = inventory.qemu;
@@ -244,6 +252,50 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
+    await get('#asm-helper').click();
+    const auto = get('#auto-start-enabled'), status = get('#auto-start-status');
+    assert.equal(await auto.isVisible(),local && !legacy);
+    assert.equal(await auto.isDisabled(),!local || legacy);
+    if (local && !legacy) {
+      assert.equal(await auto.isChecked(),false);
+      assert.equal((await get('#auto-start-note').textContent()).includes('Windows'),!linux);
+      await get('#helper-mode').selectOption('remote');
+      assert.ok(await auto.isHidden() && await auto.isDisabled());
+      await get('#helper-mode').selectOption('local');
+      inventory.storage.busy = true; // Un disco in uso non blocca la preferenza.
+      await get('#refresh').click();
+      await get('#storage-busy').waitFor();
+      await auto.click();
+      assert.deepEqual((await verify('autoStartSet')).cmd,{op:'autoStartSet',mode:'on',connectionId:endpoint.connectionId});
+      assert.equal(await status.textContent(),'1 AS memorizzata');
+      // I poll del servizio devono consentire la disattivazione anche durante il recupero.
+      Object.assign(inventory.autoStart,{busy:true,count:2,issue:'Errore AS <test>'});
+      await get('#auto-start-issue').filter({hasText:'Errore AS <test>'}).waitFor({timeout:8500});
+      assert.match(await status.textContent(),/2 AS memorizzate.*Riavvio in corso/);
+      assert.ok(await auto.isEnabled() && await auto.isChecked());
+      const size = page.viewportSize();
+      await page.setViewportSize({width:360,height:800});
+      assert.ok(await get('#auto-start').evaluate(node => node.scrollWidth <= node.clientWidth));
+      await page.setViewportSize(size);
+      rejectAutoStart = true;
+      await auto.click();
+      await verify('autoStartSet');
+      assert.ok(await auto.isChecked());
+      assert.match(await get('#message').textContent(),/Salvataggio non riuscito/);
+      rejectAutoStart = false;
+      inventory.storage.busy = false;
+      await auto.click();
+      assert.equal((await verify('autoStartSet')).cmd.mode,'off');
+      assert.equal(await auto.isChecked(),false);
+      assert.ok(await auto.isDisabled());
+      assert.match(await status.textContent(),/Annullamento/);
+      Object.assign(inventory.autoStart,{busy:false,issue:null});
+      await get('#auto-start-issue').waitFor({state:'hidden',timeout:8500});
+      assert.ok(await auto.isEnabled() && !await auto.isChecked());
+      assert.equal(sent.length,3);
+      sent.length = 0;
+    }
+    await get('#asm-helper').click();
     if (local && !legacy) {
       // Lo scroll chiude i tooltip. Tieni visibili insieme tutte le righe del campione.
       const size = page.viewportSize();

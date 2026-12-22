@@ -112,3 +112,147 @@ During(Cmd(before,0,"start") with{Force=true},"start-900001",()=>{
 });
 Check(manager.Running()?.Length==2,"Expected two sessions");
 Console.WriteLine("OK - Windows concurrent station operations, persistence, duplicate rejection, TAP and Npcap reservations.");
+
+// Il registro e il login in Doubles.cs sono in memoria. Due sessioni Npcap
+// sono ancora vive e la seconda è stata avviata da una GUI remota.
+JsonElement Auto(Manager m)=>Success(m.Accept(new("status"))).GetProperty("autoStart");
+int Count(Manager m)=>Auto(m).GetProperty("count").GetInt32();
+string? Issue(Manager m)=>Text(Auto(m),"issue");
+var on=new Request("autoStartSet",Mode:"on");
+var off=on with{ Mode="off" };
+Check(!Auto(manager).GetProperty("enabled").GetBoolean()&&Count(manager)==0,"Expected opt-in");
+Check(manager.AcceptRemote(on).Status==403&&!manager.Accept(on with{Mode="wrong"}).Ok,"Invalid or remote toggle");
+Check(Success(manager.AcceptRemote(status)).GetProperty("autoStart").ValueKind==JsonValueKind.Null,"Leaked local setting");
+Success(manager.AcceptRemote(Cmd(Rows(),1,"pause")));
+Fixture.Step=step=>{if(step=="save")throw new IOException("synthetic save failure");};
+Check(!manager.Accept(on).Ok&&!HelperLogin.Enabled&&Count(manager)==0,"Activation did not roll back");
+Fixture.Step=_=>{};
+Success(manager.Accept(on));
+Check(HelperLogin.Enabled&&Count(manager)==1,"Wrong running set at opt-in");
+Success(manager.AcceptRemote(Cmd(Rows(),1,"resume")));
+Check(Count(manager)==2,"Resume lost a remote AS");
+Success(manager.Accept(Cmd(Rows(),0,"pause")));
+Check(Count(manager)==1,"Pause retained a startup entry");
+Success(manager.Accept(Cmd(Rows(),0,"restart")));
+Check(Count(manager)==2,"Restart from pause did not resume tracking");
+Success(manager.AcceptRemote(Cmd(Rows(),1,"stop")));
+Check(Count(manager)==1,"Stop retained a startup entry");
+Check(!manager.Accept(Cmd(Rows(),1,"start")).Ok&&Count(manager)==1,"Unconfirmed Npcap was remembered");
+Success(manager.AcceptRemote(Cmd(Rows(),1,"start") with{Force=true}));
+Check(Count(manager)==2,"New successful start missing");
+
+using var db=new RegistryStore("test");
+var running=db.Read();
+var a=project.StationKey(project.Stations[0]);
+var b=project.StationKey(project.Stations[1]);
+var launches=new List<long>();
+Fixture.Step=step=>{if(step.StartsWith("start-"))launches.Add(Environment.TickCount64);};
+using(var attached=new Manager(testing:true)){
+    var beforeAttach=Fixture.Polls[900001];
+    await attached.RecoverAtStartup();
+    Check(Fixture.Polls[900001]==beforeAttach+1,"Polled a live AS repeatedly during startup");
+    Check(attached.Running()?.Length==2&&launches.Count==0&&Issue(attached)==null,"Duplicated a live VM");
+}
+// Il riavvio del PC rende invalidi i PID, mentre persiste la configurazione.
+foreach(var slot in running.Slots.Values)slot.Active!.Worker=0;
+db.Save(running);
+using(var restored=new Manager(testing:true)){
+    Check(restored.Running()?.Length==0&&Count(restored)==2,"Reconcile lost startup entries");
+    await restored.RecoverAtStartup();
+    await restored.RecoverAtStartup();
+    Check(launches.Count==2&&launches[1]-launches[0]>=3000,"Restores duplicated or too close");
+    var saved=db.Read();
+    foreach(var (id,slot) in running.Slots){
+        var vm=saved.Slots[id];
+        Check(vm.Active?.Npcap==true&&vm.Generation==slot.Generation&&vm.Active.DeviceId==slot.Active!.DeviceId&&
+            vm.Active.Instance==slot.Active.Instance&&vm.Active.Ip==slot.Active.Ip,"Disk or NIC changed");
+    }
+}
+launches.Clear();
+db.Save(running);
+using(var cancelled=new Manager(testing:true)){
+    var task=cancelled.RecoverAtStartup();
+    Check(SpinWait.SpinUntil(()=>cancelled.Running()?.Length==1,5000),"No first recovery");
+    Check(Auto(cancelled).GetProperty("busy").GetBoolean(),"Missing busy status");
+    Success(cancelled.Accept(off));
+    await task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(launches.Count==1&&!HelperLogin.Enabled&&Count(cancelled)==0&&cancelled.Running()?.Length==1,"Off did not cancel queue safely");
+}
+HelperLogin.Enabled=true;
+db.Save(running);
+launches.Clear();
+{
+    var closing=new Manager(testing:true);
+    var task=closing.RecoverAtStartup(()=>true);
+    closing.Dispose();
+    await task.WaitAsync(TimeSpan.FromSeconds(2));
+    Check(launches.Count==0,"Started during shutdown");
+}
+using(var interrupted=new Manager(testing:true)){
+    var prior=Fixture.Step;
+    Fixture.Step=step=>{
+        if(step=="source")Success(interrupted.Accept(off));
+        else prior(step);
+    };
+    await interrupted.RecoverAtStartup();
+    Check(launches.Count==0&&Count(interrupted)==0&&Issue(interrupted)==null,"Disable during disk check ignored");
+    HelperLogin.Enabled=true;
+    db.Save(running);
+    Fixture.Step=prior;
+}
+
+Fixture.MissingDisk=a;
+using(var partial=new Manager(testing:true,archives:new())){
+    await partial.RecoverAtStartup();
+    Check(launches.Count==1&&Issue(partial)?.Contains("AS900001")==true&&Count(partial)==2,"Missing disk skipped incorrectly");
+    var rows=Success(partial.Accept(status)).GetProperty("stations");
+    Check(Pid(rows[0])==null&&Pid(rows[1])==100002,"Wrong VM after partial recovery");
+    Fixture.MissingDisk=null;
+    Success(partial.Accept(Cmd(rows,0,"import")));
+    Check(Count(partial)==1&&Issue(partial)==null,"Import retained old startup entry");
+}
+db.Save(running);
+var nic=NetworkOptions.Nic;
+NetworkOptions.Nic=nic with{Id=Guid.NewGuid().ToString()};
+launches.Clear();
+using(var changed=new Manager(testing:true)){
+    Success(changed.Accept(Cmd(Success(changed.Accept(status)).GetProperty("stations"),1,"reset")));
+    Check(Count(changed)==1,"Reset retained a startup entry");
+    await changed.RecoverAtStartup();
+    Check(launches.Count==0&&Issue(changed)!=null,"Changed Npcap adapter accepted");
+}
+NetworkOptions.Nic=nic;
+var duplicate=running.Slots[b].Startup!;
+running.Slots[b].Startup=duplicate with{Ip=running.Slots[a].Startup!.Ip};
+db.Save(running);
+using(var conflict=new Manager(testing:true)){
+    await conflict.RecoverAtStartup();
+    Check(launches.Count==1&&Issue(conflict)?.Contains("BACnet")==true,"Automatic Npcap conflict ignored");
+}
+
+running.Slots.Remove(b);
+var tapSlot=running.Slots[a];
+tapSlot.Startup=tapSlot.Startup! with{NpcapDevice=null};
+tapSlot.Npcap=false;
+tapSlot.Pin=1;
+db.Save(running);
+launches.Clear();
+using(var tap=new Manager(testing:true)){
+    await tap.RecoverAtStartup();
+    Check(launches.Count==1&&db.Read().Slots[a].Active?.Tap==1,"Wrong fixed TAP on recovery");
+}
+db.Save(running);
+TapDevices.Block(1);
+launches.Clear();
+var creates=0;
+Fixture.Step=step=>{if(step.StartsWith("create")||step=="disk"||step.StartsWith("start-"))creates++;};
+using(var unavailable=new Manager(testing:true)){
+    await unavailable.RecoverAtStartup();
+    Check(creates==0&&Issue(unavailable)!=null&&Count(unavailable)==1,"Occupied TAP bypassed");
+}
+TapDevices.Remove(1,"");
+using(var missing=new Manager(testing:true)){
+    await missing.RecoverAtStartup();
+    Check(creates==0&&Issue(missing)!=null,"Missing TAP recreated automatically");
+}
+Console.WriteLine("OK - Windows opt-in, local and remote sessions, paced restart, cancellation, disk, Npcap and TAP guards.");

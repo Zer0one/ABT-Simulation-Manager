@@ -6,7 +6,7 @@ internal sealed record Request(string Op,string? ProjectId=null,string? StationI
     string? ConnectionId=null,int Protocol=0,SimulationProject? Snapshot=null,string? User=null);
 internal sealed record Answer(bool Ok,object? Data=null,string? Error=null,int Status=200);
 internal sealed record TapRow(int Number,string Name,string Status,string? Reason,string? Owner,string? Project,bool Fixed,string Revision);
-internal sealed class Manager:IDisposable
+internal sealed partial class Manager:IDisposable
 {
     readonly object gate=new();
     readonly RemoteProjectCache shared;
@@ -26,6 +26,7 @@ internal sealed class Manager:IDisposable
     readonly HashSet<int> changingTaps=new();
     readonly object pnp=new();
     bool Working=>pending.Count!=0 || changingTaps.Count!=0;
+    bool Busy=>Working||recovery!=null;
 
     // Solo dopo la prenotazione, senza modificare store o sessioni pubblicate.
     // Tutti i percorsi, incluso l'errore, tornano sotto gate prima del commit.
@@ -74,7 +75,8 @@ internal sealed class Manager:IDisposable
     public void Dispose(){
         lock(gate){
             disposed=true;
-            while(Working)Monitor.Wait(gate);
+            recovery?.Cancel();
+            while(Busy)Monitor.Wait(gate);
             bacnet.Dispose();db.Dispose();
         }
     }
@@ -87,7 +89,8 @@ internal sealed class Manager:IDisposable
             Monitor.TryEnter(gate,500,ref entered);
             if(!entered)return new(false,null,"Helper occupato. Riprovare dopo l’aggiornamento.",409);
             Local.Require(!disposed,"Helper in chiusura.");
-            if(Working && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime")
+            if(remote&&input.Op=="autoStartSet")return new(false,null,"Operazione disponibile solo sul PC locale.",403);
+            if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime")
                 return new(false,null,"Attendere la fine delle operazioni sulle AS e sulle TAP.",409);
             var output=Dispatch(input,remote);
             return new(true,output);
@@ -270,10 +273,10 @@ internal sealed class Manager:IDisposable
         network=network with { Users=store.Slots.Where(kv=>kv.Value.Npcap||kv.Value.Active?.Npcap==true)
             .Select(kv=>(object)new{kv.Value.Code,kv.Value.Project,name=kv.Value.Active?.NetworkName??network.DeviceName,
                 state=current.GetValueOrDefault(kv.Key,"stopped"),@fixed=kv.Value.Npcap,active=kv.Value.Active!=null}).ToArray() };
-        var info=storage.Info(store,Working);
+        var info=storage.Info(store,Busy);
         if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,
-            remoteProject=remote?null:shared.Description()};
+            autoStart=remote?null:AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
         var network=readNetwork(store);
@@ -294,6 +297,7 @@ internal sealed class Manager:IDisposable
         return null;
     }
     object? Dispatch(Request req,bool remote){
+        if(req.Op=="autoStartSet")return SetAutoStart(req.Mode);
         string? viewId=null;
         if(SimulationProject.IsRemote(req.ProjectId)){
             Local.Require(!remote&&req.Snapshot==null,"La selezione remota è disponibile solo nella GUI locale.");
@@ -406,10 +410,15 @@ internal sealed class Manager:IDisposable
             var reply=Outside(()=>MonitorWorker.Send(active,new(req.Force?"forceStop":req.Op)));
             if(active.ForceStop!=reply.ForceStop){active.ForceStop=reply.ForceStop;db.Save(store);}
             if(reply.Error!=null)throw new OperatorError(reply.Error);
-            if(req.Op=="restart"){active.SerialNumber=null;active.CurrentIp=null;active.PrimaryHint=null;active.BootUtc=DateTime.UtcNow.Ticks;db.Save(store);}
+            if(req.Op=="restart"){active.SerialNumber=null;active.CurrentIp=null;active.PrimaryHint=null;active.BootUtc=DateTime.UtcNow.Ticks;}
             if(req.Op=="stop"){
                 Local.Require(reply.State=="stopped"&&reply.Pid==active.Pid&&!Alive(active.Pid,active.Started),"Attendere la chiusura del processo.");
-                slot.Active=null;db.Save(store);
+                slot.Active=null;
+            }
+            if(req.Op=="stop"||req.Op=="restart"||store.AutoStart){
+                slot.Startup=PlanFor(slot,reply.State);
+                db.Save(store);
+                startupErrors.Remove(id);
             }
             return null;
         }
@@ -429,6 +438,7 @@ internal sealed class Manager:IDisposable
         Local.Require(!project.Version.StartsWith("5."),"Convertire prima il progetto in ABT Site.");
         if(req.Op=="reset"){
             ResetDisk(slot,id);
+            startupErrors.Remove(id);
             return null;
         }
         if(req.Op is "export" or "import"){
@@ -455,13 +465,21 @@ internal sealed class Manager:IDisposable
             }
             return null;
         }
+        Launch(id,model,taps,network,op,req.Force);
+        return null;
+    }
+
+    void Launch(string id,string model,List<TapRow> taps,NetworkOptions network,Operation op,bool confirmed,AutoStartPlan? restore=null){
+        var slot=op.Slot;
+        var station=op.Station;
         Local.Require(Vault.Present,"Chiave della base mancante.");
         var why=Reason(model,slot,taps,true,true);if(why!=null)throw new OperatorError(why);
         LanDevice? lan=null;
         TapRow? desired=null;
         if(NetworkOptions.UsesNpcap(store,slot)){
             if(network.Issue!=null)throw new OperatorError(network.Issue);
-            Local.Require(req.Force,"Confermare il collegamento alla rete di simulazione.");
+            Local.Require(restore==null?confirmed:restore.NpcapDevice!=null && restore.NpcapDevice==network.DeviceId,
+                "Confermare il collegamento alla rete di simulazione.");
             lan=NetworkOptions.RequireOnline(network.DeviceId!);
             bool Conflict(string? ip,int? instance)=>
                 station.Ip is not (null or "" or "0.0.0.0")&&ip==station.Ip ||
@@ -471,18 +489,24 @@ internal sealed class Manager:IDisposable
                 "IP o istanza BACnet già in uso da una simulazione sulla stessa interfaccia.");
             op.Adapter=lan.Id;
         }else{
+            Local.Require(restore?.NpcapDevice==null,"Modalità di collegamento cambiata. Verificare la rete e avviare manualmente.");
             desired=slot.Pin is int pin?taps.Single(t=>t.Number==pin):taps.FirstOrDefault(t=>t.Status=="free");
+            Local.Require(restore==null||desired is {Status:"free" or "reserved"},"Nessuna TAP disponibile per l’avvio automatico.");
             int n=desired?.Number??NextNumber(taps);
             Local.Require(slot.Pin==n || !Held(n),"La TAP non è disponibile.");
             op.Tap=n;
         }
         Outside(()=>Firmware.CheckSource(model));
+        if(restore!=null){
+            if(!store.AutoStart||disposed)return;
+            Local.Require(slot.Generation!=null&&slot.Generation==restore.Generation,"Il disco memorizzato è cambiato.");
+        }
         if(slot.Generation==null){
             try{PrepareDisk(slot,id,model);}
             catch(IOException e){throw new OperatorError($"{station.Code} — preparazione disco e preavvio QEMU. {Local.Error(e)}");}
         }
         Local.Require(File.Exists(Firmware.Layer(id,slot.Generation!,slot.DiskRoot)),"Disco della AS non trovato. Verificare lo stato locale.");
-        if(lan!=null){Start(slot,id,null,station,lan);return null;}
+        if(lan!=null){Start(slot,id,null,station,lan);return;}
         int number=op.Tap!.Value;
         TapDevice? adapter;
         try{
@@ -492,26 +516,28 @@ internal sealed class Manager:IDisposable
         }catch(IOException e){throw new OperatorError($"{station.Code} — verifica {Alias(number)}. {Local.Error(e)}");}
         catch(InvalidOperationException e){throw new OperatorError($"{station.Code} — {e.Message}");}
         Local.Require(adapter!=null && adapter.Status=="free" && !store.Slots.Values.Any(x=>x!=slot&&(x.Pin==number||x.Active?.Tap==number)),"La TAP non è disponibile.");
+        if(restore!=null&&(!store.AutoStart||disposed))return;
         try{Start(slot,id,adapter!,station);}
         catch(IOException e){throw new OperatorError($"{station.Code} — collegamento al processo QEMU su {adapter!.Name}. {Local.Error(e)}");}
-        return null;
     }
     void ResetDisk(Slot slot,string id){
         var previous=slot.Generation??throw new OperatorError("La AS è già allo stato iniziale.");
+        var startup=slot.Startup;
         var firmware=slot.FirmwareId;
         var folder=slot.DiskRoot;
         if(folder!=null)Outside(()=>DiskStorage.CheckFolder(folder));
         // Prima rendere persistente lo stato senza disco. Un errore SQLite non
         // deve mai far perdere il file puntato dal registro.
-        slot.Generation=null;slot.FirmwareId=null;slot.DiskRoot=null;
+        slot.Generation=null;slot.FirmwareId=null;slot.DiskRoot=null;slot.Startup=null;
         try{db.Save(store);}
-        catch{slot.Generation=previous;slot.FirmwareId=firmware;slot.DiskRoot=folder;throw;}
+        catch{slot.Generation=previous;slot.FirmwareId=firmware;slot.DiskRoot=folder;slot.Startup=startup;throw;}
         try{Outside(()=>Firmware.DeleteLayer(id,previous,folder));}
         catch{
             slot.Generation=previous;slot.FirmwareId=firmware;slot.DiskRoot=folder;
+            if(store.AutoStart)slot.Startup=startup;
             try{db.Save(store);}
             catch{
-                slot.Generation=null;slot.FirmwareId=null;slot.DiskRoot=null;
+                slot.Generation=null;slot.FirmwareId=null;slot.DiskRoot=null;slot.Startup=null;
                 throw new OperatorError("Disco non eliminato e registro non ripristinato. Verificare i dati locali prima di avviare.");
             }
             throw;
@@ -524,6 +550,7 @@ internal sealed class Manager:IDisposable
     bool PrepareDisk(Slot slot,string id,string model,string? file=null,Func<DateTimeOffset,bool>? confirm=null,string? originalId=null){
         var oldModel=slot.Model;
         var previous=slot.Generation;
+        var startup=slot.Startup;
         var oldFirmware=slot.FirmwareId;
         var oldFolder=slot.DiskRoot;
         var folder=Outside(storage.NewDiskFolder);
@@ -543,7 +570,7 @@ internal sealed class Manager:IDisposable
                 return true;
             });
             if(!ready)return false;
-            slot.Generation=gen;slot.DiskRoot=folder;slot.FirmwareId=Firmware.Fingerprint(model);slot.Model=model;
+            slot.Generation=gen;slot.DiskRoot=folder;slot.FirmwareId=Firmware.Fingerprint(model);slot.Model=model;slot.Startup=null;
             // Una seconda AS può salvare l'intero registro durante la prova del disco.
             // Pubblicare l'eventuale identità precedente solo al commit.
             if(originalId!=null&&originalId!=id){
@@ -553,10 +580,12 @@ internal sealed class Manager:IDisposable
             }
             db.Save(store);
             committed=true;
+            startupErrors.Remove(originalId??id);
         }finally{
             if(!committed){
                 if(moved){store.Slots.Remove(id);store.Slots.Add(originalId!,slot);}
                 slot.Generation=previous;slot.DiskRoot=oldFolder;slot.FirmwareId=oldFirmware;slot.Model=oldModel;
+                if(store.AutoStart)slot.Startup=startup;
                 Outside(()=>Firmware.DeleteLayer(id,gen,folder));
             }
         }
@@ -576,8 +605,11 @@ internal sealed class Manager:IDisposable
             db.Save(store); // no launch request before this reservation is durable
             var res=Outside(()=>MonitorWorker.Send(session,new("start",id,slot.Generation,slot.FirmwareId,session.Tap,session.DeviceId,slot.Model,session.Npcap,slot.DiskRoot)));
             if(res.Error!=null)throw new OperatorError(res.Error);
-            session.Pid=res.Pid;session.Started=res.Started;db.Save(store);
+            session.Pid=res.Pid;session.Started=res.Started;
+            if(res.State=="running")slot.Startup=PlanFor(slot,res.State);
+            db.Save(store);
             Local.Require(res.State=="running","Attendere la verifica dello stato.");
+            startupErrors.Remove(id);
         }catch{
             if(Outside(()=>worker.WaitForExit(600))&&!Alive(session.Pid,session.Started)){
                 slot.Active=null;db.Save(store);

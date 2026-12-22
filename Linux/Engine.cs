@@ -10,7 +10,8 @@ internal sealed partial class Engine : IDisposable
     const int Protocol = 3;
     readonly BacnetMonitor bacnet = new();
     BridgeInfo network = new("br-abt",[],"","In attesa del bridge.",true);
-    sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null,string? DiskRoot=null);
+    sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null,
+        string? DiskRoot=null, AutoStation? Restore=null);
     sealed record Tap(int Number, string Name, string Status, string? Reason,
         string? Owner, string? Project, bool Fixed, string Revision);
 
@@ -74,7 +75,9 @@ internal sealed partial class Engine : IDisposable
             if(slot!.Lease is { } lease)active.Add(id,new VmControl(id,lease));
         }
         ReloadRuntime();
+        LoadAutoStart();
         Reap();
+        QueueAutoStart();
     }
 
     void ReloadRuntime()
@@ -98,12 +101,14 @@ internal sealed partial class Engine : IDisposable
 
     void Save(string id, Slot slot)
     {
+        if(!autoEnabled || slot.Firmware==null)slot=slot with {Restore=null};
         var next = new Dictionary<string,Slot>(slots);
         if (slot.Pin == null && slot.Firmware == null) next.Remove(id);
         else next[id] = slot;
         PrivateSettings.Save(registry,next);
         if (next.ContainsKey(id)) slots[id] = slot;
         else slots.Remove(id);
+        if(slot.Restore==null)autoIssues.Remove(id);
         changes[id] = NewRevision();
     }
 
@@ -160,11 +165,12 @@ internal sealed partial class Engine : IDisposable
         }
     }
 
-    void Release(string id,VmControl vm)
+    void Release(string id,VmControl vm,bool voluntary=false)
     {
         bacnet.Forget(id);
         var slot=slots[id];
-        Save(id,slot with {Lease=null,Firmware=vm.Creating&&!File.Exists(Disk(id))?null:slot.Firmware});
+        Save(id,slot with {Lease=null,Restore=voluntary?null:slot.Restore,
+            Firmware=vm.Creating&&!File.Exists(Disk(id))?null:slot.Firmware});
         active.Remove(id);
     }
 
@@ -195,7 +201,7 @@ internal sealed partial class Engine : IDisposable
 
     void RequireIdleOperations()
     {
-        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0 && !qemuBusy,
+        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0 && !qemuBusy && !autoBusy,
             "Attendere il completamento delle operazioni in corso.");
     }
 
@@ -276,7 +282,7 @@ internal sealed partial class Engine : IDisposable
         network=Outside(()=>BridgeControl.Query(action));
     }
 
-    int ReserveTap(SimulationProject project,Station station,string id,string? revision,int? pin)
+    int ReserveTap(SimulationProject? project,Station station,string id,string? revision,int? pin)
     {
         for(int attempt=0;;attempt++){
             RefreshBridge();
@@ -312,11 +318,11 @@ internal sealed partial class Engine : IDisposable
     string Revision(string id, Station s, string state) =>
         Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
 
-    string? Reason(SimulationProject project, Station station, string id, Tap[] taps)
+    string? Reason(SimulationProject? project, Station station, string id, Tap[] taps)
     {
         if (active.TryGetValue(id, out var vm)) return taps.Single(t=>t.Number==vm.Tap).Reason;
-        if (project.Id == SimulationProject.Sessions) return "Solo rimozione della riserva";
-        if (project.Version.StartsWith("5.")) return "Convertire il progetto in ABT Site.";
+        if (project?.Id == SimulationProject.Sessions) return "Solo rimozione della riserva";
+        if (project?.Version.StartsWith("5.")==true) return "Convertire il progetto in ABT Site.";
         if (models.Length == 0) return "Importare il simulatore Siemens.";
         if (!models.Contains(station.Model, StringComparer.OrdinalIgnoreCase)) return "Modello non disponibile.";
         var slot = slots.GetValueOrDefault(id);
@@ -379,7 +385,8 @@ internal sealed partial class Engine : IDisposable
         var snapshot=network with{Busy=network.Busy || storage.busy || bridgeBusy};
         if (remote) shared.Publish(project);
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
-            stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(), remoteProject=remote ? null : shared.Description()};
+            stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(),
+            autoStart=remote?null:AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
     }
 
     internal Answer Execute(Request req, bool remote = false) => Execute(req,remote,null);
@@ -395,6 +402,8 @@ internal sealed partial class Engine : IDisposable
         if (req.Protocol != 0 && req.Protocol != Protocol)
             return new(false,null,"Versione del protocollo incompatibile.",409);
         if (req.Op == "hello") return new(true,new {protocol=Protocol});
+        if ((remote || req.Protocol != 0) && req.Op=="autoStartSet")
+            return new(false,null,"Configurare l’avvio automatico dalla GUI locale dell’Helper.",403);
         if ((remote || req.Protocol != 0) && IsQemuCommand(req.Op))
             return new(false,null,"Gestire QEMU dalla GUI locale dell’Helper.",403);
         if ((remote || req.Protocol != 0) && req.Op is "keySet" or "keyClear")
@@ -417,6 +426,7 @@ internal sealed partial class Engine : IDisposable
 
     object? Dispatch(Request req, bool remote,string? transferPath)
     {
+        if(req.Op=="autoStartSet")return SetAutoStart(req.Mode);
         if(IsQemuCommand(req.Op))return ChangeQemu(req);
         if(req.Op=="helperFolder"){
             Local.Require(!remote && req.Protocol==0 && req.Revision==storageRevision,
@@ -551,18 +561,27 @@ internal sealed partial class Engine : IDisposable
                 Save(id, slot with {Firmware=null,DiskRoot=null});
                 break;
             case "start":
-                string model = station.Model.ToUpperInvariant();
-                WithBridge(()=>{
-                    int tap=ReserveTap(project,station,id,req.Revision,slot.Pin);
-                    var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null);
-                    Save(id,new Slot(station.Code,project.Name,model,slot.Pin,firmware,lease,slot.DiskRoot));
-                    active.Add(id,new VmControl(id,lease));
-                });
-                RunController(id,"start",model,key);
+                StartStation(project,station,id,req.Revision,slot);
                 break;
             default: throw new OperatorError("Comando non disponibile.");
         }
         return null;
+    }
+
+    void StartStation(SimulationProject? project,Station station,string id,string? revision,Slot slot)
+    {
+        string model=station.Model.ToUpperInvariant();
+        WithBridge(()=>{
+            int tap=ReserveTap(project,station,id,revision,slot.Pin);
+            if(project==null){
+                Local.Require(autoEnabled && !closed,"Avvio automatico disattivato.");
+                Local.Require(slot.Restore?.Bridge==network.DeviceId,"Bridge cambiato. Avviare la AS manualmente.");
+            }
+            var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId);
+            Save(id,new Slot(station.Code,project?.Name??slot.Project,model,slot.Pin,firmware,lease,slot.DiskRoot,slot.Restore));
+            active.Add(id,new VmControl(id,lease));
+        });
+        RunController(id,"start",model,key);
     }
 
     void RunController(string id,string action,string? model=null,string? secret=null)
@@ -576,9 +595,13 @@ internal sealed partial class Engine : IDisposable
         } finally {
             active[id]=result;
             changes[id]=NewRevision();
-            if(result.State=="stopped")Release(id,result);
-            else if(action is "restart" or "start")bacnet.Forget(id);
-            else bacnet.Suspend(id);
+            if(result.State=="stopped")Release(id,result,action is "stop" or "forceStop");
+            else {
+                if(action is "restart" or "start")bacnet.Forget(id);
+                else bacnet.Suspend(id);
+                if(autoEnabled && result.State is "running" or "paused")
+                    RememberRunning(id,result);
+            }
         }
     }
 
@@ -587,7 +610,7 @@ internal sealed partial class Engine : IDisposable
         lock (gate) {
             closed = true;
             Monitor.PulseAll(gate);
-            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy)Monitor.Wait(gate);
+            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy || autoBusy)Monitor.Wait(gate);
             bacnet.Dispose();
             key = "";
             // Il solo comando Ferma termina una AS. I controllori mantengono

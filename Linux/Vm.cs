@@ -82,10 +82,11 @@ internal sealed class Vm : IDisposable
         return size;
     }
 
-    static void Prepare(string baseDisk, string disk)
+    static void Prepare(string baseDisk, string disk, bool creating)
     {
         var size = DiskSize(baseDisk, true);
         if (!File.Exists(disk)) {
+            Check(creating,"Disco AS assente. Recuperarlo o usare Ripristina.");
             Directory.CreateDirectory(Path.GetDirectoryName(disk)!);
             var tmp = disk+"."+Guid.NewGuid().ToString("N")+".tmp";
             try {
@@ -101,7 +102,7 @@ internal sealed class Vm : IDisposable
     }
 
     public static Vm Start(string baseDisk, string kernel, string disk, string model,
-                           string mac, string? tap, string key)
+                           string mac, string? tap, string key, bool creating=true)
     {
         Check(model is { Length: >0 and <=48 } &&
               Regex.IsMatch(model,@"\APXC[0-9]{1,3}\.[A-Z][0-9][A-Z0-9]*(?:[-.][A-Z0-9]+)*\z"),
@@ -115,7 +116,7 @@ internal sealed class Vm : IDisposable
         Check(new[]{baseDisk,kernel,disk}.All(Path.IsPathFullyQualified) &&
               Path.GetFullPath(disk)!=Path.GetFullPath(baseDisk),"Percorso disco non valido.");
         try {
-            Prepare(baseDisk,disk);
+            Prepare(baseDisk,disk,creating);
             return new Vm(baseDisk,kernel,disk,model,mac!,tap,key);
         }
         catch (OperatorError) { throw; }

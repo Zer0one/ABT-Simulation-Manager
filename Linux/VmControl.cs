@@ -2,7 +2,7 @@ namespace AbtSim;
 
 // La prenotazione viene scritta prima di contattare systemd. Il PID serve
 // soltanto alla GUI. Per comandare QEMU servono sia l'ID sia il token di avvio.
-internal sealed record VmLease(int Tap, string Token, Station Station, bool Creating);
+internal sealed record VmLease(int Tap, string Token, Station Station, bool Creating, string? Bridge=null);
 
 internal sealed class VmControl(string id, VmLease lease)
 {

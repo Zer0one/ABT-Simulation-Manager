@@ -77,6 +77,16 @@
           <p class="sub" id="storage-note">Dopo la conferma l’Helper usa subito la nuova cartella per registro, impostazioni, simulatore importato e nuovi dischi. I dischi esistenti restano al loro posto.</p>
           <p class="sub warn" id="storage-busy" role="status" hidden>Modifica bloccata. Una o più VM sono attive o hanno uno stato incerto. Verifica che siano tutte ferme.</p>
         </div>
+        <div id="auto-start" hidden>
+          <label class="access-check">
+            <input id="auto-start-enabled" type="checkbox" autocomplete="off" disabled
+                   aria-describedby="auto-start-note auto-start-status auto-start-issue">
+            Riavvia automaticamente le AS precedentemente in esecuzione
+          </label>
+          <output id="auto-start-status" class="sub"></output>
+          <p id="auto-start-note" class="sub">Con questa opzione l’Helper parte anche all’accesso a Windows. Quando l’Helper si avvia, le AS ripartono dai dischi salvati una alla volta. Le AS ferme, in pausa o già attive restano invariate.</p>
+          <output id="auto-start-issue" data-level="error"></output>
+        </div>
         <details id="lan">
           <summary>Accesso remoto a questa GUI</summary>
           <form id="lan-settings" class="connection-fields" aria-label="Accesso remoto a questa GUI" aria-describedby="lan-note" autocomplete="off">

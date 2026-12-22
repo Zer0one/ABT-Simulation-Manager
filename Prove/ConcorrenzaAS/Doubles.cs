@@ -10,6 +10,7 @@ namespace AbtSim;
 // Ogni attesa viene controllata dalla prova anziché da un ritardo arbitrario.
 internal static class Fixture {
     internal static Action<string> Step=_=>{};
+    internal static string? MissingDisk;
     internal static readonly ConcurrentDictionary<int,string> States=new();
     internal static readonly ConcurrentDictionary<int,int> Polls=new();
 }
@@ -38,14 +39,19 @@ internal sealed class RegistryStore:IDisposable {
     static string? snapshot;
     public RegistryStore(string path){}
     public ManagerState Read()=>snapshot==null?new():JsonSerializer.Deserialize<ManagerState>(snapshot)!;
-    public void Save(ManagerState store)=>snapshot=JsonSerializer.Serialize(store);
+    public void Save(ManagerState store){Fixture.Step("save");snapshot=JsonSerializer.Serialize(store);}
     public void Dispose(){}
+}
+internal static class HelperLogin {
+    public static bool Enabled;
+    public static void Set(bool value){Fixture.Step("login"); Enabled=value;}
+    public static string? Issue()=>Enabled?null:"login unavailable";
 }
 internal static class HelperAccess { public static bool Permitted(string op)=>true; }
 internal sealed record LanDevice(string Id,string Name,bool Up);
 internal sealed record NetworkOptions(string? DeviceId,string? DeviceName,LanDevice[] Devices,string Revision,string? Issue) {
     public object[] Users{get;init;}=[];
-    static readonly LanDevice Nic=new(Guid.NewGuid().ToString(),"test",true);
+    public static LanDevice Nic=new(Guid.NewGuid().ToString(),"test",true);
     public static NetworkOptions Read(ManagerState s)=>new(Nic.Id,Nic.Name,[Nic],"test",null);
     public static bool UsesNpcap(ManagerState s,Slot? slot)=>slot?.Active?.Npcap??(slot?.Npcap==true||s.DefaultNpcap);
     public static LanDevice RequireOnline(string id)=>Nic;
@@ -64,6 +70,7 @@ internal static class TapDevices {
     public const string InUse="busy";
     static readonly ConcurrentDictionary<int,TapDevice> Devices=new();
     public static TapDevice[] Scan()=>Devices.Values.ToArray();
+    public static void Block(int number)=>Devices[number]=Devices[number] with{Status="blocked",Reason=InUse};
     public static TapDevice Create(int n){
         Fixture.Step("create"+n);
         var tap=new TapDevice(n,"ABTSimTAP"+n.ToString("D2"),Guid.NewGuid().ToString(),"free",null);
@@ -79,10 +86,10 @@ internal static class Firmware {
     public static bool Current=>true;
     public static bool BootTested(string m)=>false;
     public static string Fingerprint(string m)=>m;
-    public static string Layer(string id,string gen,string? folder)=>typeof(Firmware).Assembly.Location;
+    public static string Layer(string id,string gen,string? folder)=>id==Fixture.MissingDisk?"":typeof(Firmware).Assembly.Location;
     public static string Mac(string id)=>SimulationProject.VmMac(id);
     public static long VirtualSize()=>1;
-    public static void CheckSource(string model){}
+    public static void CheckSource(string model)=>Fixture.Step("source");
     public static void CreateLayer(string id,string gen,string model,string? folder)=>Fixture.Step("disk");
     public static void DeleteLayer(string id,string gen,string? folder)=>Fixture.Step("delete");
     public static void CheckLayer(string id,string gen,string? folder){}

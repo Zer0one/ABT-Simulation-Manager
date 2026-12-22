@@ -2,9 +2,21 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-## Trasferire il simulatore o una stazione
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.27** e **Linux 0.1.18**.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.26** e **Linux 0.1.17**.
+## Riavvio automatico delle AS
+
+Nella GUI collegata all’Helper **Locale**, apri il pannello **Helper** e seleziona **Riavvia automaticamente le AS precedentemente in esecuzione**. L’opzione è disattivata nelle nuove installazioni. Quando la attivi, l’Helper memorizza le AS già in esecuzione su questa macchina, anche se avviate da una GUI remota. **Ferma** e **Pausa** le escludono. **Avvia** e **Riprendi** le includono nuovamente.
+
+All’avvio l’Helper si ricollega alle VM vive. Avvia le altre dai dischi esistenti, una alla volta, distanziando gli avvii di almeno tre secondi. La GUI può restare chiusa. Il programma riparte dall’ultimo salvataggio su disco e lo stato in RAM si perde. La spia BACnet indica quando la AS risponde.
+
+Il pannello mostra quante AS sono memorizzate e segnala eventuali problemi con il disco, la chiave o la rete. Se l’avvio fallisce, verifica il problema prima di usare **Avvia**. Disattivando l’opzione cancelli l’elenco e annulli gli avvii ancora in attesa. Le VM già in esecuzione restano accese. Se più Helper hanno una copia della stessa AS, abilita la ripartenza su uno solo per evitare conflitti in rete.
+
+Su Windows l’opzione registra l’avvio dell’Helper all’accesso dell’utente. Mantieni disponibile il percorso dell’eseguibile, soprattutto se si trova in una cartella condivisa. Disattivandola rimuovi anche l’avvio all’accesso. Su Linux l’Helper parte con il servizio systemd.
+
+Per configurare Windows da terminale, con l’Helper locale in esecuzione, usa `ABTSimGui.exe --local-auto-start on`. Sostituisci `on` con `off` per disattivare l’opzione o con `status` per leggerla. Il comando usa il canale locale della GUI e lascia invariata la connessione a un eventuale Helper remoto.
+
+## Trasferire il simulatore o una stazione
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 

@@ -8,6 +8,7 @@
     <RestoreConfigFile>$(MSBuildThisFileDirectory)..\..\src\NuGet.Config</RestoreConfigFile>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\src\AutoStart.cs" />
     <Compile Include="..\..\src\Manager.cs;..\..\src\State.cs;..\..\src\SimulationProject.cs;..\..\src\RemoteProjectCache.cs" />
   </ItemGroup>
 </Project>

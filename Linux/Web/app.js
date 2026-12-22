@@ -14,6 +14,7 @@
   const helperPort = get('helper-port');
   const helperCode = get('helper-code');
   const helperResult = get('connection-result');
+  const autoStartEnabled = get('auto-start-enabled');
   const access = get('access');
   const accessEnabled = get('access-enabled');
   const accessIp = get('access-ip');
@@ -156,7 +157,7 @@
   async function send(command, timeout = 48000) {
     const isKey = command.op === 'keyClear' || command.op === 'keySet';
     if ((isKey || command.op === 'runtime' || qemuCommand(command.op) ||
-        command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
+        command.op === 'helperFolder' || command.op === 'autoStartSet' || command.op.startsWith('access')) && !local())
       throw new RequestError(409, 'Operazione disponibile solo con l’Helper locale.');
     if (command.op !== 'connectionInfo' && !endpoint)
       throw new RequestError(409, 'Verifica prima la connessione all’Helper.');
@@ -284,8 +285,33 @@
     get('pair-again').disabled = locked;
     get('remote-note').hidden = !showRemote;
     storageControls();
+    autoStartControls();
     accessControls();
   }
+
+  function autoStartControls() {
+    const cfg = connected() && local() && helperMode.value === 'local' ? data.autoStart : null;
+    const visible = typeof cfg?.enabled === 'boolean';
+    get('auto-start').hidden = !visible;
+    // Durante il riavvio è possibile annullare gli avvii ancora in coda.
+    autoStartEnabled.disabled = !visible || busy || (!cfg.enabled && (jobs.active() || cfg.busy));
+    if (!busy || !visible) autoStartEnabled.checked = visible && cfg.enabled;
+    let status = '';
+    if (cfg?.enabled) {
+      status = cfg.count + (cfg.count === 1 ? ' AS memorizzata' : ' AS memorizzate');
+      if (cfg.busy) status += ' · Riavvio in corso… Deseleziona per annullare gli avvii in attesa.';
+    } else if (cfg?.busy) status = 'Annullamento in corso…';
+    const issue = cfg?.issue || '';
+    if (get('auto-start-status').textContent !== status) get('auto-start-status').textContent = status;
+    if (get('auto-start-issue').textContent !== issue) get('auto-start-issue').textContent = issue;
+  }
+
+  autoStartEnabled.addEventListener('change', () => {
+    if (autoStartEnabled.disabled) return;
+    const enabled = autoStartEnabled.checked;
+    perform({ op: 'autoStartSet', mode: enabled ? 'on' : 'off' },
+      'Salvataggio del riavvio automatico…', enabled ? 'Riavvio automatico attivato.' : 'Riavvio automatico disattivato.');
+  });
 
   const storageInput = get('storage-input');
   let storageRevision = null;

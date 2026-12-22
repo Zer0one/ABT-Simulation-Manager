@@ -63,7 +63,7 @@ internal sealed partial class Engine
             // Il file temporaneo è accanto al disco finale, anche se l'archivio
             // ricevuto si trova su un altro volume. Il pin della TAP è invariato.
             CommitLayer(copy,path,exists,()=>Save(id,slot with {
-                Code=station.Code,Project=project.Name,Model=model,Firmware=firmware
+                Code=station.Code,Project=project.Name,Model=model,Firmware=firmware,Restore=null
             }));
         } finally { File.Delete(copy); }
         bacnet.Forget(id);

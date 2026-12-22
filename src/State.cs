@@ -2,6 +2,7 @@ namespace AbtSim;
 internal sealed class ManagerState
 {
     public Dictionary<string,Slot> Slots{get;set;}=new();
+    public bool AutoStart{get;set;}
     public bool DefaultNpcap{get;set;}
     public string? NetworkDevice{get;set;}
     public string? NetworkName{get;set;}
@@ -23,7 +24,11 @@ internal sealed class Slot
     public string? DiskRoot{get;set;}
     public string? FirmwareId{get;set;}
     public Session? Active{get;set;}
+    public AutoStartPlan? Startup{get;set;}
 }
+// I dati minimi per riaprire lo stesso disco, anche senza il progetto nella GUI.
+// La conferma Npcap è legata alla scheda dell'ultimo avvio riuscito.
+internal sealed record AutoStartPlan(string Generation,string? Ip,int? Instance,int? UdpPort,string? NpcapDevice);
 internal sealed class Session
 {
     public string Token{get;set;}=Guid.NewGuid().ToString("N");

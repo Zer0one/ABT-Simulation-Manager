@@ -147,6 +147,8 @@ def upload(data,force=False,i=0,ok=True,old=None):
  assert d['ok']==ok,('import',d.get('error'))
 print('GUI HTTPS pronta',flush=True)
 assert not inv()['image']['available']
+assert inv()['autoStart']==dict(enabled=False,count=0,busy=False,issue=None)
+post('autoStartSet',mode='invalid',ok=False)
 post('exportRuntime',ok=False)
 result=web('/runtime',package.getvalue(),{'Content-Type':'application/octet-stream','X-Filename':'qa.abtruntime','X-Connection':conn})
 assert result['ok'],result.get('error')
@@ -196,12 +198,22 @@ assert os.waitpid(pending,os.WNOHANG)==(0,0)
 one=worker()
 finish(pending)
 assert len(inv()['taps'])==2 and row()['state']=='running'
+post('autoStartSet',mode='on')
+assert inv()['autoStart']['count']==1
+action('pause')
+assert inv()['autoStart']['count']==0
+post('autoStartSet',mode='off')
+post('autoStartSet',mode='on')
+assert inv()['autoStart']['count']==0
+action('resume')
+assert inv()['autoStart']['count']==1
 print('OK GUI locale, stato e comandi sulla seconda AS mentre la prima attende QEMU, TAP distinte',flush=True)
 assert not download()['ok']
 folder('/srv/abt-sim/data',False)
 action('stop',force=True,ok=False)
 action('stop')
 finish(one)
+assert inv()['autoStart']['count']==0
 assert row()['canExport']
 disk=list((root/'Disks').glob('*.qcow2'))[0]
 def digest():return hashlib.sha256(disk.read_bytes()).digest()
@@ -243,6 +255,9 @@ sys.stdout.buffer.write(r.read())"""
  return sh(*enter,'setpriv','--reuid=abt-sim','--regid=abt-sim','--clear-groups','python3','-c',code,path,mime,
    input=token.encode()+b'\n'+body,stdout=sp.PIPE).stdout
 assert json.loads(remote('import',remote('export'),force=True))['ok']
+assert request(dict(op='status',projectId=proj['id'])).get('autoStart') is None
+denied=json.loads(wire(json.dumps(dict(protocol=3,op='autoStartSet',mode='off')).encode(),'/v1/request','application/json'))
+assert not denied['ok'] and denied['status']==403 and inv()['autoStart']['enabled']
 assert digest()==saved
 first=command('start')
 pending=begin(lambda:request(first))
@@ -254,6 +269,7 @@ assert remote_rows[0]['operation']=='start' and not remote_rows[1].get('operatio
 assert os.waitpid(pending,os.WNOHANG)==(0,0)
 one=worker()
 finish(pending)
+assert inv()['autoStart']['count']==1
 action('stop')
 finish(one)
 print('OK comando da Helper remoto, status simultaneo via HTTPS e blocco duplicato dalla GUI locale',flush=True)
@@ -271,6 +287,7 @@ helper=service('helper')
 ready(lambda:Path('/run/abt-sim/helper.sock').exists() and helper.poll()==None)
 time.sleep(1)
 assert inv()['storage']['path']==str(target) and inv()['image']['configured']
+assert inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None)
 one=worker()
 action('start')
 assert row()['state']=='running'
@@ -299,5 +316,69 @@ os.waitpid(one,0)
 assert len(list((root/'Disks').glob('*.qcow2')))==1
 assert not list((root/'Incoming').iterdir())
 print('OK ritorno alla cartella di default e riferimenti ai due dischi',flush=True)
+# Con il namespace PID e i mount privati allestiti sopra, la perdita dei
+# controllori coinvolge solo i processi sintetici avviati da questa prova.
+def start_helper():
+ global helper
+ helper=service('helper')
+ def available():
+  reply=web('/api',json.dumps(dict(op='status',connectionId=conn)))
+  return reply.get('ok') and reply['data'].get('inventory',{}).get('autoStart') is not None
+ ready(available)
+def stop_service(p):
+ p.terminate()
+ p.wait(12)
+one=worker()
+action('start')
+old_pid=row()['pid']
+assert inv()['autoStart']['count']==1
+stop_service(helper)
+start_helper()
+ready(lambda:not inv()['autoStart']['busy'])
+assert row()['pid']==old_pid and row()['state']=='running'
+print('OK riavvio del solo Helper, stesso processo QEMU',flush=True)
+stop_service(gui)
+stop_service(helper)
+os.kill(one,signal.SIGTERM)
+finish(one)
+# Il nuovo controllore risponde «ferma» alla vecchia prenotazione. Deve
+# seguire un vero avvio dello stesso disco senza GUI e senza richieste HTTP.
+helper=service('helper')
+assert select.select([listeners['01']],[],[],15)[0]
+one=worker()
+def guests():
+ return [f.parent for f in Path('/proc').glob('[0-9]*/comm') if f.read_text().strip()=='qemu-system-arm']
+ready(lambda:len(guests())==1)
+gui=service('gui')
+ready(lambda:web('/api',b'{"op":"connectionInfo"}')['ok'])
+conn=web('/api',b'{"op":"connectionInfo"}')['data']['connectionId']
+ready(lambda:not inv()['autoStart']['busy'])
+assert row()['state']=='running' and row()['pid']!=old_pid and inv()['autoStart']['count']==1
+# Ordine inverso, perdita del controllore osservata dall’Helper ancora vivo.
+os.kill(one,signal.SIGTERM)
+finish(one)
+one=worker()
+assert row()['state']=='stopped' and inv()['autoStart']['count']==1
+finish(one)
+stop_service(helper)
+backup=disk.with_suffix('.saved')
+disk.rename(backup)
+start_helper()
+ready(lambda:not inv()['autoStart']['busy'])
+assert inv()['autoStart']['issue'] and not disk.exists() and not guests()
+backup.rename(disk)
+assert row()['state']=='stopped' and not guests()
+stop_service(helper)
+one=worker()
+start_helper()
+ready(lambda:not inv()['autoStart']['busy'])
+assert row()['state']=='running' and not inv()['autoStart']['issue']
+action('stop')
+finish(one)
+stop_service(helper)
+start_helper()
+assert inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None) and not guests()
+post('autoStartSet',mode='off')
+print('OK ripartenza senza GUI, due ordini di arresto, disco assente e Ferma volontaria',flush=True)
 for p in [gui,helper,bridge,client]:p.terminate();p.wait(10)
 PY

@@ -15,6 +15,8 @@ internal static class Program
                 return vm.Run(args[1]);
             }
             if(web){
+                if(args is ["--local-auto-start","on" or "off" or "status"])
+                    return HelperLogin.ConfigureLocal(args[1]).GetAwaiter().GetResult();
                 if(args.Length!=0 && !test)return 2;
                 return LocalWeb.Serve(test).GetAwaiter().GetResult();
             }
@@ -24,7 +26,7 @@ internal static class Program
             if(args.Length==1&&args[0] is "--initialize" or "--probe-image" or "--check-models")return Diagnostics.Run(args[0]);
             if(args.Length==2&&args[0]=="--probe-image")return Diagnostics.Run(args[0],args[1]);
             if(worker){using var vm=new MonitorWorker(isolated:true);return vm.Run(args[1]);}
-            bool automatic=args is ["--from-gui"];
+            bool automatic=args is ["--from-gui"] or ["--from-login"];
             if(args.Length!=0&&!automatic&&(!test||args[0]!="--test-helper"||!Console.IsInputRedirected))return 2;
             using var single=new Mutex(true,Channels.HelperMutex,out bool acquired);
             if(!acquired){

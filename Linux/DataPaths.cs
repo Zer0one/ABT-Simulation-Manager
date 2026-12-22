@@ -11,7 +11,7 @@ internal static class DataPaths
     internal static string Pointer=>Path.Combine(Local.Profile,"helper-root.json");
     internal static Location Read()=>PrivateSettings.Load<Location>(Pointer)??new(Local.Profile,new());
     internal static string Current=>Read().Path;
-    static readonly string[] Items=["stations.json","remote-project.json","helper-access.json","Vault","Runtime"];
+    static readonly string[] Items=["stations.json","remote-project.json","helper-access.json","auto-start.json","Vault","Runtime"];
     const UnixFileMode Private=UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute;
     const string Conflict="Cartella dati non privata o già utilizzata. Scegli una cartella dedicata all’Helper.";
 
@@ -54,11 +54,12 @@ internal static class DataPaths
         return Path.Combine(root,"Disks",id+".qcow2");
     }
 
-    internal static string RegisteredDisk(string id,string token,int tap)
+    internal static string RegisteredDisk(string id,string token,int tap,out bool creating)
     {
         var reg=PrivateSettings.Load<Dictionary<string,Row>>(Path.Combine(Current,"stations.json"));
         var row=reg?.GetValueOrDefault(id);
         Local.Require(row?.Lease is { } lease&&lease.Token==token&&lease.Tap==tap,"Prenotazione del disco non confermata.");
+        creating=row!.Lease!.Creating;
         var file=Disk(id,row!.DiskRoot);
         CheckDirectory(row.DiskRoot??Current,false);
         CheckDirectory(Path.GetDirectoryName(file)!,false);
