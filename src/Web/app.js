@@ -1351,7 +1351,8 @@
       ['IP attuale', currentIpText(station), 'station-current-ip'],
       ['Device Instance', station.instance ?? 'Non indicata'],
       ['Seriale', serialText(station), 'station-serial'],
-      ['MAC della VM', station.mac?.toUpperCase() || 'Non disponibile']
+      ['MAC della VM', station.mac?.toUpperCase() || 'Non disponibile'],
+      ['PID QEMU', station.pid ?? '—']
     ]) {
       const line = el('span', css);
       line.append(el('span', 'sub', label), el('b', '', value));

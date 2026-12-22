@@ -18,6 +18,7 @@ Request Cmd(JsonElement rows,int i,string op)=>new(op,project.Id,project.Station
     Revision:rows[i].GetProperty("revision").GetString(),Snapshot:project);
 static string? Text(JsonElement row,string field)=>row.GetProperty(field).GetString();
 static int Tap(JsonElement row)=>row.GetProperty("tap").GetInt32();
+static int? Pid(JsonElement row)=>row.GetProperty("pid").Deserialize<int?>();
 
 void During(Request command,string step,Action inspect,bool fail=false){
     using var entered=new ManualResetEventSlim();
@@ -44,12 +45,14 @@ void During(Request command,string step,Action inspect,bool fail=false){
 }
 
 var initial=Success(manager.AcceptRemote(status)).GetProperty("stations");
+Check(Pid(initial[0])==null,"Stopped VM exposes a PID");
 var first=Cmd(initial,0,"start");
 var second=Cmd(initial,1,"start");
 During(first,"disk",()=>{
     var snapshot=Success(manager.Accept(status));
     var rows=snapshot.GetProperty("stations");
     Check(Text(rows[0],"operation")=="start"&&!rows[0].GetProperty("canStart").GetBoolean(),"Missing busy AS");
+    Check(Pid(rows[0])==null,"PID exposed before QEMU started");
     Check(Tap(rows[0])==1&&rows[1].GetProperty("canStart").GetBoolean(),"Incorrect reservation");
     var alias=Text(snapshot.GetProperty("remoteProject"),"id");
     Check(manager.Accept(first with{ProjectId=alias,Snapshot=null}).Status==409,"Alias bypassed lock");
@@ -61,10 +64,16 @@ During(first,"disk",()=>{
     Check(Tap(rows[1])==2&&Text(rows[1],"state")=="running","Concurrent start failed");
 });
 Check(Tap(Rows()[0])==1&&Tap(Rows()[1])==2,"Lost reservation");
+var remoteRows=Success(manager.AcceptRemote(status)).GetProperty("stations");
+Check(Pid(remoteRows[0])==100001&&Pid(remoteRows[1])==100002,"Wrong remote QEMU PIDs");
 using(var reopened=new Manager(testing:true)){
     var rows=Success(reopened.Accept(status)).GetProperty("stations");
     Check(Tap(rows[0])==1&&Tap(rows[1])==2,"Lost persisted session");
+    Check(Pid(rows[0])==100001&&Pid(rows[1])==100002,"Wrong local QEMU PIDs after Helper restart");
 }
+Fixture.States[900002]="unknown";
+Check(Pid(Rows()[1])==null,"Unconfirmed PID exposed");
+Fixture.States[900002]="running";
 
 void CheckOther(string op){
     var polls=Fixture.Polls.GetValueOrDefault(900001);
@@ -73,11 +82,14 @@ void CheckOther(string op){
     Check(manager.AcceptRemote(Cmd(rows,0,"stop")).Status==409,"Concurrent command on same AS");
     var next=Text(rows[1],"state")=="running"?"pause":"resume";
     Success(manager.AcceptRemote(Cmd(rows,1,next)));
-    Check(Text(Rows()[1],"state")== (next=="pause"?"paused":"running"),"Other AS did not progress");
+    var other=Rows()[1];
+    Check(Text(other,"state")== (next=="pause"?"paused":"running"),"Other AS did not progress");
+    Check(Pid(other)==100002,"Pause or resume changed the QEMU PID");
     Check(Fixture.Polls.GetValueOrDefault(900001)==polls,"Polled a busy monitor");
 }
 foreach(var op in new[]{"pause","resume","restart","stop","start","stop"})
     During(Cmd(Rows(),0,op),op+"-900001",()=>CheckOther(op));
+Check(Pid(Rows()[0])==null,"QEMU PID retained after stop");
 foreach(var (op,step) in new[]{("export","dialog"),("export","export"),("import","import"),("reset","delete")})
     During(Cmd(Rows(),0,op),step,()=>CheckOther(op));
 During(Cmd(Rows(),0,"start"),"disk",()=>CheckOther("start"),fail:true);

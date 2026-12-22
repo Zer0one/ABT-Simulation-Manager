@@ -135,6 +135,7 @@ internal static class MonitorWorker {
             "status"=>Fixture.States[instance],_=>throw new NotSupportedException()
         };
         Fixture.States[instance]=state;
-        return new(state,Environment.ProcessId,1);
+        // Distinct synthetic QEMU PIDs, separate from the shared monitor process.
+        return new(state,instance-800000,1);
     }
 }

@@ -146,8 +146,10 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     const icon = code.locator('.info'), tip = ref.locator('.net-tip');
     const panel = get('.station-popover[role=dialog]'), fields = panel.locator('.station-field');
     const current = fields.filter({hasText:'IP attuale'});
+    const pid = fields.filter({hasText:'PID QEMU'});
     await code.hover();
     await tip.waitFor();
+    assert.match(await tip.innerText(),/PID QEMU\s*4321/);
     await icon.click();
     await panel.waitFor();
     assert.ok(await tip.isHidden());
@@ -161,12 +163,12 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     await value.selectText();
     assert.equal(await page.evaluate(() => getSelection().toString()),ip);
     await current.locator('.copy-field').click();
+    await pid.locator('.copy-field').click();
     await panel.locator('.copy-all').click();
     const lines = ['AS-QA-VM','IP di progetto\t192.0.2.20','IP attuale\t'+ip,'Device Instance\t71003',
-      'Seriale\t'+bacnetSerial,'MAC della VM\t02:BB:01:02:03:04'];
-    if (gui === 'Linux') lines.push('PID QEMU\t4321');
+      'Seriale\t'+bacnetSerial,'MAC della VM\t02:BB:01:02:03:04','PID QEMU\t4321'];
     const all = lines.join('\n');
-    assert.deepEqual(await page.evaluate(() => window.copied),[all.replace(ip,missing),ip,all]);
+    assert.deepEqual(await page.evaluate(() => window.copied),[all.replace(ip,missing),ip,'4321',all]);
     await icon.click();
     await panel.waitFor({state:'hidden'});
     for (const dismiss of [() => page.keyboard.press('Escape'),() => page.mouse.click(1,1)]) {
@@ -186,6 +188,12 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       await panel.waitFor({state:'hidden'});
       await page.setViewportSize(size);
     }
+    await get('#station-filter').fill('alt');
+    await get('[data-station=b] .station-code').press('Enter');
+    await panel.waitFor();
+    assert.equal(await pid.locator('b').textContent(),'—');
+    assert.ok(await pid.locator('.copy-field').isDisabled());
+    await page.keyboard.press('Escape');
   };
   const checkInferredSerial = async () => {
     await get('[data-station=a] .station-code').hover();
@@ -476,10 +484,10 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
         const ids = ['a','b','d','e','f','g'];
         const release = ids.map(hold);
         for (const id of ids) await op('start',id).click();
-        await get('[data-station=g] .station-status').filter({hasText:'In attesa'}).waitFor();
+        await get('[data-station=g] .vm-ref .state').filter({hasText:'In attesa'}).waitFor();
         assert.deepEqual(sent.map(r => r.cmd.stationId),ids.slice(0,4));
         release[0]();
-        await get('[data-station=f] .station-status').filter({hasText:'In avvio'}).waitFor();
+        await get('[data-station=f] .vm-ref .state').filter({hasText:'In avvio'}).waitFor();
         assert.ok(await get('#asm-project').isEnabled());
         await get('#asm-project').selectOption('other');
         await ready();

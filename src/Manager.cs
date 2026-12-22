@@ -255,8 +255,9 @@ internal sealed class Manager:IDisposable
             var lamp=bacnet.Read(id,lampState,slot?.Active,tap,a,observed,out var currentIp);
             if(operation!=null)editable=false;
             if(operation?.Tap is int reserved)link=Alias(reserved);
+            int? pid=(state is "running" or "paused" or "fault") && slot?.Active is { Pid: > 0 } qemu ? qemu.Pid : null;
             return new{a.Id,a.Code,a.Description,a.Model,a.Instance,a.Ip,state,operation=operation?.Name,reason,pin=slot?.Pin,tap=slot?.Active?.Tap??operation?.Tap,
-                mac,currentIp,serialNumber=slot?.Active?.SerialNumber,
+                mac,currentIp,serialNumber=slot?.Active?.SerialNumber,pid,
                 bacnet=lamp.State,bacnetDetail=lamp.Detail,
                 revision=Revision(id,slot,state,model,network),forceStop,recovery,
                 npcap=slot?.Npcap==true,mode=npc?"npcap":"tap",link,

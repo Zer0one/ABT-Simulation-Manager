@@ -4,9 +4,11 @@ Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’He
 
 ## Trasferire il simulatore o una stazione
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.25** e **Linux 0.1.17**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.26** e **Linux 0.1.17**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
+
+**PID QEMU** identifica il processo della VM sulla macchina dell’Helper, anche quando ti colleghi da remoto. Se la VM è ferma o l’Helper non ha confermato il processo, il campo mostra **—**.
 
 Passa il mouse sulla voce della colonna **VM QEMU** per leggere il significato degli stati della VM e delle operazioni in corso. Il tooltip resta disponibile anche durante l’avvio e gli altri comandi. La spia mostra l’esito della verifica BACnet e il relativo dettaglio.
 
