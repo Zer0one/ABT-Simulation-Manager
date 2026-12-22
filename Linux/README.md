@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.11** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e usa il QEMU ARM della distribuzione. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.20**.
+**Linux 0.1.12** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.20**.
 
 Quando avvii o fermi una AS, la sua riga indica l’operazione in corso. Puoi usare il filtro, cambiare pagina, controllare le spie e comandare altre AS. L’Helper rifiuta un secondo comando sulla stessa AS anche se arriva da un’altra GUI.
 
@@ -19,9 +19,9 @@ sudo abt-manager access
 
 Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e salvarlo localmente prima di eseguirlo. Richiede una macchina Linux x86_64 con glibc, [systemd 247 o successivo con LoadCredential](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials), TUN/TAP, IPv4 di gestione e una rotta predefinita. L’installazione diretta sul nodo Proxmox è esclusa.
 
-- Su Debian lo script installa da APT le dipendenze mancanti. Il collaudo completo dei servizi è stato eseguito su Debian 12. Su Debian 13 sono stati controllati i pacchetti e provati separatamente i binari QEMU 10.0.13 con dati sintetici.
+- Su Debian lo script installa da APT le dipendenze del Manager. La scelta di QEMU rimane separata e gli aggiornamenti mantengono la versione ARM presente.
 - Su altre distribuzioni con systemd prepara prima Bash, curl, certificati CA, OpenSSL, ICU, zlib, libstdc++, tar, coreutils, util-linux, useradd e iproute2. Servono `/usr/bin/7z`, `/usr/bin/qemu-img` e `/usr/bin/qemu-system-arm` con TCG e macchina `virt-2.8`. Queste distribuzioni restano da collaudare.
-- La prima esecuzione scarica il pacchetto del tag Linux indicato nello script, verifica SHA-256 e prova QEMU con un disco sintetico senza rete. Prima di passare dalla 0.1.3 o da una versione precedente ferma le AS una volta. Dalla 0.1.4 gli aggiornamenti compatibili mantengono le simulazioni attive. Rilanciare lo script sulla stessa versione funzionante lascia i servizi in esecuzione.
+- La prima esecuzione scarica il pacchetto del tag Linux indicato nello script e verifica SHA-256. Prima di passare dalla 0.1.3 o da una versione precedente ferma le AS una volta. Dalla 0.1.4 gli aggiornamenti compatibili mantengono le simulazioni attive. Rilanciare lo script sulla stessa versione funzionante lascia i servizi in esecuzione.
 
 ## Aggiornamento con AS in funzione
 
@@ -42,9 +42,23 @@ Gli aggiornamenti mantengono le credenziali esistenti. Se provieni dalla 0.1.0, 
 3. In **Progetto** ci sono due sole sorgenti. **Apri archivio** carica un file `.ABTArchive` dal browser. **Progetto aperto sulla GUI remota** usa le stazioni ricevute dall’Helper locale, anche [dalla cache](#ultimo-progetto-remoto). La GUI Linux conserva i dati dell’ultimo progetto e rimuove l’archivio temporaneo.
 4. Avvia una stazione con assegnazione automatica o prenota una TAP. **Sessioni e riserve** permette di gestire le simulazioni rimaste aperte quando cambi progetto. **Ripristina** elimina il disco differenziale della singola AS ferma.
 
+### QEMU
+
+Apri la GUI della macchina Linux collegata al proprio Helper. Puoi usare il browser da un altro PC. La scheda **QEMU** mostra la versione installata e le versioni presenti negli indici APT locali di Debian amd64. Per aggiornare gli indici esegui `sudo apt-get update` sul sistema. L’Helper rilegge l’elenco ogni minuto e dopo ogni operazione.
+
+1. Scegli **Installa**. La versione installata diventa attiva. Il Manager verifica macchina ARM `virt-2.8`, CPU `cortex-a15` e corrispondenza tra emulatore e `qemu-img`. QEMU 10.1 e successive hanno rimosso [la macchina richiesta](https://github.com/qemu/qemu/blob/v10.1.0/hw/arm/virt.c). Il catalogo segnala queste versioni come incompatibili.
+2. Per cambiare versione ferma tutte le AS e scegli **Rimuovi**. La rimozione interessa soltanto `qemu-system-arm`. Restano i dati del simulatore, i dischi delle AS e le dipendenze condivise.
+3. Premi **Installa** sulla nuova versione. APT allinea anche `qemu-utils` e `qemu-system-common` alla versione scelta, che può essere precedente a quella presente. Il Manager blocca richieste concorrenti e impedisce l’avvio delle AS durante la modifica.
+
+Il servizio `abt-qemu.socket` accetta solo richieste locali dell’account del Manager. Il servizio privilegiato su richiesta ricontrolla i pacchetti, le VM e il piano APT prima di procedere. Mantieni aggiornati gli indici. Se il repository ha ritirato una versione, la relativa installazione può fallire. Il Manager non aggiunge sorgenti APT.
+
 ### Simulatore e chiave
 
-Su Linux è disponibile solo **Importa simulatore**. Dell’archivio Windows il Manager installa base, kernel e catalogo dei modelli. Scarta i binari Windows e usa QEMU di sistema. Linux non esporta QEMU né genera pacchetti `.abtruntime`, neppure per un host Windows. Per un’altra installazione conserva il file originale o usa **Esporta simulatore** sulla GUI Windows collegata al proprio Helper locale.
+Su Linux è disponibile solo **Importa simulatore**. Dell’archivio Windows il Manager installa base, kernel e catalogo dei modelli. Conserva il numero di versione QEMU se presente e valido. Scarta i binari Windows. Per esportare un `.abtruntime` usa la GUI Windows collegata al proprio Helper Windows.
+
+- Se QEMU ARM è presente, l’importazione termina senza proporre installazioni o sostituzioni.
+- Se manca, il Manager propone prima la corrispondenza esatta, poi la versione compatibile più vicina per versione principale, secondaria e revisione. Puoi scegliere **Solo VM** oppure **Installa QEMU**. Le VM restano importate anche se APT fallisce.
+- Se manca un numero valido o APT non offre una versione compatibile, puoi gestire l’emulatore separatamente. Per avviare le AS o importare un singolo disco `.abtsim` occorre una versione funzionante.
 
 Dalla 0.1.5 l’Helper conserva una chiave per immagine di base. La riutilizza per tutti i modelli collegati anche dopo un riavvio, un aggiornamento o una nuova importazione della stessa base. Una base diversa ha una voce separata. **Pulisci** rimuove la voce della base corrente. Le AS già attive rimangono gestibili.
 
@@ -130,7 +144,7 @@ Con l’SDK .NET 8, da una copia pulita del repository su Linux, usa
 
 ```bash
 dotnet publish Linux/ABTSimLinux.csproj -c Release -r linux-x64 --self-contained true -o Linux/bin/publish
-install -m 755 Linux/manager.sh Linux/bin/publish/
+install -m 755 Linux/manager.sh Linux/qemu-packages.sh Linux/bin/publish/
 tar -czf ABTSimManager-linux-x64.tar.gz -C Linux/bin/publish .
 sha256sum ABTSimManager-linux-x64.tar.gz
 ```

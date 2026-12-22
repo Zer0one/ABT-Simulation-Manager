@@ -41,6 +41,7 @@ internal sealed partial class Engine : IDisposable
     {
         DataPaths.VerifyCurrent();
         Directory.CreateDirectory(disks);
+        LoadQemu();
         shared = new(() => {
             var path=Path.Combine(Local.Root,"remote-project.json");
             return File.Exists(path) && new FileInfo(path).LinkTarget == null
@@ -194,7 +195,7 @@ internal sealed partial class Engine : IDisposable
 
     void RequireIdleOperations()
     {
-        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0,
+        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0 && !qemuBusy,
             "Attendere il completamento delle operazioni in corso.");
     }
 
@@ -208,12 +209,13 @@ internal sealed partial class Engine : IDisposable
         }
     }
 
-    internal void ImportRuntime(string path)
+    internal object ImportRuntime(string path)
     {
         lock (gate) {
             CheckIdle();
             RuntimeStore.Import(path,slots.Values.Any(s=>s.Firmware!=null));
             ReloadRuntime();
+            return new {qemu=QemuInfo()};
         }
     }
 
@@ -308,7 +310,7 @@ internal sealed partial class Engine : IDisposable
     // Carrier e composizione del pool cambiano anche per l'avvio di un'altra
     // AS. La disponibilità della TAP si ricontrolla alla prenotazione.
     string Revision(string id, Station s, string state) =>
-        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.DeviceId}");
+        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
 
     string? Reason(SimulationProject project, Station station, string id, Tap[] taps)
     {
@@ -325,6 +327,7 @@ internal sealed partial class Engine : IDisposable
         if (slot?.Firmware == null && exists) return "Disco privo di associazione verificabile.";
         if (slot?.Firmware != null && !exists) return "Disco AS assente. Recuperarlo o usare Ripristina.";
         if (key.Length == 0) return keyIssue ?? "Chiave della base mancante.";
+        if (QemuIssue() is string qemuIssue) return qemuIssue;
         if (network.Issue != null) return network.Issue;
         if (network.Owns(station.Ip)) return "IP di progetto già assegnato al bridge.";
         if (active.Values.Any(x => (station.Ip != null && x.Station.Ip == station.Ip) ||
@@ -340,6 +343,7 @@ internal sealed partial class Engine : IDisposable
     object Status(SimulationProject? project, Tap[] taps, bool remote, string? viewId = null)
     {
         bool available = models.Length != 0, configured = available && key.Length != 0;
+        bool qemuReady=QemuIssue()==null;
         bool recovery = project?.Id == SimulationProject.Sessions;
         List<Station> stations = project?.Stations ?? [];
         var rows = stations.Select(s => {
@@ -366,7 +370,7 @@ internal sealed partial class Engine : IDisposable
                 hasDisk,
                 canExport=editable && hasDisk && slot?.Firmware==firmware && supported &&
                     string.Equals(slot?.Model,s.Model,StringComparison.OrdinalIgnoreCase),
-                canImport=editable && configured && supported && (!hasDisk || slot?.Firmware!=null)
+                canImport=editable && configured && supported && qemuReady && (!hasDisk || slot?.Firmware!=null)
             };
         }).ToArray();
         var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision, issue=keyIssue};
@@ -375,7 +379,7 @@ internal sealed partial class Engine : IDisposable
         var snapshot=network with{Busy=network.Busy || storage.busy || bridgeBusy};
         if (remote) shared.Publish(project);
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
-            stations=rows, taps, models=installed, image, storage, network=snapshot, remoteProject=remote ? null : shared.Description()};
+            stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(), remoteProject=remote ? null : shared.Description()};
     }
 
     internal Answer Execute(Request req, bool remote = false) => Execute(req,remote,null);
@@ -391,12 +395,17 @@ internal sealed partial class Engine : IDisposable
         if (req.Protocol != 0 && req.Protocol != Protocol)
             return new(false,null,"Versione del protocollo incompatibile.",409);
         if (req.Op == "hello") return new(true,new {protocol=Protocol});
+        if ((remote || req.Protocol != 0) && IsQemuCommand(req.Op))
+            return new(false,null,"Gestire QEMU dalla GUI locale dell’Helper.",403);
         if ((remote || req.Protocol != 0) && req.Op is "keySet" or "keyClear")
             return new(false,null,"Chiave configurabile solo dalla GUI locale.",403);
         if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
         try {
             Local.Require(!closed, "Helper in chiusura.");
-            if(req.Op=="status")Reap(concurrent:true);
+            if(req.Op=="status"){
+                RefreshQemu();
+                Reap(concurrent:true);
+            }
             Local.Require(!closed, "Helper in chiusura.");
             return new(true, Dispatch(req, remote, transferPath));
         }
@@ -408,6 +417,7 @@ internal sealed partial class Engine : IDisposable
 
     object? Dispatch(Request req, bool remote,string? transferPath)
     {
+        if(IsQemuCommand(req.Op))return ChangeQemu(req);
         if(req.Op=="helperFolder"){
             Local.Require(!remote && req.Protocol==0 && req.Revision==storageRevision,
                 "Aggiorna la vista nella GUI locale prima di cambiare cartella.");
@@ -504,6 +514,8 @@ internal sealed partial class Engine : IDisposable
 
     object? StationCommand(Request req,string? transferPath,SimulationProject project,Station station,string id)
     {
+        if(req.Op is "start" or "import" && QemuIssue() is string error)
+            throw new OperatorError(error);
         var vm = active.GetValueOrDefault(id);
         string state = vm?.State ?? "stopped";
         Local.Require(req.Revision == Revision(id, station, state), "Stato della AS cambiato. Aggiornare la vista.");
@@ -575,7 +587,7 @@ internal sealed partial class Engine : IDisposable
         lock (gate) {
             closed = true;
             Monitor.PulseAll(gate);
-            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy)Monitor.Wait(gate);
+            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy)Monitor.Wait(gate);
             bacnet.Dispose();
             key = "";
             // Il solo comando Ferma termina una AS. I controllori mantengono

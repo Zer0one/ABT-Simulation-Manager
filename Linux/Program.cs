@@ -65,9 +65,14 @@ internal static class Program
         if(args is ["vm",var number] && int.TryParse(number,out int tap) &&
             tap is >=1 and <=TapPool.Maximum && number==tap.ToString("D2"))return VmHost.Run(tap);
         if(args is ["--self-test"]) {
-            Vm.SelfTest();
-            Console.WriteLine("OK QEMU ARM, QCOW2 e comandi QMP");
-            return 0;
+            try{
+                Vm.SelfTest();
+                Console.WriteLine("OK QEMU ARM, QCOW2 e comandi QMP");
+                return 0;
+            }catch(Exception e){
+                Console.Error.WriteLine(e is OperatorError?e.Message:Local.Error(e));
+                return 1;
+            }
         }
         if(args.Length!=1||args[0] is not ("gui" or "helper")) return 2;
         bool gui=args[0]=="gui";
@@ -111,8 +116,7 @@ internal static class Program
                 if(file!=null)return engine!.TransferStation(cmd,file,remote);
                 if(!remote && cmd.Op=="runtime"){
                     Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");
-                    engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime"));
-                    return new(true);
+                    return new(true,engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime")));
                 }
                 if(!remote && cmd.Op=="health")
                     return new(true,engine!.Health());

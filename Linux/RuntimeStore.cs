@@ -1,6 +1,8 @@
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AbtSim;
 
@@ -11,6 +13,19 @@ internal static partial class RuntimePackage
     internal static string LinuxBase => Path.Combine(Destination, Base);
     internal static string LinuxKernel => Path.Combine(Destination, Kernel);
     internal static string[] LinuxFiles => [Index, Base, Kernel];
+    internal const string LinuxVersionFile = "qemu-version.txt";
+    internal const int VersionLimit = 64;
+
+    // VERSION è un dato facoltativo del pacchetto v1. Accettare una sola
+    // versione numerica, mai argomenti, percorsi o nomi di pacchetto.
+    internal static string? ParseQemuVersion(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length is < 5 or > VersionLimit) return null;
+        if (bytes.StartsWith(Encoding.UTF8.Preamble)) bytes = bytes[Encoding.UTF8.Preamble.Length..];
+        var match = Regex.Match(Encoding.ASCII.GetString(bytes),
+            @"\A[ \t]*([0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5})[ \t]*(?:\r?\n)?\z");
+        return match.Success ? System.Version.Parse(match.Groups[1].Value).ToString(3) : null;
+    }
 
     internal static void ExtractLinux(string archive, string staging)
     {
@@ -22,13 +37,23 @@ internal static partial class RuntimePackage
         using var zip = new ZipArchive(input, ZipArchiveMode.Read);
         var manifest = Inspect(zip);
         var buffer = new byte[128 * 1024];
+        byte[]? version = null;
         foreach (var item in manifest.Files)
         {
             using var source = zip.GetEntry(item.Name)!.Open();
             using Stream output = item.Name is Base or Kernel
                 ? File.Open(Path.Combine(staging, item.Name), FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                : Names.Equals(item.Name, "qemu/VERSION") && item.Bytes is > 0 and <= VersionLimit
+                ? new MemoryStream(version = new byte[(int)item.Bytes])
                 : Stream.Null;
             Check(Names.Equals(Copy(source, output, item.Bytes, buffer), item.Sha256));
+        }
+        // Leggere gli stessi byte verificati, soltanto dopo tutte le impronte.
+        if (version != null && ParseQemuVersion(version) is string number)
+        {
+            using var file = File.Open(Path.Combine(staging, LinuxVersionFile), FileMode.CreateNew,
+                FileAccess.Write, FileShare.None);
+            file.Write(Encoding.ASCII.GetBytes(number));
         }
         using var index = File.Open(Path.Combine(staging, Index), FileMode.CreateNew, FileAccess.Write, FileShare.None);
         index.Write(Encode(manifest));
@@ -66,6 +91,30 @@ internal static class RuntimeStore
     internal static string Kernel => RuntimePackage.LinuxKernel;
     internal static string BaseHash => Current()?.BaseHash ?? "";
     internal static string[] Models() => Current()?.Models.ToArray() ?? [];
+
+    // Il metadato è separato dai tre file obbligatori. Un'installazione
+    // precedente o un valore illeggibile non invalidano il simulatore.
+    internal static string? QemuVersion
+    {
+        get
+        {
+            lock (Gate)
+            {
+                if (Current() == null) return null;
+                try
+                {
+                    var file = new FileInfo(Path.Combine(Root, RuntimePackage.LinuxVersionFile));
+                    if (!file.Exists || file.LinkTarget != null || file.Length is < 5 or > RuntimePackage.VersionLimit)
+                        return null;
+                    using var input = file.OpenRead();
+                    Span<byte> data = stackalloc byte[RuntimePackage.VersionLimit + 1];
+                    int count = input.ReadAtLeast(data, data.Length, throwOnEndOfStream: false);
+                    return RuntimePackage.ParseQemuVersion(data[..count]);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+            }
+        }
+    }
 
     static readonly object Gate = new();
     static readonly string[] Names = RuntimePackage.LinuxFiles;
@@ -136,13 +185,18 @@ internal static class RuntimeStore
                         "Sono presenti dischi AS. Conservare la stessa immagine di base e lo stesso kernel.");
                 }
                 if (OperatingSystem.IsLinux())
+                {
                     foreach (var name in Names)
                         File.SetUnixFileMode(Path.Combine(staging, name), UnixFileMode.UserRead);
+                    string version = Path.Combine(staging, RuntimePackage.LinuxVersionFile);
+                    if (File.Exists(version)) File.SetUnixFileMode(version, UnixFileMode.UserRead);
+                }
                 if (!Directory.Exists(Root)) Directory.Move(staging, Root);
                 else
                 {
                     Local.Require(Directory.EnumerateFileSystemEntries(Root).All(p =>
-                        Names.Contains(Path.GetFileName(p)) && File.Exists(p) && new FileInfo(p).LinkTarget == null),
+                        (Names.Contains(Path.GetFileName(p)) || Path.GetFileName(p) == RuntimePackage.LinuxVersionFile)
+                        && File.Exists(p) && new FileInfo(p).LinkTarget == null),
                         "La cartella del simulatore contiene file inattesi. Nessun file sostituito.");
                     const int AT_FDCWD = -100;
                     const uint RENAME_EXCHANGE = 2;

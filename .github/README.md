@@ -4,7 +4,7 @@ Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’He
 
 ## Trasferire il simulatore o una stazione
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.20** e **Linux 0.1.11**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.20** e **Linux 0.1.12**.
 
 Quando avvii o fermi una AS, la sua riga indica l’operazione in corso. Puoi usare il filtro, cambiare pagina, controllare le spie e comandare altre AS. L’Helper rifiuta un secondo comando sulla stessa AS anche se arriva da un’altra GUI.
 
@@ -35,6 +35,8 @@ L’Helper conserva sul proprio disco l’ultimo progetto di simulazione ricevut
 La copia contiene i dati delle stazioni, comprese le descrizioni. L’Helper rilegge lo stato delle VM e delle interfacce a ogni aggiornamento. Il progetto rimane selezionabile al riavvio dell’Helper. Un nuovo progetto remoto sostituisce la copia. Per le AS di altri progetti usa **Sessioni e riserve**. Revocare o sostituire l’abbinamento cancella la copia attiva.
 
 ## Linux x64 · Anteprima
+
+Su Debian x64 la scheda **QEMU** gestisce una versione ARM alla volta tramite APT. Con QEMU già installata, **Importa simulatore** carica soltanto le VM. In sua assenza puoi scegliere **Solo VM** o installare la versione compatibile più vicina a quella del pacchetto, se disponibile. [Guida Linux](../Linux/README.md).
 
 Per installare o aggiornare GUI e Helper su una macchina fisica o virtuale con systemd, esegui nella shell Linux
 

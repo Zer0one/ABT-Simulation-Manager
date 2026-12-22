@@ -67,11 +67,12 @@ write(kernel,bytes.fromhex('03f020e3fdffffea'))
 def part(name,b):return dict(name=name,bytes=len(b),sha256=hashlib.sha256(b).hexdigest().upper())
 items=[part(f.name,f.read_bytes()) for f in [basis,kernel]]
 items += [part('qemu/'+name,b'QA') for name in ['qemu-img.exe','qemu-system-arm.exe']]
+items.append(part('qemu/VERSION',b'7.2.0'))
 write(runtime/'manifest.json',json.dumps(dict(version=1,models=[model],files=items),separators=(',',':')))
 package=io.BytesIO()
 with zipfile.ZipFile(package,'w') as archive:
  for f in runtime.iterdir():archive.write(f,f.name)
- for item in items[2:]:archive.writestr(item['name'],b'QA')
+ for item in items[2:]:archive.writestr(item['name'],b'7.2.0' if item['name']=='qemu/VERSION' else b'QA')
 proj=dict(id='A'*64,name='QA',version='6.1',stations=[dict(id='Dev_'+str(i),code='QA'+str(i),model=model,ip='192.0.2.'+str(i+10),instance=100+i,udpPort=47808) for i in [1,2]])
 write(root/'gui-project.json',json.dumps(proj))
 # PID 1 del namespace crea il canale d'attivazione, come systemd.
@@ -105,6 +106,12 @@ def service(name):
  return sp.Popen([app,name],env=env,user=u.pw_uid,group=g,extra_groups=[])
 bridge=sp.Popen(['setpriv','--reuid=abt-bridge','--regid=abt-sim','--clear-groups','--no-new-privs','--inh-caps=+net_admin','--ambient-caps=+net_admin',app,'bridge'])
 ready(lambda:Path('/run/abt-bridge/control.sock').exists())
+# La socket vera non è visibile nel namespace. Un import non deve connettersi
+# nemmeno al sostituto privato, indipendentemente dallo stato di QEMU.
+apt=socket.socket(socket.AF_UNIX)
+apt.bind('/run/abt-qemu.sock')
+grant(Path('/run/abt-qemu.sock'))
+apt.listen(1)
 helper=service('helper')
 ready(lambda:Path('/run/abt-sim/helper.sock').exists())
 gui=service('gui')
@@ -144,7 +151,18 @@ post('exportRuntime',ok=False)
 result=web('/runtime',package.getvalue(),{'Content-Type':'application/octet-stream','X-Filename':'qa.abtruntime','X-Connection':conn})
 assert result['ok'],result.get('error')
 installed=root/'Runtime'/'VirtualDevice'
-assert sorted(p.name for p in installed.iterdir())==sorted(p.name for p in runtime.iterdir())
+assert {p.name for p in installed.iterdir()}=={p.name for p in runtime.iterdir()}|{'qemu-version.txt'}
+assert (installed/'qemu-version.txt').read_text()=='7.2.0'
+assert not select.select([apt],[],[],0)[0]
+q=result['data']['qemu']
+assert q['packageVersion']=='7.2.0' and q==inv()['qemu']
+if not Path('/usr/bin/qemu-system-arm').exists():
+ assert not q.get('selected') and inv()['image']['available']
+ choices=[o['id'] for o in q['options'] if o['installable']]
+ if choices: assert q.get('recommendedId') in choices
+ print('OK importazione senza QEMU ARM, nessuna installazione automatica, proposta',q.get('recommendedId'),flush=True)
+ sys.exit(0)
+assert q.get('selected') and not q.get('recommendedId')
 print('OK solo importazione .abtruntime, binari Windows esclusi',flush=True)
 image=inv()['image']
 assert image['available'] and not image.get('canExport'),image.get('issue')
@@ -165,6 +183,9 @@ folder('/srv/abt-sim/data',False)
 two=worker('02')
 post(**second)
 assert row(1)['state']=='running' and len(inv()['taps'])==2
+assert not any(c['removable'] for c in inv()['qemu']['options'])
+post('qemuRemove',ok=False,deviceId=q['selected'],revision=q['revision'])
+assert not select.select([apt],[],[],0)[0]
 action('pause',1)
 assert row(1)['state']=='paused'
 action('resume',1)

@@ -7,13 +7,13 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
-async function check(browser, gui, helper = 'linux', legacy = false, lan = false) {
+async function check(browser, gui, helper = 'linux', legacy = false, lan = false, forceRemote = false) {
   const page = await browser.newPage({ acceptDownloads: true });
   const errors = [], sent = [], dir = path.join(__dirname, '../..', gui, 'Web');
   page.setDefaultTimeout(4500);
   page.on('pageerror', e => errors.push(e.message));
   const linux = helper === 'linux';
-  const local = gui === 'Linux' ? linux : !linux;
+  const local = !forceRemote && (gui === 'Linux' ? linux : !linux);
   const endpoint = { connectionId: 'test-link', mode: local ? 'local' : 'remote', ip:'192.0.2.2', port:47890 };
   const network = { bridgeConfig:linux, mode:'tap', revision:'net-1', users:[],
     deviceId:linux ? 'br-qa' : null, deviceName:linux ? 'br-qa' : null,
@@ -32,6 +32,15 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   station.mac = '02:aa:4b:05:6c:ed';
   const inferredSerial = '204B056CED', bacnetSerial = '2012345678';
   const file = Buffer.from('archive-test');
+  if (!legacy) inventory.qemu = {
+    selected:'system', revision:'q-1', issue:null, busy:false,
+    options:[
+      {id:'system',label:'APT · /usr/bin',version:'7.2.19',installed:true,available:true,removable:true},
+      {id:'apt13',label:'Debian 13 · APT',version:'10.0',available:false,installable:true,removable:false},
+      {id:'bad',label:'APT',version:null,installed:false,available:false,reason:'Macchina non supportata'}
+    ]
+  };
+  let rejectQemu = false, qemuRevision = 1, nextRuntime;
   const pending = new Map();
   function hold(id) {
     let release;
@@ -53,6 +62,10 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       return route.fulfill({body,contentType:file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'text/javascript'});
     }
     const headers = req.headers();
+    if (url.pathname === '/runtime') {
+      Object.assign(inventory.qemu,nextRuntime);
+      return res({qemu:inventory.qemu});
+    }
     const meta = headers['x-request'];
     const cmd = meta ? JSON.parse(decodeURIComponent(meta)) : req.postDataJSON();
     if (cmd.op === 'connectionInfo') return res(endpoint);
@@ -61,6 +74,18 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       return res(gui === 'Linux' ? {inventory, projects:inventory.projects, version:'test'} : inventory);
     }
     sent.push({path:url.pathname,cmd,headers});
+    if (cmd.op.startsWith('qemu')) {
+      if (rejectQemu) return route.fulfill({status:409,json:{ok:false,error:'Versione non applicabile'}});
+      const cfg = inventory.qemu;
+      const item = cfg.options.find(item => item.id === cmd.deviceId);
+      const install = cmd.op === 'qemuInstall';
+      cfg.busy = true;
+      if (install) await pending.get('install');
+      cfg.busy = false;
+      Object.assign(item,{installed:install,available:install,installable:!install,removable:install});
+      cfg.selected = install ? item.id : null;
+      cfg.revision = 'q-' + (++qemuRevision);
+    }
     if (pending.has(cmd.stationId)) {
       const error = await pending.get(cmd.stationId);
       if (error) return route.fulfill({status:409,json:{ok:false,error}});
@@ -99,6 +124,24 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     else if (!lan) assert.equal(last.headers.authorization, 'Bearer synthetic');
     return last;
   };
+  // Il gestore "close" del dialogo può partire dopo il completamento del clic.
+  // Aspetta la risposta al nuovo comando prima di controllare che la GUI sia pronta.
+  const confirmAndVerify = async (name, api='/api') => {
+    const before = sent.length;
+    await Promise.all([
+      page.waitForResponse(response => {
+        const request = response.request();
+        if (request.method() !== 'POST' || new URL(response.url()).pathname !== api) return false;
+        const meta = request.headers()['x-request'];
+        const cmd = meta ? JSON.parse(decodeURIComponent(meta)) : request.postDataJSON();
+        return cmd.op === name;
+      }),
+      confirm.click()
+    ]);
+    const result = await verify(name,api);
+    assert.equal(sent.length,before + 1);
+    return result;
+  };
   const pick = async (id='a', name='input.abtsim') => {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), op('import',id).click()]);
     await chooser.setFiles({ name, mimeType:'application/octet-stream', buffer:file });
@@ -106,6 +149,123 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   try {
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
+    const qemuTab = get('[data-view=qemu]');
+    if (gui === 'Linux' && local && !legacy) {
+      const current = get('#qemu-installed');
+      const install = get('[data-qemu-id=apt13] [data-qemu-op=qemuInstall]');
+      const remove = get('[data-qemu-op=qemuRemove]');
+      const checkCommand = async (op, deviceId, revision) =>
+        assert.deepEqual((await verify(op)).cmd,{op,deviceId,revision,connectionId:endpoint.connectionId});
+      await qemuTab.click();
+      assert.match(await current.textContent(),/7\.2\.19.*\/usr\/bin.*Attiva/);
+      assert.match(await get('[data-qemu-id=bad]').textContent(),/Macchina non supportata/);
+      assert.equal(await get('[data-qemu-id=bad] button').count(),0);
+      assert.equal(await install.count(),0);
+      assert.ok(await remove.isDisabled()); // AS in esecuzione
+      for (const width of [360,765,1280]) {
+        await page.setViewportSize({width,height:820});
+        assert.ok(await get('#qemu').evaluate(node => node.scrollWidth <= node.clientWidth));
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+      const running = inventory.stations[2];
+      inventory.stations[2] = {...running,state:'stopped',forceStop:false};
+      await remove.click({timeout:8500});
+      assert.match(await get('#confirm-body').textContent(),/rimosso qemu-system-arm.*dipendenze condivise/);
+      await page.keyboard.press('Escape');
+      assert.equal(sent.length,0);
+      await remove.click();
+      await confirm.click();
+      await install.waitFor();
+      await checkCommand('qemuRemove','system','q-1');
+      inventory.qemu.busy = true;
+      inventory.qemu.issue = 'Operazione in corso';
+      await get('#qemu-issue').filter({hasText:inventory.qemu.issue}).waitFor({timeout:8500});
+      assert.ok(await install.isDisabled());
+      assert.ok(await op('start').isDisabled());
+      inventory.qemu.busy = false;
+      inventory.qemu.issue = null;
+      await install.click({timeout:8500});
+      assert.match(await get('#confirm-body').textContent(),/installerà/);
+      const installed = hold('install');
+      await confirm.click();
+      await get('#qemu-progress').filter({hasText:'installazione'}).waitFor();
+      assert.ok(await install.isDisabled());
+      await get('[data-view=stations]').click();
+      assert.ok(await op('start').isDisabled());
+      await get('#station-filter').fill('alt');
+      assert.ok(await op('start','b').isDisabled());
+      await get('#station-filter').fill('');
+      inventory.stations[2].bacnet = 'off';
+      await get('[data-station=c] [data-bacnet=off]').waitFor({timeout:8500});
+      await qemuTab.click();
+      installed();
+      await remove.waitFor();
+      await checkCommand('qemuInstall','apt13','q-2');
+      assert.match(await current.textContent(),/10\.0.*Attiva/);
+      assert.equal(await get('[data-qemu-op=qemuInstall]').count(),0);
+
+      // L'importazione dell'ambiente Windows è indipendente da QEMU.
+      const upload = async (packageVersion,recommendedId) => {
+        await get('[data-view=keys]').click();
+        nextRuntime = {packageVersion,recommendedId};
+        page.once('dialog', d => d.accept());
+        const [picker] = await Promise.all([page.waitForEvent('filechooser'), get('[data-op=deployRuntime]').click()]);
+        const received = page.waitForResponse(r => r.url().endsWith('/runtime'));
+        await picker.setFiles({ name:'base.abtruntime',mimeType:'application/octet-stream',buffer:file });
+        await received;
+        await ready();
+      };
+      await upload('7.2.19','system');
+      assert.ok(await get('#confirmation').isHidden());
+      inventory.qemu.selected = null;
+      const apt = inventory.qemu.options.find(item => item.id === 'apt13');
+      apt.available = false;
+      await upload('7.2.19','system');
+      assert.ok(await get('#confirmation').isHidden()); // installata, ma incompatibile
+      await qemuTab.click();
+      assert.match(await current.textContent(),/Non compatibile/);
+      await remove.click();
+      await confirm.click();
+      await install.waitFor();
+      await checkCommand('qemuRemove','apt13','q-3');
+      await upload('10.3.0','apt13');
+      await confirm.waitFor();
+      assert.match(await get('#confirm-body').textContent(),/10\.3\.0.*più vicina.*10\.0/);
+      assert.equal(await get('#confirm-cancel').textContent(),'Solo VM');
+      assert.ok(await get('#confirm-cancel').evaluate(node => node === document.activeElement));
+      const n = sent.length;
+      await page.keyboard.press('Enter');
+      await get('#runtime-result').filter({hasText:'Nessuna modifica'}).waitFor();
+      assert.equal(sent.length,n);
+      await upload(null,null);
+      assert.ok(await get('#confirmation').isHidden());
+      await upload('6.0',null);
+      await get('#runtime-result').filter({hasText:'Nessuna versione compatibile'}).waitFor();
+      assert.ok(await get('#confirmation').isHidden());
+      const options = inventory.qemu.options;
+      inventory.qemu.options = [];
+      await qemuTab.click();
+      await get('#qemu-available').filter({hasText:'Nessuna versione disponibile'}).waitFor({timeout:8500});
+      assert.match(await current.textContent(),/Nessuna versione installata/);
+      inventory.qemu.options = options;
+      rejectQemu = true;
+      await upload('7.2.19','system');
+      await confirm.waitFor();
+      assert.equal(await confirm.textContent(),'Installa QEMU');
+      await confirm.click();
+      await get('#runtime-result').filter({hasText:'VM importate. Versione non applicabile'}).waitFor();
+      rejectQemu = false;
+      await upload('10.0.0','apt13');
+      await confirm.waitFor();
+      assert.match(await get('#confirm-body').textContent(),/versione corrispondente/);
+      await confirm.click();
+      await get('#runtime-result').filter({hasText:'Installazione completata'}).waitFor();
+      await checkCommand('qemuInstall','apt13','q-4');
+      inventory.stations[2] = running;
+      await get('[data-station=c] [data-op=pause]:enabled').waitFor({state:'attached',timeout:8500});
+      sent.length = 0;
+    } else assert.ok(await qemuTab.isHidden());
+    await get('[data-view=stations]').click();
     assert.equal(await op('import').isEnabled(), !legacy);
     assert.equal(await op('export','c').isDisabled(), true);
     assert.equal(await get('[data-op=createTap]').evaluate(n => n.hidden), legacy);
@@ -161,8 +321,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       assert.equal(await openSerial.textContent(), bacnetSerial);
       assert.ok(await openSerial.isVisible());
       await op('stop').click();
-      await confirm.click();
-      assert.equal((await verify('stop')).cmd.stationId,'a');
+      assert.equal((await confirmAndVerify('stop')).cmd.stationId,'a');
       assert.ok(await op('start').isEnabled());
       await checkInferredSerial();
       sent.length = 0;
@@ -205,15 +364,13 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       await page.keyboard.press('Escape');
       assert.equal(sent.length,0);
       await pick();
-      await confirm.click();
-      let v = await verify('import','/station-import');
+      let v = await confirmAndVerify('import','/station-import');
       assert.equal(v.headers['x-connection'],endpoint.connectionId);
       assert.equal(v.headers['content-type'],'application/octet-stream');
       assert.deepEqual(v.cmd,{op:'import',projectId:'p',stationId:'a',revision:'a-1',connectionId:'test-link',force:true});
       await pick('b');
       assert.equal(await confirm.textContent(),'Importa');
-      await confirm.click();
-      v = await verify('import','/station-import');
+      v = await confirmAndVerify('import','/station-import');
       assert.equal(v.cmd.stationId,'b');
       assert.ok(!v.cmd.force);
       const [download] = await Promise.all([page.waitForEvent('download'),op('export').click()]);
@@ -267,29 +424,25 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       }
       await op('stop','c').click();
       assert.equal(await confirm.textContent(),'Forza chiusura');
-      await confirm.click();
-      assert.equal((await verify('stop')).cmd.force,true);
+      assert.equal((await confirmAndVerify('stop')).cmd.force,true);
       await get('[data-view=interfaces]').click();
       await get('[data-op=createTap]').click();
       await verify('createTap');
       for (const n of [7,8]) assert.equal(await get('[data-tap="'+n+'"] [data-op=removeTap]').isDisabled(),true);
       await get('[data-tap="3"] [data-op=removeTap]').click();
       assert.ok(!(await get('#confirm-body').textContent()).includes('Windows'));
-      await confirm.click();
-      assert.deepEqual((await verify('removeTap')).cmd,{op:'removeTap',number:3,revision:'tap-3',connectionId:endpoint.connectionId});
+      assert.deepEqual((await confirmAndVerify('removeTap')).cmd,{op:'removeTap',number:3,revision:'tap-3',connectionId:endpoint.connectionId});
       await get('#asm-helper').click();
       assert.equal(await get('#storage-actions').isVisible(), local);
       if (local) {
         await get('#storage-input').fill('/srv/abt-sim/target');
         await get('#storage-apply').click();
-        await confirm.click();
-        v = await verify('helperFolder');
+        v = await confirmAndVerify('helperFolder');
         assert.equal(v.cmd.mode,'pick');
         assert.equal(v.cmd.value,'/srv/abt-sim/target');
         assert.equal(v.cmd.revision,'dir-1');
         await get('#storage-default').click();
-        await confirm.click();
-        v = await verify('helperFolder');
+        v = await confirmAndVerify('helperFolder');
         assert.equal(v.cmd.mode,'default');
         assert.equal(await get('[data-op=exportRuntime]').count(),0);
         inventory.storage.busy = true;
@@ -304,7 +457,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       await verify('export');
     }
     assert.deepEqual(errors,[]);
-    console.log('OK',gui,helper,legacy ? 'legacy' : lan ? 'LAN' : 'standard');
+    console.log('OK',gui,helper,legacy ? 'legacy' : forceRemote ? 'remote' : lan ? 'LAN' : 'standard');
   } catch(e) {
     console.error(gui,helper,errors,await get('#message').textContent());
     throw e;
@@ -315,6 +468,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const browser = await chromium.launch({executablePath:process.env.ABT_TEST_BROWSER});
   try {
     await check(browser,'Linux');
+    await check(browser,'Linux','linux',false,false,true);
     await check(browser,'src');
     await check(browser,'src','linux',false,true);
     await check(browser,'Linux','windows');

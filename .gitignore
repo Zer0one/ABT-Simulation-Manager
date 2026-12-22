@@ -43,6 +43,7 @@
 !/Prove/ParitaGui/prova.js
 !/Prove/ParitaLinux/TestManager.sh
 !/Prove/ParitaLinux/TestBacnet.sh
+!/Prove/ParitaLinux/TestQemu.sh
 
 **/bin/
 **/obj/

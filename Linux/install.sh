@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.11
-digest=a3f4c9df23b6a81501d74e946ebb687bd244417ec0725aa6020d2d69d8858a62
+version=0.1.12
+digest=e56dbcff1c94403765353c2e8e3bea407656d3b0d8e5c63d1e9edd974dfc7efa
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -12,9 +12,9 @@ state=/var/lib/abt-sim
 tool=/usr/local/sbin/abt-manager
 units=/etc/systemd/system
 services=(abt-helper.service abt-gui.service)
-network_units=(abt-vm-pool.path abt-bridge.service abt-observer.service)
+network_units=(abt-vm-pool.path abt-bridge.service abt-observer.service abt-qemu.socket)
 previous_network=()
-templates=(abt-vm@.socket abt-vm@.service abt-vm-pool.service)
+templates=(abt-vm@.socket abt-vm@.service abt-vm-pool.service abt-qemu@.service)
 sockets=(abt-vm@{01..25}.socket)
 vm_dir=/run/abt-vm
 switch=0
@@ -29,8 +29,8 @@ cleanup(){
     if ((err && switch)); then
         echo "Installazione non riuscita. Ripristino dei servizi precedenti." >&2
         systemctl stop abt-gui abt-helper
-        # La 0.1.5 non conosceva i due servizi di rete. Rimuovere solo le
-        # unità appena introdotte, senza toccare la rete e i processi QEMU.
+        # Rimuovere solo le unità appena introdotte, senza toccare la rete
+        # e i processi QEMU delle AS.
         for unit in "${network_units[@]}"; do
             [[ -f $units/$unit ]] || continue
             systemctl stop "$unit"
@@ -42,6 +42,9 @@ cleanup(){
         if [[ ! -f $work/abt-vm-pool.service ]]; then
             systemctl stop abt-vm-pool.service 2>/dev/null
             rm -f -- "$units/abt-vm-pool.service"
+        fi
+        if [[ ! -f $work/abt-qemu@.service ]]; then
+            rm -f -- "$units/abt-qemu@.service"
         fi
         # Solo la prima installazione o la migrazione da 0.1.3 possono
         # aver aggiunto le socket. Quelle già esistenti non vengono fermate.
@@ -79,8 +82,7 @@ dependencies(){
         if [[ ${ID:-} == debian && ${VERSION_ID:-0} =~ ^[0-9]+$ && ${VERSION_ID:-0} -ge 13 ]]; then
             archiver=7zip
         fi
-        for p in ca-certificates curl openssl iproute2 qemu-system-arm qemu-utils \
-            zlib1g libstdc++6; do
+        for p in ca-certificates curl openssl iproute2 zlib1g libstdc++6; do
             if ! dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -qx 'install ok installed'; then
                 deps+=("$p")
             fi
@@ -97,12 +99,10 @@ dependencies(){
             apt-get install -qy --no-install-recommends "${deps[@]}" </dev/null
         fi
     fi
-    for p in curl openssl ip bridge tar sha256sum runuser useradd seq /usr/bin/7z /usr/bin/qemu-system-arm /usr/bin/qemu-img; do
+    for p in curl openssl ip bridge tar sha256sum runuser useradd seq /usr/bin/7z; do
         command -v "$p" >/dev/null || die "Prerequisito mancante: $p"
     done
     [[ -c /dev/net/tun ]] || die "Abilitare TUN/TAP sulla macchina Linux."
-    qemu-system-arm -machine help | grep -E '^virt-2\.8[[:space:]]' >/dev/null ||
-        die "Questo QEMU ARM non offre la macchina virt-2.8."
 }
 
 create_setup_unit(){
@@ -125,6 +125,39 @@ SETUP
 }
 
 create_network_units(){
+    # La gestione dei pacchetti parte solo su richiesta dell'account abt-sim.
+    # Installare il Manager non richiede né installa QEMU.
+    cat > "$units/abt-qemu.socket" <<'SOCKET'
+[Unit]
+Description=ABT Simulation Manager - canale pacchetti QEMU
+
+[Socket]
+ListenStream=/run/abt-qemu.sock
+Accept=yes
+SocketUser=abt-sim
+SocketGroup=abt-sim
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
+SOCKET
+    cat > "$units/abt-qemu@.service" <<UNIT
+[Unit]
+Description=ABT Simulation Manager - pacchetti QEMU
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+ExecStart=$app/current/qemu-packages.sh
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=420
+UMask=0022
+UNIT
+    chmod 644 "$units/abt-qemu.socket" "$units/abt-qemu@.service"
     cat > "$units/abt-vm-pool.path" <<'PATHUNIT'
 [Unit]
 Description=ABT Simulation Manager - richiesta canali VM
@@ -397,7 +430,10 @@ sockets_ready(){
 }
 
 network_ready(){
-    local socket=/run/abt-bridge/control.sock
+    local socket=/run/abt-bridge/control.sock packages=/run/abt-qemu.sock
+    systemctl is-active --quiet abt-qemu.socket &&
+    systemctl is-enabled --quiet abt-qemu.socket &&
+    [[ -S $packages && ! -L $packages && $(stat -c '%U:%G:%a' "$packages") == abt-sim:abt-sim:600 ]] &&
     systemctl is-active --quiet abt-vm-pool.path &&
     systemctl is-active --quiet abt-bridge.service &&
         systemctl is-active --quiet abt-observer.service &&
@@ -463,6 +499,8 @@ main(){
     umask 022
     exec 9>/run/abt-install.lock
     flock -n 9 || die "Installazione già in corso."
+    exec 8>/run/abt-qemu-packages.lock
+    flock -n 8 || die "Gestione dei pacchetti QEMU in corso. Riprovare al termine."
     local dest=$app/$version-${digest:0:12}
     vault_key check
     if [[ -L $app/current ]]; then
@@ -491,21 +529,28 @@ main(){
     for unit in "${services[@]}" "${network_units[@]}" "${templates[@]}"; do
         [[ ! -L $units/$unit ]] || die "Collegamento inatteso: $units/$unit"
     done
-    local marker
-    for unit in "${network_units[@]}" abt-vm-pool.service; do
+    local marker lookup
+    for unit in "${network_units[@]}" abt-vm-pool.service abt-qemu@.service; do
+        lookup=$unit
         case "$unit" in
             abt-vm-pool.path) marker='PathExists=/run/abt-bridge/sync-vm' ;;
             abt-vm-pool.service) marker='ExecStart=/usr/local/sbin/abt-manager sync-vm' ;;
+            abt-qemu.socket) marker='ListenStream=/run/abt-qemu.sock' ;;
+            abt-qemu@.service) marker="ExecStart=$app/current/qemu-packages.sh"; lookup=abt-qemu@check.service ;;
             *) marker="ExecStart=$app/current/abt-sim " ;;
         esac
         if [[ -e $units/$unit ]]; then
             [[ -n $old && -f $units/$unit ]] && grep -Fq "$marker" "$units/$unit" ||
                 die "Servizio già in uso: $unit"
-            if [[ $unit != abt-vm-pool.service ]]; then previous_network+=("$unit"); fi
-        elif [[ -n $(systemctl show -p FragmentPath --value "$unit" 2>/dev/null || :) ]]; then
+            if [[ $unit != abt-vm-pool.service && $unit != abt-qemu@.service ]]; then previous_network+=("$unit"); fi
+        elif [[ -n $(systemctl show -p FragmentPath --value "$lookup" 2>/dev/null || :) ]]; then
             die "Servizio già in uso: $unit"
         fi
     done
+    if [[ -e /run/abt-qemu.sock || -L /run/abt-qemu.sock ]]; then
+        [[ -f $units/abt-qemu.socket && -S /run/abt-qemu.sock && ! -L /run/abt-qemu.sock ]] &&
+            systemctl is-active --quiet abt-qemu.socket || die "Canale già in uso: /run/abt-qemu.sock"
+    fi
     work=$(mktemp -d /var/tmp/abt-install.XXXXXXXX)
     trap cleanup EXIT
     echo "Installazione di GUI e Helper Linux $version"
@@ -517,7 +562,7 @@ main(){
         local stage
         stage=$(mktemp -d "$app/.new.XXXXXXXX")
         tar --no-same-owner --no-same-permissions -xzf "$work/$package" -C "$stage"
-        chmod 755 "$stage" "$stage/abt-sim" "$stage/manager.sh"
+        chmod 755 "$stage" "$stage/abt-sim" "$stage/manager.sh" "$stage/qemu-packages.sh"
         mv -T "$stage" "$dest"
     fi
     service_user abt-sim "$state"
@@ -537,7 +582,8 @@ main(){
     install -d -m 750 -o root -g abt-sim "$cfg"
     credentials
     cd /
-    runuser -u abt-sim -- "$dest/abt-sim" --self-test </dev/null
+    [[ -f $dest/qemu-packages.sh && ! -L $dest/qemu-packages.sh && $(stat -c '%u:%a' "$dest/qemu-packages.sh") == 0:755 ]] ||
+        die "Verificare il servizio di gestione dei pacchetti QEMU."
     for unit in "${services[@]}" "${network_units[@]}" "${templates[@]}"; do
         [[ ! -f $units/$unit ]] || cp "$units/$unit" "$work/"
     done
@@ -566,7 +612,7 @@ main(){
     systemctl enable --now "${sockets[@]}"
     sockets_ready || die "Verifica dei canali di base abt-vm fallita."
     systemctl start "${network_units[@]}"
-    network_ready || die "Verificare abt-bridge, abt-observer e /run/abt-bridge/control.sock."
+    network_ready || die "Verificare abt-bridge, abt-observer, abt-qemu.socket e le relative socket."
     systemctl start abt-helper abt-gui
     for attempt in {1..60}; do
         if healthy 2>/dev/null; then

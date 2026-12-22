@@ -416,8 +416,23 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 }
 #key-note { grid-column:1/-1 }
 #runtime { margin-top:14px; border-top:1px solid var(--edge) }
-#runtime>div:first-child { flex:1 1 390px }
-#runtime-note { max-width:76ch; margin-top:3px }
+#runtime>div:first-child,#qemu-settings>div:first-child { flex:1 1 390px }
+#runtime-note,#qemu-note { max-width:76ch; margin-top:3px }
+.qemu-heading { padding:12px var(--pad) 8px; background:var(--shade); border-bottom:1px solid var(--edge) }
+.qemu-line {
+  display:grid; grid-template-columns:minmax(160px,1fr) minmax(150px,1fr) minmax(100px,.5fr);
+  gap:8px 16px; align-items:center; padding:14px var(--pad); border-bottom:1px solid var(--edge)
+}
+.qemu-line .actions { gap:6px }
+@container (max-width:730px) {
+  .qemu-line { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
+  .qemu-line .actions { grid-column:1/-1; justify-content:flex-start }
+  .qemu-line .actions:empty { display:none }
+  .qemu-line button { flex:1 1 auto }
+}
+@container (max-width:420px) {
+  .qemu-line { grid-template-columns:minmax(0,1fr) }
+}
 #runtime button { color:var(--hi) }
 #runtime button:disabled { color:var(--dim) }
 @container (max-width:730px) {

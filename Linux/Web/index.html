@@ -146,6 +146,7 @@
         <button type="button" aria-pressed="true" data-view="stations" aria-controls="stations">Stazioni</button>
         <button type="button" aria-pressed="false" data-view="interfaces" aria-controls="interfaces">Interfacce di rete</button>
         <button type="button" aria-pressed="false" data-view="keys" aria-controls="keys">Chiavi Siemens</button>
+        <button type="button" aria-pressed="false" id="qemu-tab" data-view="qemu" aria-controls="qemu" hidden>QEMU</button>
       </nav>
       <div id="station-filter-tools">
         <label for="station-filter">Filtro AS</label>
@@ -264,12 +265,29 @@
             <h2 id="runtime-title">Pacchetto del simulatore</h2>
             <p class="sub" id="runtime-note">Importa il pacchetto .abtruntime esportato da Windows.
               Linux usa il kernel, la base e il catalogo dei modelli. Ferma tutte le VM prima di importare.</p>
+            <p class="sub" id="runtime-result" role="status"></p>
           </div>
           <div class="actions">
             <input type="file" id="runtime-file" accept=".abtruntime" hidden>
             <button type="button" data-op="deployRuntime" aria-describedby="runtime-note" disabled>Importa simulatore</button>
           </div>
         </section>
+      </section>
+      <section id="qemu" aria-labelledby="qemu-tab" hidden>
+        <div class="bar" id="qemu-settings">
+          <div>
+            <h2>QEMU per le AS</h2>
+            <p id="qemu-package" class="sub"></p>
+            <p class="sub" id="qemu-note">APT gestisce una versione alla volta. Se compatibile, la versione installata è sempre attiva.
+              Per cambiarla ferma tutte le AS e rimuovi la versione presente.</p>
+            <p class="sub" id="qemu-progress" role="status"></p>
+            <p class="sub warn" id="qemu-issue" role="status"></p>
+          </div>
+        </div>
+        <h2 class="qemu-heading">Versione installata</h2>
+        <div id="qemu-installed"></div>
+        <h2 class="qemu-heading">Versioni disponibili</h2>
+        <div id="qemu-available"></div>
       </section>
     </main>
     <footer>
@@ -284,7 +302,7 @@
       <p class="target" id="confirm-target"></p>
       <p id="confirm-body"></p>
       <div class="actions">
-        <button value="cancel" autofocus>Annulla</button>
+        <button id="confirm-cancel" value="cancel" autofocus>Annulla</button>
         <button id="confirm" value="confirm" class="danger">Conferma</button>
       </div>
     </form>

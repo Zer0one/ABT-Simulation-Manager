@@ -59,6 +59,9 @@
   let networkSignature = null;
   let networkRevision = null;
   let keysSignature = null;
+  let qemuPending = null;
+  const qemuCommand = op => op === 'qemuInstall' || op === 'qemuRemove';
+  const qemuBusy = () => Boolean(qemuPending || data.qemu?.busy);
   const linux = () => Boolean(data.network) && (data.platform === 'linux' || data.network.bridgeConfig === true ||
     (!data.network.deviceId && data.network.deviceName === 'br-abt'));
   const windows = () => remote() && !linux() && Boolean(data.network);
@@ -89,7 +92,7 @@
   const connected = () => mode === 'up' && authorized;
   const canAct = () => connected() && !busy;
   const canBrowse = () => catalogReady && authorized && !busy;
-  const canRun = op => op === 'project' ? canBrowse() : canAct();
+  const canRun = op => op === 'project' ? canBrowse() : canAct() && !(op === 'start' && qemuBusy());
   const local = () => endpoint?.mode === 'local';
   const remote = () => endpoint?.mode === 'remote';
   const selectable = project => Boolean(project && (project.kind !== 'remote' || (local() && project.available === true)));
@@ -101,7 +104,7 @@
     b.type = 'button';
     b.dataset.op = op;
     b.dataset.blocked = String(!active);
-    b.disabled = !active || !canAct();
+    b.disabled = !active || !canRun(op);
     return b;
   }
 
@@ -152,7 +155,8 @@
 
   async function send(command, timeout = 48000) {
     const isKey = command.op === 'keyClear' || command.op === 'keySet';
-    if ((isKey || command.op === 'runtime' || command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
+    if ((isKey || command.op === 'runtime' || qemuCommand(command.op) ||
+        command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
       throw new RequestError(409, 'Operazione disponibile solo con l’Helper locale.');
     if (command.op !== 'connectionInfo' && !endpoint)
       throw new RequestError(409, 'Verifica prima la connessione all’Helper.');
@@ -196,12 +200,13 @@
     document.querySelectorAll('main [data-op], [data-pin]').forEach(item => {
       const op = item.dataset.op;
       item.disabled = !canRun(op) || item.dataset.blocked === 'true' ||
-        (op === 'deployRuntime' && (!local() || data.storage?.busy)) ||
+        (op === 'deployRuntime' && (!local() || data.storage?.busy || qemuBusy())) ||
         (op === 'createTap' && !managesTaps());
     });
     const readOnly = !canAct() || !local() || !data.image?.available;
     keyEntry.disabled = get('save-key').disabled = readOnly;
     get('clear-key').disabled = readOnly || !(data.image?.configured || data.image?.issue);
+    qemuControls();
     if (dialog.open) get('confirm').disabled = !canAct();
     networkControls();
   }
@@ -264,7 +269,7 @@
 
   // Il modulo propone una destinazione. L'intestazione indica sempre quella effettiva.
   function helperControls() {
-    const locked = !authorized || !endpoint || busy || jobs.active();
+    const locked = !authorized || !endpoint || busy || jobs.active() || Boolean(qemuPending);
     const showRemote = helperMode.value === 'remote';
     const paired = endpoint?.paired && endpoint.ip === helperIp.value.trim() &&
       endpoint.port === helperPort.valueAsNumber;
@@ -344,6 +349,8 @@
     if (endpoint?.connectionId === info.connectionId) return;
     const changed = Boolean(endpoint);
     jobs.cancelQueued();
+    qemuPending = null;
+    get('runtime-result').textContent = '';
     endpoint = info;
     const address = get('helper-address');
     address.hidden = !remote();
@@ -691,7 +698,7 @@
   get('connection-settings').addEventListener('submit', async event => {
     event.preventDefault();
     // Il server GUI è locale anche quando l'Helper scelto non risponde.
-    if (!authorized || !endpoint || busy || jobs.active()) return;
+    if (!authorized || !endpoint || busy || jobs.active() || qemuPending) return;
     const mode = helperMode.value;
     const ip = helperIp.value.trim();
     const port = helperPort.valueAsNumber;
@@ -791,6 +798,8 @@
 
   async function perform(command, progress, completed) {
     if (!canRun(command.op)) return;
+    const connectionId = endpoint?.connectionId;
+    let importedQemu;
     busy = true;
     const requestId = ++revision;
     clearTimeout(timer);
@@ -805,7 +814,10 @@
         helperView = null;
         selectView('stations');
       }
-      if (command.op === 'runtime') clearKeys();
+      if (command.op === 'runtime') {
+        clearKeys();
+        importedQemu = result?.qemu;
+      }
       if (command.op === 'network' && command.mode === 'addressAdd') bridgeIp.value = '';
       announce(completed, 'ok');
     } catch (error) {
@@ -816,6 +828,7 @@
       busy = false;
       if (revision === requestId) await refresh();
     }
+    if (importedQemu && endpoint?.connectionId === connectionId) suggestQemu(importedQemu);
   }
 
   function projectHeader() {
@@ -1104,8 +1117,9 @@
   function upload(file, runtime) {
     if (!file) return;
     if (runtime) {
-      if (!local() || !canAct() || data.storage?.busy) return;
+      if (!local() || !canAct() || data.storage?.busy || qemuBusy()) return;
       if (data.image?.available && !window.confirm('Sostituire il simulatore? Se la base cambia, dovrai configurare la chiave per la nuova immagine.')) return;
+      get('runtime-result').textContent = '';
       perform({ op: 'runtime', file }, 'Importazione del simulatore…', 'Simulatore importato.');
     } else {
       perform({ op: 'project', file }, 'Apertura archivio…', 'Archivio aperto in sola lettura.');
@@ -1583,6 +1597,150 @@
     }
   }
 
+  let qemuSignature = null;
+  const qemuName = item => [item.version && 'QEMU ' + item.version, item.label].filter(Boolean).join(' · ');
+  const qemuItem = id => data.qemu?.options?.find(item => item.id === id);
+  const qemuLocal = () => local() && linux() && Array.isArray(data.qemu?.options);
+  const qemuInstalled = config => config?.selected || config?.options?.some(item => item.installed);
+  const isInstalled = item => item.installed || item.id === data.qemu.selected;
+
+  function canApplyQemu(command) {
+    const config = data.qemu;
+    if (!qemuLocal() || !canAct() || qemuBusy() || !config.revision ||
+        config.revision !== command.revision) return false;
+    const item = qemuItem(command.deviceId);
+    if (!item) return false;
+    if (command.op === 'qemuInstall') return item.installable && !qemuInstalled(config);
+    return command.op === 'qemuRemove' && isInstalled(item) && item.removable &&
+      !jobs.active() && !data.storage?.busy && !data.stations.some(station => station.state !== 'stopped');
+  }
+
+  function qemuLine(item) {
+    const row = el('div', 'qemu-line');
+    row.dataset.qemuId = item.id;
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', qemuName(item));
+    const installed = isInstalled(item);
+    const status = box(installed ? (item.available ? state('Attiva', 'good') : state('Non compatibile', 'warn')) :
+      item.installable ? state('Disponibile') : state('Non disponibile', 'warn'));
+    if (!installed && !qemuInstalled(data.qemu) && item.id === data.qemu.recommendedId)
+      status.append(sub('Suggerita per il simulatore'));
+    if (item.reason) status.append(el('div', 'sub warn', item.reason));
+    const actions = el('div', 'actions');
+    if (installed ? item.removable : item.installable && !qemuInstalled(data.qemu)) {
+      const control = el('button', installed ? 'danger' : 'accent', installed ? 'Rimuovi' : 'Installa');
+      control.type = 'button';
+      control.dataset.qemuOp = installed ? 'qemuRemove' : 'qemuInstall';
+      actions.append(control);
+    }
+    row.append(box(el('strong', '', item.version ? 'QEMU ' + item.version : 'Versione sconosciuta'),
+      sub(item.label)), status, actions);
+    return row;
+  }
+
+  function qemuControls() {
+    const visible = qemuLocal();
+    get('qemu-tab').hidden = !visible;
+    if (!visible) {
+      qemuSignature = null;
+      if (view === 'qemu') selectView('keys');
+      return;
+    }
+    const config = data.qemu;
+    const signature = JSON.stringify([endpoint.connectionId, config.revision, config.selected,
+      config.options, config.packageVersion, config.recommendedId, config.issue]);
+    if (signature !== qemuSignature) {
+      get('qemu-package').textContent = config.packageVersion ? 'Versione nel pacchetto · QEMU ' + config.packageVersion : '';
+      get('qemu-issue').textContent = config.issue || '';
+      const installed = [], available = [];
+      for (const item of config.options)
+        (isInstalled(item) ? installed : available).push(qemuLine(item));
+      get('qemu-installed').replaceChildren(...(installed.length ? installed : [empty('Nessuna versione installata.')]));
+      get('qemu-available').replaceChildren(...(available.length ? available : [empty('Nessuna versione disponibile.')]));
+      qemuSignature = signature;
+    }
+    const progress = qemuPending?.progress || (config.busy ? 'Operazione APT in corso sull’Helper…' : '');
+    if (get('qemu-progress').textContent !== progress) get('qemu-progress').textContent = progress;
+    get('qemu').querySelectorAll('[data-qemu-op]').forEach(control => {
+      control.disabled = !canApplyQemu(qemuRequest(control));
+    });
+  }
+
+  function runtimeResult(message, level = 'ok') {
+    const result = 'VM importate. ' + message;
+    get('runtime-result').textContent = result;
+    get('runtime-result').classList.toggle('warn', level === 'error');
+    announce(result, level);
+  }
+
+  // Il pacchetto è già stato importato. QEMU presente, anche incompatibile, non viene sostituita.
+  function suggestQemu(imported) {
+    if (qemuInstalled(imported) || qemuInstalled(data.qemu) || !imported.packageVersion) return;
+    const id = imported.recommendedId;
+    const item = id && qemuItem(id);
+    const command = { op: 'qemuInstall', deviceId: id, revision: imported.revision };
+    if (!item || !canApplyQemu(command) || data.qemu.recommendedId !== id) {
+      const reason = item?.reason || imported.issue || (!id ? 'Nessuna versione compatibile disponibile.' :
+        'La versione suggerita non è disponibile al momento.');
+      return runtimeResult(reason + ' Verifica la scheda QEMU.', 'error');
+    }
+    const normalize = version => String(version).replace(/(\.0)+$/, '');
+    const exact = normalize(item.version) === normalize(imported.packageVersion);
+    const description = 'Il pacchetto indica QEMU ' + imported.packageVersion + '. ' +
+      (exact ? 'La versione corrispondente è ' : 'La versione disponibile più vicina è ') + qemuName(item) + '. ' +
+      'APT allinea anche qemu-utils e qemu-system-common alla versione scelta, anche se precedente. Con Solo VM i pacchetti rimangono invariati.';
+    ask(command, qemuName(item), 'VM importate. Installare QEMU?', description,
+      'Installa QEMU', qemuSignature, true);
+  }
+
+  // APT può richiedere minuti. L'inventario e le spie continuano ad aggiornarsi.
+  async function applyQemu(command, imported = false) {
+    if (!canApplyQemu(command)) return;
+    const label = qemuName(qemuItem(command.deviceId));
+    const remove = command.op === 'qemuRemove';
+    const pending = { progress: (remove ? 'Rimozione' : 'Download e installazione') + ' di ' + label + '…' };
+    qemuPending = pending;
+    synchronizeControls();
+    announce(pending.progress);
+    try {
+      await send(command, 900000);
+      if (qemuPending !== pending) return;
+      const message = (remove ? 'Rimozione completata · ' : 'Installazione completata · ') + label + '.';
+      if (imported) runtimeResult(message);
+      else announce(message, 'ok');
+    } catch (error) {
+      if (qemuPending !== pending) return;
+      if (error.status === 401) failed(error);
+      if (imported) runtimeResult(error.message + ' Puoi riprovare dalla scheda QEMU.', 'error');
+      else announce(error.message, 'error');
+    } finally {
+      if (qemuPending === pending && canAct()) await refresh();
+      if (qemuPending === pending) {
+        qemuPending = null;
+        synchronizeControls();
+      }
+    }
+  }
+
+  function qemuRequest(control) {
+    const deviceId = control.closest('[data-qemu-id]').dataset.qemuId;
+    return { op: control.dataset.qemuOp, deviceId, revision: data.qemu.revision };
+  }
+
+  get('qemu').addEventListener('click', event => {
+    const trigger = event.target.closest('[data-qemu-op]');
+    if (!trigger || trigger.disabled || !qemuLocal()) return;
+    const command = qemuRequest(trigger);
+    if (!canApplyQemu(command)) return;
+    const label = qemuName(qemuItem(command.deviceId));
+    if (command.op === 'qemuRemove') return ask(command, label, 'Rimuovere QEMU con APT?',
+      'Verrà rimosso qemu-system-arm. Le dipendenze condivise, le VM importate e i dischi delle AS resteranno salvati. Per avviare le AS dovrai reinstallare QEMU.',
+      'Rimuovi', qemuSignature);
+    ask(command, label, 'Installare QEMU con APT?',
+      'APT installerà QEMU e allineerà qemu-utils e qemu-system-common alla versione scelta, anche se precedente. Durante l’installazione non potrai avviare AS.',
+      'Installa', qemuSignature);
+  });
+
   function clearKeys() {
     keyEntry.value = '';
     get('image-name').textContent = '';
@@ -1683,6 +1841,7 @@
       stations: 'Passa sul nome della AS per vedere IP di progetto, IP attuale, Device Instance, seriale e MAC. Assign e Load restano in ABT Site.',
       interfaces: windows() ? 'Ogni TAP fissa è riservata a una AS. Più AS possono condividere Npcap.' :
         'Una TAP fissa rimane riservata anche quando la AS è ferma.',
+      qemu: 'Durante le operazioni APT non è possibile avviare AS.',
       keys: remote() ? 'Chiavi e pacchetto del simulatore sono disponibili solo in modalità Locale.' :
         'Premi Invio o Applica per configurare la chiave di tutti i modelli collegati.'
     };
@@ -1691,7 +1850,7 @@
 
   // La conferma è vincolata allo stesso oggetto e allo stesso stato mostrati.
   function confirmationSignature(station, op) {
-    const network = op === 'start' && [data.network?.revision, data.network?.deviceId,
+    const network = op === 'start' && [qemuBusy(), data.network?.revision, data.network?.deviceId,
       deviceName(), selectedDevice()?.up, data.network?.issue];
     return JSON.stringify([stationSnapshot(station), network]);
   }
@@ -1699,6 +1858,7 @@
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
+    if (qemuCommand(command.op)) return signature === qemuSignature && canApplyQemu(command);
     if (command.op === 'helperFolder')
       return canEditStorage() && endpoint.connectionId === signature && command.revision === data.storage.revision;
     if (command.op === 'network') {
@@ -1718,12 +1878,14 @@
       target && !jobs.blocked(target) && signature === confirmationSignature(target, command.op);
   }
 
-  function ask(command, target, title, description, confirmLabel, signature) {
+  function ask(command, target, title, description, confirmLabel, signature, imported = false) {
     if (dialog.open || !canAct()) return;
-    confirmation = { command, signature };
+    confirmation = { command, signature, imported };
     get('confirm-title').textContent = title;
     get('confirm-target').textContent = remote() ? target + ' · Helper ' + endpoint.ip + ':' + endpoint.port : target;
     get('confirm-body').textContent = description;
+    get('confirm-cancel').textContent = imported ? 'Solo VM' : 'Annulla';
+    get('confirm').className = command.op === 'qemuInstall' ? 'accent' : 'danger';
     get('confirm').textContent = confirmLabel;
     get('confirm').disabled = false;
     dialog.returnValue = '';
@@ -1734,7 +1896,9 @@
     const approved = dialog.returnValue === 'confirm' && stillValid();
     const previous = confirmation;
     confirmation = null;
-    if (approved) execute(previous.command);
+    if (approved && qemuCommand(previous.command.op)) applyQemu(previous.command, previous.imported);
+    else if (approved) execute(previous.command);
+    else if (previous?.imported && connected()) runtimeResult('Nessuna modifica a QEMU.');
     else if (connected()) announce('Operazione annullata.');
   });
 
@@ -1774,7 +1938,7 @@
   }
 
   function stationCommand(op, station) {
-    if (!station || jobs.blocked(station) || !selectable(currentProject()) || !canAct()) return;
+    if (!station || jobs.blocked(station) || !selectable(currentProject()) || !canRun(op)) return;
     if (station.state === 'fault' && op !== 'stop') return;
     if (station.recovery && ['start', 'reset', 'export', 'import'].includes(op)) return;
     const command = { op, projectId: data.projectId, stationId: station.id, revision: station.revision };

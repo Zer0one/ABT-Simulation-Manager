@@ -84,6 +84,12 @@ internal sealed class Gui : IDisposable
             if(req.Path=="/runtime"&&!link.IsLocal)return LocalOnly();
             return await Upload(ctx,req.Path=="/project");
         }
+        if(cmd.Op is "qemuInstall" or "qemuRemove"){
+            if(!link.IsLocal)return LocalOnly();
+            var pending=Send(new(cmd.Op,DeviceId:cmd.DeviceId,Revision:cmd.Revision));
+            lease.Forward(true);
+            return await pending;
+        }
         if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear" or "helperFolder")
             return link.IsLocal ? await Send(cmd with {ConnectionId=null}) : LocalOnly();
         if(cmd.Op is "network" or "createTap" or "removeTap"){
