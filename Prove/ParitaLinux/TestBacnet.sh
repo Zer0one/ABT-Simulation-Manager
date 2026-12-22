@@ -77,22 +77,34 @@ index=socket.if_nametoindex(tap)
 sh('bridge','fdb','replace',mac,'dev',tap,'master','static')
 def neighbor(addr,m=mac):ip('neigh replace '+addr+' lladdr '+m+' nud permanent dev '+bridge)
 for addr in (dhcp,auto):neighbor(addr)
-# Emulazione di una AS nella sola TAP. Risponde esclusivamente a ReadProperty
-# Object_Identifier e lascia volutamente senza risposta l'indirizzo Auto-IP.
+# Emulazione di una AS nella sola TAP. L'Auto-IP non risponde. I due seriali
+# sono indipendenti dal MAC e obbligano a rileggere il valore dopo Assign.
 answers={dhcp:4194303}
+serials={4194303:'QA-PRE-ASSIGN',900001:'QA-POST-ASSIGN'}
 queries=[]
+serialQueries=[]
 def guest():
  while True:
   packet=os.read(fd,65536)
   if len(packet)<59 or packet[12:15]!=b'\x08\x00\x45' or packet[23]!=17:continue
   addr=socket.inet_ntoa(packet[30:34])
-  q=packet[42:59]
-  if packet[36:40]!=b'\xba\xc0\x00\x19' or q[9:11]!=b'\x0c\x0c' or q[-2:]!=b'\x19\x4b':continue
-  queries.append(addr)
+  if packet[36:38]!=b'\xba\xc0' or packet[38:40] not in (b'\x00\x19',b'\x00\x1a'):continue
+  q=packet[42:42+packet[39]-8]
+  if q[9:11]!=b'\x0c\x0c':continue
+  if q[15:]==b'\x19\x4b':queries.append(addr)
+  elif q[15:]==b'\x1a\x01\x74':
+   serialQueries.append((addr,struct.unpack('!I',q[11:15])[0] & 4194303))
+  else:continue
   instance=answers.get(addr)
   if instance is None:continue
   oid=struct.pack('!I',(8<<22)|instance)
-  reply=bytes.fromhex('810a0017010030')+q[8:11]+oid+bytes.fromhex('194b3ec4')+oid+b'\x3f'
+  if q[15:]==b'\x19\x4b':
+   reply=bytes.fromhex('810a0017010030')+q[8:11]+oid+bytes.fromhex('194b3ec4')+oid+b'\x3f'
+  else:
+   if q[11:15]!=oid:continue
+   value=b'\x00'+serials[instance].encode('ascii')
+   ack=bytes.fromhex('010030')+q[8:]+bytes([0x3e,0x75,len(value)])+value+b'\x3f'
+   reply=b'\x81\x0a'+struct.pack('!H',4+len(ack))+ack
   udp=packet[36:38]+packet[34:36]+struct.pack('!HH',len(reply)+8,0)+reply
   h=struct.pack('!BBHHHBBH',69,0,20+len(udp),0,0,64,17,0)+packet[30:34]+packet[26:30]
   ck=sum(struct.unpack('!10H',h))
@@ -120,17 +132,20 @@ def check(observed,hint,state,expected):
  owner=hashlib.sha256((ident+'/'+token).encode()).hexdigest().upper()
  obs=dict(owner=owner,mac=mac,ip=observed,index=index,primaryHint=hint,dhcp=False)
  start=len(queries)
+ serialStart=len(serialQueries)
+ instance=answers[expected]
  until=time.monotonic()+13
  while time.monotonic()<until:
   obs['at']=int(time.monotonic()*1000)-100
   write('/run/abt-observer/'+tap+'.json',json.dumps(obs))
   row=status()
   assert row['state']=='running',row
-  if len(queries)>start and row['bacnet']==state and row['currentIp']==expected:
-   print('OK',observed,'->',expected,state,flush=True)
+  if (len(queries)>start and row['bacnet']==state and row['currentIp']==expected
+      and (expected,instance) in serialQueries[serialStart:] and row.get('serialNumber')==serials[instance]):
+   print('OK',observed,'->',expected,state,'Serial_Number',instance,row['serialNumber'],flush=True)
    return
   time.sleep(.25)
- raise AssertionError((row['bacnet'],row['bacnetDetail'],queries[start:]))
+ raise AssertionError((row['bacnet'],row['bacnetDetail'],queries[start:],row.get('serialNumber'),serialQueries[serialStart:]))
 # Le due righe ARP primarie rendono indispensabile il suggerimento della
 # sessione. Alla seconda esecuzione resta solo il candidato ARP univoco.
 neighbor('192.0.2.21')
@@ -178,11 +193,13 @@ check(assigned,dhcp,'online',assigned)
 neighbor(assigned,'02:00:00:00:00:0b')
 restart()
 count=len(queries)
+serialCount=len(serialQueries)
 for i in range(10):
  row=status()
  assert row['bacnet'] not in ('online','unassigned','busy'),row
  time.sleep(.25)
 assert assigned not in queries[count:]
+assert not serialQueries[serialCount:]
 print('OK conflitto ARP respinto')
 helper.terminate();helper.wait(10)
 PY

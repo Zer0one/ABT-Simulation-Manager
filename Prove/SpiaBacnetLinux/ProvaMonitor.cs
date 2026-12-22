@@ -99,7 +99,8 @@ internal static class ProvaMonitor
         var pending=new TaskCompletionSource<BacnetMonitor.Sample>(TaskCreationOptions.RunContinuationsAsynchronously);
         string reply="offline";
         using var monitor=new BacnetMonitor(()=>now,(_,_,cancel)=>now==0?pending.Task.WaitAsync(cancel):
-            Task.FromResult(new BacnetMonitor.Sample(now,new(reply,reply,"192.0.2.11",reply=="online"?"test":null))));
+            Task.FromResult(new BacnetMonitor.Sample(now,new(reply,reply,"192.0.2.11",
+                reply switch {"online"=>"test","unassigned"=>"pre",_=>null}),reply is "online" or "unassigned")));
         var station=new Station("Dev_QA","AS900001","PXC7.E400L",900001,"192.0.2.10");
         BacnetMonitor.Indicator Read(string state="running")=>monitor.Read(Local.Hash("QA"),state,"token",tap,"br-abt",station);
         Local.Require(Read("stopped").State=="off"&&Read().State=="starting","Read bloccante o stato iniziale errato");
@@ -111,7 +112,9 @@ internal static class ProvaMonitor
         }
         now=300001;WaitFor("offline");
         reply="unassigned";now+=5000;WaitFor("unassigned");
+        Local.Require(Read().SerialNumber=="pre","Manca il seriale BACnet prima di Assign");
         reply="busy";now+=5000;WaitFor("busy");
+        Local.Require(Read().SerialNumber=="pre","Seriale perso dopo Device Busy");
         reply="online";now+=5000;WaitFor("online");
         Local.Require(Read().SerialNumber=="test"&&Read().CurrentIp!=station.Ip,"Seriale o IP della AS");
         reply="offline";now+=5000;WaitFor("offline");

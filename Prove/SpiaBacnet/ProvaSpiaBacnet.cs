@@ -85,6 +85,11 @@ internal static class ProvaSpiaBacnet
             var lamp=BacnetWatch.ClassifyReply(reply,request??query,peer??target,"br-abt");
             if(lamp.State!=state||state=="unassigned"&&(!lamp.Detail.Contains("4194303")||!lamp.Detail.Contains("Assign")))
                 throw new InvalidOperationException($"Pre-Assign {checks}: atteso {state}, ricevuto {lamp.State}");
+            int? expectedInstance=state switch {
+                "online"=>project.Instance,"unassigned"=>BacnetWatch.Wildcard,_=>(int?)null
+            };
+            if(default(BacnetWatch.SerialCheck).InstanceFor(peer??target,lamp.State)!=expectedInstance)
+                throw new InvalidOperationException("Istanza errata per Serial_Number, stato "+state);
             checks++;
         }
         Check(factory,"unassigned");
@@ -143,6 +148,25 @@ internal static class ProvaSpiaBacnet
 
         var risposta=Ack(0,"TEST000001"u8.ToArray());
         Verifica("seriale AS900001",risposta,"TEST000001");
+        var factory=BacnetWatch.SerialRequest(BacnetWatch.Wildcard,0x2a);
+        var before=(byte[])risposta.Clone();
+        Convert.FromHexString("023FFFFF").CopyTo(before,10);
+        if(!factory.SequenceEqual(Convert.FromHexString("810A0012010400052A0C0C023FFFFF1A0174")) ||
+            BacnetWatch.ParseSerial(before,factory)!="TEST000001" ||
+            BacnetWatch.ParseSerial(risposta,factory)!=null || BacnetWatch.ParseSerial(before,richiesta)!=null)
+            throw new InvalidOperationException("Seriale scambiato tra istanza di fabbrica e progetto");
+        var peer=new BacnetWatch.Target("prova","tap","192.0.2.10",900001,47808,"02:00:00:00:00:01",true,true);
+        var failed=BacnetWatch.SerialCheck.After("unassigned",null,1000);
+        var read=BacnetWatch.SerialCheck.After("unassigned","TEST000001",1000);
+        if(failed.At(60999).InstanceFor(peer,"unassigned")!=null ||
+            failed.At(61000).InstanceFor(peer,"unassigned")!=BacnetWatch.Wildcard ||
+            failed.At(1001).InstanceFor(peer,"online")!=peer.Instance ||
+            read.At(62000).InstanceFor(peer,"unassigned")!=null ||
+            read.At(1001).InstanceFor(peer,"online")!=peer.Instance ||
+            default(BacnetWatch.SerialCheck).InstanceFor(peer with{Observed=false},"unassigned")!=null ||
+            default(BacnetWatch.SerialCheck).InstanceFor(peer with{GuestMac=null},"unassigned")!=null)
+            throw new InvalidOperationException("Tempi di rilettura o attribuzione del seriale non validi");
+        Console.WriteLine("OK  Seriale pre-Assign, rifiuto ACK incrociati, attesa dopo errore e rilettura dopo Assign");
         Verifica("tag corto",Ack(0,[0x41,0x31]),"A1");
         Verifica("UTF-8",Ack(0,"AS-È12"u8.ToArray()),"AS-È12");
         Verifica("Latin-1",Ack(5,[0x41,0x53,0x2d,0xc8,0x31,0x32]),"AS-È12");

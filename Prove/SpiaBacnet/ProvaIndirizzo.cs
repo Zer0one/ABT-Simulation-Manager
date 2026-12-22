@@ -51,15 +51,19 @@ internal static class ProvaIndirizzo
         TapRow? link=npcap?null:new TapRow(1,"ABTSimTAP01","used",null,null,null,false,"");
         var station=new Station("Test","Test","Test",900001,Assigned);
         var calls=new ConcurrentQueue<BacnetWatch.Target>();
+        var reads=new ConcurrentQueue<int>();
         long now=0;
         string? hint=null;
         string? responds=Dhcp;
         string reply="unassigned";
-        Task<BacnetWatch.Sample> Probe(BacnetWatch.Target target,bool serial,CancellationToken cancel)
+        Task<BacnetWatch.Sample> Probe(BacnetWatch.Target target,BacnetWatch.SerialCheck serial,CancellationToken cancel)
         {
             calls.Enqueue(target);
             var state=target.Ip==responds?reply:"offline";
-            return Task.FromResult(new BacnetWatch.Sample(now,new(state,state+" "+target.Ip)));
+            int? instance=serial.InstanceFor(target,state);
+            if(instance.HasValue)reads.Enqueue(instance.Value);
+            return Task.FromResult(new BacnetWatch.Sample(now,new(state,state+" "+target.Ip),
+                instance==null?null:"QA-"+instance,instance!=null));
         }
         using var watch=new BacnetWatch(()=>now,Probe,(_,_)=>hint);
         string? current=null;
@@ -77,8 +81,17 @@ internal static class ProvaIndirizzo
         }
 
         Expect(Dhcp,"unassigned",Dhcp,Dhcp);
+        Check(vm.SerialNumber=="QA-4194303","Seriale pre-Assign non memorizzato");
         Expect(Auto,"unassigned",Dhcp,Dhcp);
         Expect(null,"unassigned",Dhcp,Dhcp);
+        Check(reads.SequenceEqual([BacnetWatch.Wildcard]),"Seriale riletto a ogni verifica");
+        reply="online";
+        Expect(Dhcp,"online",Dhcp,Dhcp);
+        Check(vm.SerialNumber=="QA-900001"&&reads.SequenceEqual([BacnetWatch.Wildcard,900001]),
+            "Mancata rilettura dopo Assign a IP invariato");
+        reply="unassigned";
+        Expect(Dhcp,"unassigned",Dhcp,Dhcp);
+        Check(vm.SerialNumber=="QA-4194303","Mancata rilettura dopo Clear Device");
         responds=Assigned;reply="online";
         Expect(Assigned,"online",Assigned,Assigned);
         Expect(Auto,"online",Assigned,Assigned);

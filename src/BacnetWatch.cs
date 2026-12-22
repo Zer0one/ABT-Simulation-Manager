@@ -27,6 +27,20 @@ internal sealed class BacnetWatch : IDisposable
         // al MAC della VM. L'istanza attesa resta sempre quella di progetto.
         internal int RequestInstance=>Observed && !string.IsNullOrEmpty(GuestMac) ? Wildcard : Instance;
     }
+
+    // Il risultato vale solo per l'identità appena confermata. Dopo Assign o
+    // Clear Device si rilegge subito, anche se IP e sessione non sono cambiati.
+    internal readonly record struct SerialCheck(string? SkipState,long RetryAt)
+    {
+        internal static SerialCheck After(string state,string? number,long now) =>
+            new(state,string.IsNullOrEmpty(number)?now+60000:long.MaxValue);
+        internal SerialCheck At(long now)=>now>=RetryAt?default:this;
+        internal int? InstanceFor(Target target,string state) => state==SkipState ? null : state switch {
+            "unassigned" when target.RequestInstance==Wildcard => Wildcard,
+            "online" => target.Instance,
+            _ => null
+        };
+    }
 #if !ABT_LINUX
     internal sealed record Sample(long At, Lamp Outcome,string? SerialNumber=null,bool SerialTried=false,string? Address=null)
     {
@@ -40,7 +54,8 @@ internal sealed class BacnetWatch : IDisposable
         internal Task<Sample>? Pending;
         internal Sample? Last;
         internal string? Observed, Confirmed;
-        internal long Next, NextSerial;
+        internal long Next;
+        internal SerialCheck Serial;
         internal bool Answered;
     }
 
@@ -51,10 +66,10 @@ internal sealed class BacnetWatch : IDisposable
     static readonly Lamp Paused = new("paused","VM in pausa. Verifica BACnet sospesa.");
     static Lamp Unknown(string detail) => new("unavailable", detail);
     readonly Func<long> clock;
-    readonly Func<Target,bool,CancellationToken,Task<Sample>> query;
+    readonly Func<Target,SerialCheck,CancellationToken,Task<Sample>> query;
     readonly Func<string,string,string?> neighbor;
 
-    internal BacnetWatch(Func<long>? clock=null,Func<Target,bool,CancellationToken,Task<Sample>>? query=null,
+    internal BacnetWatch(Func<long>? clock=null,Func<Target,SerialCheck,CancellationToken,Task<Sample>>? query=null,
         Func<string,string,string?>? neighbor=null)
     {
         this.clock=clock??(()=>Environment.TickCount64);
@@ -121,26 +136,30 @@ internal sealed class BacnetWatch : IDisposable
         }
         item.Observed=observedIp;
         long now = clock();
-        if (item.Pending is {IsCompleted:true} done) {
+        var done=item.Pending is {IsCompleted:true} task ? task : null;
+        if (done!=null) {
             item.Pending = null;
             item.Last = done.IsCompletedSuccessfully ? done.Result : null;
-            if (item.Last is {Responded:true}) item.Answered=true;
-            if (item.Last is {Outcome.State:"online" or "unassigned"} answer && Primary(answer.Address))
-                item.Confirmed=answer.Address;
-            if (item.Last?.Outcome.State == "online"){
-                if(item.Last.SerialNumber!=null)vm.SerialNumber=item.Last.SerialNumber;
-                else if(item.Last.SerialTried)item.NextSerial=now+60000;
-            }
         }
-        // Scartare anche l'esito tardivo di un Auto-IP già cambiato.
-        if(item.Last is {Address:{ } ip} && !Primary(ip) && ip!=(observedIp??target.Ip)){
+        // Una risposta tardiva non può aggiornare il seriale dopo un cambio IP.
+        if(item.Last is {Address:{ } addr} && (Primary(observedIp) ? addr!=observedIp :
+            !Primary(addr) && addr!=(observedIp??target.Ip))){
             item.Last=null;
             item.Next=0;
+        }
+        if(done!=null){
+            if (item.Last is {Responded:true}) item.Answered=true;
+            if (item.Last is {Outcome.State:"online" or "unassigned"} answer){
+                if(Primary(answer.Address))item.Confirmed=answer.Address;
+                if(answer.SerialNumber is {Length:>0} value)vm.SerialNumber=value;
+                if(answer.SerialTried)
+                    item.Serial=SerialCheck.After(answer.Outcome.State,answer.SerialNumber,now);
+            }
         }
         if (item.Pending == null && now >= item.Next) {
             item.Next = now + PeriodMs;
             var cancel = item.Stop.Token;
-            bool readSerial=vm.SerialNumber==null&&now>=item.NextSerial;
+            var readSerial=item.Serial.At(now);
             var confirmed=item.Confirmed;
             var hint=vm.Npcap?vm.PrimaryHint:null;
             item.Pending = Task.Run(() => Poll(target,observedIp,confirmed,hint,readSerial,cancel),cancel);
@@ -159,7 +178,7 @@ internal sealed class BacnetWatch : IDisposable
         ip.AddressFamily==AddressFamily.InterNetwork && ip.GetAddressBytes()[0] is >0 and <224 and not 127 &&
         !value.StartsWith("169.254.",StringComparison.Ordinal);
 
-    async Task<Sample> Poll(Target project,string? observed,string? confirmed,string? hint,bool serial,CancellationToken cancel)
+    async Task<Sample> Poll(Target project,string? observed,string? confirmed,string? hint,SerialCheck serial,CancellationToken cancel)
     {
         async Task<Sample> Check(string ip,bool attributed=true)
         {
@@ -299,25 +318,30 @@ internal sealed class BacnetWatch : IDisposable
         return Silent(target);
     }
 
-#if !ABT_LINUX
-    static async Task<string?> ReadSerial(Socket socket,Target target,int index,IPAddress ip,
-        byte invoke,CancellationToken cancel)
+    // Sullo stesso socket unicast usato per Object_Identifier. Un duplicato
+    // della prima risposta non deve consumare il tentativo per Serial_Number.
+    internal static async Task<string?> ReadSerial(Socket socket,int instance,byte invoke,CancellationToken cancel)
     {
         try{
-            var query=SerialRequest(target.Instance,invoke);
+            var query=SerialRequest(instance,invoke);
             using var timeout=CancellationTokenSource.CreateLinkedTokenSource(cancel);
             timeout.CancelAfter(900);
+            timeout.Token.ThrowIfCancellationRequested();
             await socket.SendAsync(query,SocketFlags.None,timeout.Token);
             var buffer=new byte[512];
-            int length=await socket.ReceiveAsync(buffer,SocketFlags.None,timeout.Token);
-            if(target.GuestMac!=null&&!MatchesGuest(index,ip,target.GuestMac))return null;
-            return ParseSerial(buffer.AsSpan(0,length),query);
+            while(true){
+                timeout.Token.ThrowIfCancellationRequested();
+                int length=await socket.ReceiveAsync(buffer,SocketFlags.None,timeout.Token);
+                if(length<8||buffer[7]!=invoke)continue;
+                return ParseSerial(buffer.AsSpan(0,length),query);
+            }
         }catch(Exception e) when(e is OperationCanceledException or SocketException or ObjectDisposedException){
             return null;
         }
     }
 
-    static async Task<Sample> Probe(Target target, bool readSerial,CancellationToken cancel)
+#if !ABT_LINUX
+    static async Task<Sample> Probe(Target target, SerialCheck readSerial,CancellationToken cancel)
     {
         static Sample Result(Lamp lamp) => new(Environment.TickCount64,lamp);
         static Sample Unavailable(string detail) => Result(Unknown(detail));
@@ -362,9 +386,10 @@ internal sealed class BacnetWatch : IDisposable
             if (target.GuestMac != null && !MatchesGuest(index, ip, target.GuestMac))
                 return Unavailable("La risposta non è attribuibile al MAC della AS simulata su "+nic.Name+".");
             var lamp=ClassifyReply(reply.AsSpan(0,count),request,target,nic.Name);
-            if(!readSerial||lamp.State!="online")return Result(lamp);
+            if(readSerial.InstanceFor(target,lamp.State) is not int instance)return Result(lamp);
             // La lettura opzionale non decide mai il colore della spia.
-            var serial=await ReadSerial(socket,target,index,ip,unchecked((byte)(request[8]+1)),cancel);
+            var serial=await ReadSerial(socket,instance,unchecked((byte)(request[8]+1)),cancel);
+            if(serial!=null && target.GuestMac!=null && !MatchesGuest(index,ip,target.GuestMac))serial=null;
             return new(Environment.TickCount64,lamp,serial,SerialTried:true);
         }
         catch (OperationCanceledException) { return Result(Silent(target)); }

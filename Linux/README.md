@@ -1,12 +1,12 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.10** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e usa il QEMU ARM della distribuzione. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.19**.
+**Linux 0.1.11** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e usa il QEMU ARM della distribuzione. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.20**.
 
 Quando avvii o fermi una AS, la sua riga indica l’operazione in corso. Puoi usare il filtro, cambiare pagina, controllare le spie e comandare altre AS. L’Helper rifiuta un secondo comando sulla stessa AS anche se arriva da un’altra GUI.
 
 Ogni scheda del browser invia fino a quattro comandi contemporaneamente. Gli altri mostrano **In attesa…** per lasciare spazio agli aggiornamenti di stato. Cambiando progetto vengono annullati solo i comandi ancora in coda. Per cambiare Helper attendi la conclusione dei comandi inviati.
 
-Nel riquadro della stazione il seriale iniziale deriva dal MAC della VM, anche a VM ferma. La regola è stata verificata su PXC7.E400L. Appena la AS comunica il seriale via BACnet, quel valore ha la precedenza per la sessione, anche durante una pausa.
+Il riquadro della stazione mostra subito il MAC della VM e un seriale calcolato anche a VM ferma. La regola iniziale è stata verificata su PXC7.E400L. Appena la AS risponde, l’Helper legge il seriale via BACnet anche prima di **Assign** e lo legge di nuovo quando riconosce l’istanza di progetto. Il valore comunicato dalla AS ha la precedenza per la sessione, anche in pausa. La spia continua a indicare se la AS è ancora da assegnare.
 
 ## Installare o aggiornare
 

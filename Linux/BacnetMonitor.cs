@@ -21,7 +21,8 @@ internal sealed class BacnetMonitor : IDisposable
         internal readonly CancellationTokenSource Stop=new();
         internal Task<Sample>? Pending;
         internal Sample? Last;
-        internal long Next,NextSerial;
+        internal long Next;
+        internal BacnetWatch.SerialCheck Serial;
         internal bool Answered;
     }
     readonly Dictionary<string,Watch> watches=new();
@@ -30,9 +31,9 @@ internal sealed class BacnetMonitor : IDisposable
     readonly Dictionary<string,(string Token,string Number)> serials=new();
     const int Period=5000, Lifetime=12000, Startup=300000;
     readonly Func<long> clock;
-    readonly Func<Target,bool,CancellationToken,Task<Sample>> query;
+    readonly Func<Target,BacnetWatch.SerialCheck,CancellationToken,Task<Sample>> query;
 
-    internal BacnetMonitor(Func<long>? clock=null,Func<Target,bool,CancellationToken,Task<Sample>>? probe=null)
+    internal BacnetMonitor(Func<long>? clock=null,Func<Target,BacnetWatch.SerialCheck,CancellationToken,Task<Sample>>? probe=null)
     {
         this.clock=clock??(()=>Environment.TickCount64);
         query=probe??Probe;
@@ -82,18 +83,19 @@ internal sealed class BacnetMonitor : IDisposable
             item.Pending=null;
             item.Last=done.IsCompletedSuccessfully?done.Result:null;
             if(item.Last?.Lamp.State is "online" or "unassigned" or "busy")item.Answered=true;
-            if(item.Last?.Lamp.State=="online"){
+            if(item.Last?.Lamp.State is "online" or "unassigned"){
                 if(item.Last.Lamp.SerialNumber is {Length:>0} value){
                     number=value;
                     serials[id]=(token,value);
                 }
-                else if(item.Last.SerialTried)item.NextSerial=now+60000;
+                if(item.Last.SerialTried)
+                    item.Serial=BacnetWatch.SerialCheck.After(item.Last.Lamp.State,item.Last.Lamp.SerialNumber,now);
             }
         }
         if(item.Pending==null&&now>=item.Next){
             item.Next=now+Period;
             var cancel=item.Stop.Token;
-            bool serial=number==null&&now>=item.NextSerial;
+            var serial=item.Serial.At(now);
             item.Pending=Task.Run(()=>query(target,serial,cancel),cancel);
         }
         var last=item.Last;
@@ -245,7 +247,7 @@ internal sealed class BacnetMonitor : IDisposable
         return response[..n];
     }
 
-    static async Task<Sample> Probe(Target target,bool serial,CancellationToken cancel)
+    static async Task<Sample> Probe(Target target,BacnetWatch.SerialCheck serial,CancellationToken cancel)
     {
         Sample Result(string state,string detail)=>new(Environment.TickCount64,new(state,detail));
         try{
@@ -273,7 +275,7 @@ internal sealed class BacnetMonitor : IDisposable
         }
     }
 
-    static async Task<Sample> Query(Target target,int index,IPAddress ip,bool serial,CancellationToken cancel)
+    static async Task<Sample> Query(Target target,int index,IPAddress ip,BacnetWatch.SerialCheck serial,CancellationToken cancel)
     {
         string actual=ip.ToString();
         Sample Result(string state,string detail,string? number=null,bool attempted=false)=>
@@ -291,12 +293,11 @@ internal sealed class BacnetMonitor : IDisposable
             var response=await Exchange(socket,request,1800,cancel);
             if(!SameGuest(target,index,ip,true))return Result("unavailable","Risposta non attribuibile alla AS sulla TAP.");
             var lamp=BacnetWatch.ClassifyReply(response,request,peer,target.Bridge);
-            if(lamp.State!="online"||!serial)return Result(lamp.State,lamp.Detail);
+            if(serial.InstanceFor(peer,lamp.State) is not int instance)return Result(lamp.State,lamp.Detail);
             string? number=null;
             try{
-                var query=BacnetWatch.SerialRequest(peer.Instance,unchecked((byte)(invoke+1)));
-                var value=await Exchange(socket,query,900,cancel);
-                if(SameGuest(target,index,ip,true))number=BacnetWatch.ParseSerial(value,query);
+                var value=await BacnetWatch.ReadSerial(socket,instance,unchecked((byte)(invoke+1)),cancel);
+                if(value!=null && SameGuest(target,index,ip,true))number=value;
             }catch(Exception e) when(e is IOException or SocketException or OperationCanceledException or UnauthorizedAccessException){}
             return Result(lamp.State,lamp.Detail,number,true);
         }catch(Exception e) when(e is OperationCanceledException ||
