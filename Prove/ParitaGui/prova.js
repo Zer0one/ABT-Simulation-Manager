@@ -169,8 +169,36 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     await chooser.setFiles({ name, mimeType:'application/octet-stream', buffer:file });
   };
   try {
+    if (local && !legacy) for (const state of ['paused','fault','unknown'])
+      inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
+    if (local && !legacy) {
+      // Lo scroll chiude i tooltip. Tieni visibili insieme tutte le righe del campione.
+      const size = page.viewportSize();
+      await page.setViewportSize({width:1440,height:1100});
+      const states = get('[data-station]:not([data-station=b]) .vm-ref .state');
+      for (const colorScheme of ['dark','light']) {
+        await page.emulateMedia({colorScheme});
+        await page.mouse.move(0,0);
+        const colors = await states.evaluateAll(nodes => nodes.map(n => [n.innerText,getComputedStyle(n).color]));
+        assert.equal(colors.length,5);
+        for (const [i,trigger] of (await states.all()).entries()) {
+          await trigger.hover();
+          const tip = trigger.locator('..').locator('.vm-detail');
+          await tip.waitFor();
+          assert.equal(await trigger.evaluate(n => getComputedStyle(n).color),colors[i][1]);
+          assert.deepEqual(await tip.locator(':scope > div > strong').evaluateAll(nodes =>
+            nodes.map(n => [n.innerText,getComputedStyle(n).color])),colors);
+          const text = await tip.locator(':scope > div').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).color));
+          assert.equal(new Set(text).size,1);
+          assert.ok([colors[0][1],await tip.evaluate(n => getComputedStyle(n).color)].includes(text[0]));
+        }
+      }
+      inventory.stations.splice(3);
+      await get('[data-station=unknown]').waitFor({state:'detached',timeout:8500});
+      await page.setViewportSize(size);
+    }
     await get('#station-filter').fill('alt');
     assert.equal(await get('[data-station]').count(),1);
     const row = get('[data-station=b]'), initial = page.viewportSize();

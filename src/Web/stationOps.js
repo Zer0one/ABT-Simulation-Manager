@@ -2,7 +2,7 @@
 
 function createVmStatus(el, withTip) {
   const states = {
-    stopped: ['Ferma', '', 'La VM è spenta.'],
+    stopped: ['Ferma', 'vm-stopped', 'La VM è spenta.'],
     running: ['In esecuzione', 'good', 'QEMU sta eseguendo la VM.'],
     paused: ['In pausa', 'warn', 'VM sospesa, stato in memoria.'],
     fault: ['Anomalia', 'bad', 'Errore della VM o del controllore.'],
@@ -15,9 +15,9 @@ function createVmStatus(el, withTip) {
     const tip = el('div', 'net-tip vm-detail');
     tip.id = 'vm-detail-' + index;
     tip.append(el('strong', '', 'VM QEMU'));
-    for (const [name, , detail] of Object.values(states)) {
+    for (const [name, tone, detail] of Object.values(states)) {
       const line = el('div');
-      line.append(el('strong', '', name), ' · ' + detail);
+      line.append(el('strong', tone, name), ' · ' + detail);
       tip.append(line);
     }
     return withTip(el('div', 'vm-ref'), trigger, tip);

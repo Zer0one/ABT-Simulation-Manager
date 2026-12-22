@@ -4,9 +4,9 @@ Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’He
 
 ## Trasferire il simulatore o una stazione
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.22** e **Linux 0.1.14**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.23** e **Linux 0.1.15**.
 
-Passa il mouse sullo stato di una AS nella colonna **VM QEMU** per leggere la breve descrizione di ciascuno stato. La spia mostra l’esito della verifica BACnet e il relativo dettaglio.
+Passa il mouse sullo stato di una AS nella colonna **VM QEMU** per vedere i cinque stati negli stessi colori della tabella, ciascuno con una breve descrizione. La spia mostra l’esito della verifica BACnet e il relativo dettaglio.
 
 Quando avvii o fermi una AS, la sua riga indica l’operazione in corso. Puoi usare il filtro, cambiare pagina, controllare le spie e comandare altre AS. L’Helper rifiuta un secondo comando sulla stessa AS anche se arriva da un’altra GUI.
 

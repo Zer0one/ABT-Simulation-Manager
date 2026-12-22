@@ -65,7 +65,7 @@ button,select,input {
 }
 button,select { cursor:pointer; font-weight:500; font-size:13px }
 select { padding-inline:7px; text-overflow:ellipsis }
-button:enabled:hover, select:enabled:hover { background:var(--tint); color:var(--hi); border-color:var(--hi) }
+button:enabled:hover:where(:not(.state)), select:enabled:hover { background:var(--tint); color:var(--hi); border-color:var(--hi) }
 :focus-visible { outline:2px solid var(--hi); outline-offset:2px }
 button.accent { background:var(--hi); color:var(--onhi); border-color:var(--hi) }
 button.danger:enabled {
@@ -367,7 +367,8 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   color:var(--hi);
   border-color:color-mix(in srgb,var(--hi) 55%,var(--edge));
 }
-.state { gap:6px; font-size:13px; font-weight:500; color:var(--dim) }
+.state { gap:6px; font-size:13px; font-weight:500 }
+.state,.vm-stopped { color:var(--dim) }
 .good { color:var(--positive) }
 .warn { color:var(--caution) }
 .bad { color:var(--red) }
