@@ -101,20 +101,31 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const get = css => page.locator(css);
   const op = (name, id='a') => get('[data-station="'+id+'"] [data-op="'+name+'"]');
   const confirm = get('#confirm');
+  const transient = ['In avvio…','Arresto…','Sospensione…','Ripresa…','Riavvio…','Ripristino…',
+    'Associazione…','Importazione…','Esportazione…','In attesa…','Verifica…','In corso…'];
   const checkTip = async (trigger,tip,title) => {
     await trigger.hover();
     await tip.waitFor();
     assert.equal(await tip.getAttribute('role'),'tooltip');
     assert.equal(await trigger.getAttribute('aria-describedby'),await tip.getAttribute('id'));
     assert.match(await tip.innerText(),title);
-    assert.ok(await tip.evaluate(node => {
-      const {left,right,top,bottom} = node.getBoundingClientRect();
+    const clipped = await tip.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const {left,right,top,bottom} = rect;
+      if (node.scrollWidth > node.clientWidth + 1) return {rect,width:node.scrollWidth,client:node.clientWidth};
+      if (node.scrollHeight > node.clientHeight + 1 && !/auto|scroll/.test(getComputedStyle(node).overflowY))
+        return {rect,height:node.scrollHeight,client:node.clientHeight};
       const saved = node.style.pointerEvents;
       try {
         node.style.pointerEvents = 'auto';
-        return [left+6,right-6].every(x => [top+6,bottom-6].every(y => node.contains(document.elementFromPoint(x,y))));
+        for (const x of [left+6,right-6]) for (const y of [top+6,bottom-6]) {
+          const hit = document.elementFromPoint(x,y);
+          if (!node.contains(hit)) return {rect,x,y,hit:hit?.outerHTML.slice(0,150)};
+        }
+        return null;
       } finally { node.style.pointerEvents = saved; }
-    }),'Tooltip tagliato a ' + page.viewportSize().width + ' px');
+    });
+    assert.equal(clipped,null,'Tooltip tagliato a ' + page.viewportSize().width + ' px');
     await page.mouse.move(0,0);
     await tip.waitFor({state:'hidden'});
     await trigger.focus();
@@ -183,13 +194,15 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
         await page.mouse.move(0,0);
         const colors = await states.evaluateAll(nodes => nodes.map(n => [n.innerText,getComputedStyle(n).color]));
         assert.equal(colors.length,5);
+        const yellow = colors.find(([label]) => label === 'In pausa')[1];
+        const legend = colors.concat(transient.map(label => [label,yellow]));
         for (const [i,trigger] of (await states.all()).entries()) {
           await trigger.hover();
           const tip = trigger.locator('..').locator('.vm-detail');
           await tip.waitFor();
           assert.equal(await trigger.evaluate(n => getComputedStyle(n).color),colors[i][1]);
           assert.deepEqual(await tip.locator(':scope > div > strong').evaluateAll(nodes =>
-            nodes.map(n => [n.innerText,getComputedStyle(n).color])),colors);
+            nodes.map(n => [n.innerText,getComputedStyle(n).color])),legend);
           const text = await tip.locator(':scope > div').evaluateAll(nodes => nodes.map(n => getComputedStyle(n).color));
           assert.equal(new Set(text).size,1);
           assert.ok([colors[0][1],await tip.evaluate(n => getComputedStyle(n).color)].includes(text[0]));
@@ -340,6 +353,16 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       await op('start').click();
       await get('[data-station=a][aria-busy=true][data-operation=start]').waitFor();
       assert.match(await get('[data-station=a] .station-status').textContent(), /avvio/i);
+      const startState = get('[data-station=a] .vm-ref .state'), detail = get('[data-station=a] .vm-ref .vm-detail');
+      assert.equal(await startState.innerText(),'In avvio…');
+      if (local) await page.setViewportSize({width:360,height:800});
+      await checkTip(startState,detail,/VM QEMU.+In avvio….+In corso…/s);
+      await startState.hover();
+      await detail.waitFor();
+      const yellow = detail.locator('div > strong').filter({hasText:'In pausa'});
+      assert.equal(await startState.evaluate(n => getComputedStyle(n).color),await yellow.evaluate(n => getComputedStyle(n).color));
+      await page.mouse.move(0,0);
+      if (local) await page.setViewportSize(initial);
       await checkInferredSerial();
       assert.equal(await get('[data-station=a] :enabled:is([data-op],[data-pin])').count(),0);
       await op('start').evaluate(node => node.click());

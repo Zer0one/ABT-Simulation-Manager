@@ -435,9 +435,12 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 }
 
 .vm-detail {
-  position:fixed; transform:none; width:342px; max-width:calc(100vw - 20px)
+  position:fixed; z-index:13; transform:none; width:374px; max-width:calc(100vw - 20px);
+  max-height:calc(100dvh - 8px); overflow-y:auto; overscroll-behavior:contain
 }
-.vm-detail>div { margin-top:4px }
+.vm-detail>div { margin-top:3px }
+.vm-detail>div+strong { display:block; margin-top:8px; padding-top:6px; border-top:1px solid var(--edge) }
+.vm-detail.scrollable { pointer-events:auto }
 .bacnet-tip {
   width:292px; max-width:calc(100cqw - 2 * var(--pad));
   left:6px; top:calc(100% + 3px); bottom:auto; transform:none

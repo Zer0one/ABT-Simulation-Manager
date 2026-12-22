@@ -142,7 +142,7 @@
     connection: () => endpoint?.connectionId,
     project: () => data.projectId,
     ready: () => canAct() && selectable(currentProject()),
-    stationById, confirmationSignature, send, refresh, announce, failed, state,
+    stationById, confirmationSignature, send, refresh, announce, failed, vmStatus: createVmStatus(el, withTip),
     changed() {
       renderStations();
       synchronizeControls();
@@ -1344,12 +1344,18 @@
     return withTip(ref, trigger, tip);
   }
 
-  const vmStatus = createVmStatus(el, withTip);
-  const hideVmTip = () => {
-    if (get('station-list').querySelector('.vm-ref [aria-expanded=true]')) hideTips();
+  const trackVmTip = event => {
+    if (event.target.closest?.('.vm-detail')) return;
+    const trigger = get('station-list').querySelector('.vm-ref [aria-expanded=true]');
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    if (trigger.parentElement.matches(':hover,:focus-within') && rect.bottom > Math.max(0, stationEdge()) &&
+        rect.top < Math.min(innerHeight, main.getBoundingClientRect().bottom)) {
+      positionVmTip(trigger.nextElementSibling);
+    } else hideTips();
   };
-  window.addEventListener('scroll', hideVmTip, true);
-  window.addEventListener('resize', hideVmTip);
+  window.addEventListener('scroll', trackVmTip, true);
+  window.addEventListener('resize', trackVmTip);
 
   const bacnetStatus = {
     off: ['Controllo inattivo', 'La VM è ferma.'],
@@ -1484,7 +1490,7 @@
     const fault = station.state === 'fault';
     const stopped = station.state === 'stopped';
     const active = run || paused;
-    const status = box(vmStatus(station.state, index));
+    const status = box();
     const identity = box(bacnetInfo(index), stationInfo(station, index));
     identity.className = 'station-identity';
     const idle = stopped && !station.recovery;
@@ -1509,7 +1515,7 @@
     const description = el('div', 'station-description', station.description?.trim() || '—');
     status.className = 'station-status';
     item.append(identity, description, status, association(station), effectiveLink(station), actions);
-    jobs.decorate(item, station);
+    jobs.decorate(item, station, index);
     return item;
   }
 

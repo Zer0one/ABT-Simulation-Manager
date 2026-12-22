@@ -8,18 +8,45 @@ function createVmStatus(el, withTip) {
     fault: ['Anomalia', 'bad', 'Errore della VM o del controllore.'],
     unknown: ['Da verificare', 'warn', 'Stato della VM non confermato.']
   };
-  return (code, index) => {
-    const [label, color] = Object.hasOwn(states, code) ? states[code] : states.unknown;
+  const operations = {
+    start: ['In avvio…', 'L’Helper prepara e avvia QEMU.'],
+    stop: ['Arresto…', 'QEMU sta chiudendo la VM.'],
+    pause: ['Sospensione…', 'La VM sta entrando in pausa.'],
+    resume: ['Ripresa…', 'La VM riparte dal punto di pausa.'],
+    restart: ['Riavvio…', 'Reset della VM senza chiudere QEMU.'],
+    reset: ['Ripristino…', 'Eliminazione del disco della AS.'],
+    pin: ['Associazione…', 'Modifica del collegamento di rete.'],
+    import: ['Importazione…', 'Lettura del disco da archivio.'],
+    export: ['Esportazione…', 'Salvataggio del disco in archivio.'],
+    queued: ['In attesa…', 'Comando in coda.'],
+    checking: ['Verifica…', 'Controllo dello stato aggiornato.'],
+    other: ['In corso…', 'L’Helper sta elaborando il comando.']
+  };
+  const template = el('div', 'net-tip vm-detail');
+  function addLine(name, tone, detail) {
+    const line = el('div');
+    line.append(el('strong', tone, name), ' · ' + detail);
+    template.append(line);
+  }
+  template.append(el('strong', '', 'VM QEMU'));
+  for (const entry of Object.values(states)) addLine(...entry);
+  template.append(el('strong', '', 'Operazioni'));
+  for (const [name, detail] of Object.values(operations)) addLine(name, 'warn', detail);
+
+  return (code, index, operation) => {
+    const current = Object.hasOwn(states, code) ? states[code] : states.unknown;
+    const progress = Object.hasOwn(operations, operation) ? operations[operation] : operations.other;
+    const [label, color] = operation ? [progress[0], 'warn'] : current;
     const trigger = el('button', 'state ' + color, label);
     trigger.type = 'button';
-    const tip = el('div', 'net-tip vm-detail');
+    const tip = template.cloneNode(true);
     tip.id = 'vm-detail-' + index;
-    tip.append(el('strong', '', 'VM QEMU'));
-    for (const [name, tone, detail] of Object.values(states)) {
-      const line = el('div');
-      line.append(el('strong', tone, name), ' · ' + detail);
-      tip.append(line);
-    }
+    trigger.addEventListener('keydown', event => {
+      if (tip.hidden || !tip.classList.contains('scrollable')) return;
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      tip.scrollTop += event.key === 'ArrowDown' ? 42 : -42;
+    });
     return withTip(el('div', 'vm-ref'), trigger, tip);
   };
 }
@@ -27,45 +54,64 @@ function createVmStatus(el, withTip) {
 // Con una sola AS la tabella può essere più bassa del tooltip.
 function positionVmTip(tip) {
   const ref = tip.previousElementSibling.getBoundingClientRect();
+  const viewport = document.documentElement.clientWidth;
+  tip.style.maxWidth = tip.style.maxHeight = '';
+  // Quando l’elenco richiede lo scorrimento, lascia raggiungibili sia la voce sia il testo.
+  if (tip.scrollHeight > tip.clientHeight) {
+    const side = Math.max(ref.left, viewport - ref.right) - 5;
+    if (side >= 280) tip.style.maxWidth = side + 'px';
+    else tip.style.maxHeight = (Math.max(ref.top, innerHeight - ref.bottom) - 5) + 'px';
+  }
   const { width, height } = tip.getBoundingClientRect();
-  const top = ref.bottom + 3 + height <= innerHeight ? ref.bottom + 3 : ref.top - height - 3;
-  tip.style.top = Math.max(4, top) + 'px';
-  tip.style.left = Math.max(4, Math.min(ref.left, document.documentElement.clientWidth - width - 4)) + 'px';
+  tip.classList.toggle('scrollable', tip.scrollHeight > tip.clientHeight);
+  const right = viewport - width - 4;
+  const bottom = innerHeight - height - 4;
+  let left = ref.left, top = ref.bottom;
+  if (top > bottom) {
+    if (ref.top >= height + 4) top = ref.top - height;
+    else {
+      // Se manca spazio sopra e sotto, lascia visibile la voce a lato del tooltip.
+      if (ref.right <= right) left = ref.right;
+      else if (ref.left >= width + 4) left = ref.left - width;
+      top = ref.top + (ref.height - height) / 2;
+    }
+  }
+  tip.style.top = Math.max(4, Math.min(top, bottom)) + 'px';
+  tip.style.left = Math.max(4, Math.min(left, right)) + 'px';
 }
 
 // Le due GUI condividono la coda. Lasciare libere connessioni HTTP/1.1 per
 // l'inventario e la navigazione anche durante trasferimenti lunghi.
 function createStationOperations({ connection, project, ready, stationById, confirmationSignature,
-  send, refresh, announce, failed, changed, state }) {
+  send, refresh, announce, failed, changed, vmStatus }) {
   const limit = 4;
   const jobs = new Map();
   const errors = new Map();
-  const labels = {
-    start: 'In avvio…', stop: 'Arresto…', pause: 'Sospensione…', resume: 'Ripresa…',
-    restart: 'Riavvio…', reset: 'Ripristino…', pin: 'Associazione…',
-    import: 'Importazione…', export: 'Esportazione…'
-  };
   let version = 0;
   let refreshTimer;
   const key = id => JSON.stringify([connection(), project(), String(id)]);
   const blocked = station => Boolean(station.operation || jobs.has(key(station.id)));
   const active = () => [...jobs.values()].some(job => job.connection === connection() && !job.finished);
 
-  function decorate(row, station) {
+  function decorate(row, station, index) {
     const id = key(station.id);
     const job = jobs.get(id);
     const op = job?.op || station.operation;
     const status = row.querySelector('.station-status');
+    const progress = job?.queued ? 'queued' : job?.finished ? 'checking' : op;
+    const indicator = vmStatus(station.state, index, progress);
     if (op) {
       row.dataset.operation = op;
       row.setAttribute('aria-busy', 'true');
-      const progress = job?.queued ? 'In attesa…' : job?.finished ? 'Verifica…' : labels[op] || 'In corso…';
-      status.replaceChildren(state(progress, 'warn'));
+      status.replaceChildren(indicator);
       row.querySelectorAll('[data-op], [data-pin]').forEach(control => {
         control.dataset.blocked = 'true';
         control.disabled = true;
       });
-    } else if (errors.has(id)) {
+      return;
+    }
+    status.prepend(indicator);
+    if (errors.has(id)) {
       const issue = document.createElement('div');
       issue.className = 'reason';
       issue.textContent = errors.get(id).message;

@@ -1,8 +1,8 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.15** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.23**.
+**Linux 0.1.16** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.24**.
 
-Passa il mouse sullo stato di una AS nella colonna **VM QEMU** per vedere i cinque stati negli stessi colori della tabella, ciascuno con una breve descrizione. La spia mostra l’esito della verifica BACnet e il relativo dettaglio.
+Passa il mouse sulla voce della colonna **VM QEMU** per leggere il significato degli stati della VM e delle operazioni in corso. Il tooltip resta disponibile anche durante l’avvio e gli altri comandi. La spia mostra l’esito della verifica BACnet e il relativo dettaglio.
 
 Quando avvii o fermi una AS, la sua riga indica l’operazione in corso. Puoi usare il filtro, cambiare pagina, controllare le spie e comandare altre AS. L’Helper rifiuta un secondo comando sulla stessa AS anche se arriva da un’altra GUI.
 
