@@ -8,7 +8,17 @@ namespace AbtSim;
 internal sealed record SimulationProject(string Id,string Name,string Version,List<Station> Stations)
 {
     internal const string Sessions="sessions";
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? LegacyArchiveId { get; init; }
     internal string StationKey(Station station)=>Id==Sessions?station.Id:Local.Hash(Id+"/"+station.Id);
+    internal string StationKey(Station station,Func<string,bool> registered)
+    {
+        if(Id!=Sessions && LegacyArchiveId!=null){
+            var previous=Local.Hash(LegacyArchiveId+"/"+station.Id);
+            if(registered(previous))return previous;
+        }
+        return StationKey(station);
+    }
     // Stessa identità per tooltip, QEMU, switch e trasferimento del disco.
     internal static string VmMac(string key){
         var b=Convert.FromHexString(key);
@@ -21,7 +31,8 @@ internal sealed record SimulationProject(string Id,string Name,string Version,Li
     // Il testo mostrato in tabella può cambiare senza cambiare la AS controllata.
     internal bool SameConfigurationAs(SimulationProject other)
     {
-        if(Id!=other.Id||Name!=other.Name||Version!=other.Version||Stations.Count!=other.Stations.Count)return false;
+        if(Id!=other.Id||LegacyArchiveId!=other.LegacyArchiveId||
+            Name!=other.Name||Version!=other.Version||Stations.Count!=other.Stations.Count)return false;
         for(int i=0;i<Stations.Count;i++){
             var a=Stations[i];
             var b=other.Stations[i];
@@ -34,6 +45,8 @@ internal sealed record SimulationProject(string Id,string Name,string Version,Li
     {
         Check(Id is {Length:64} && Id==selected && Id.All(char.IsAsciiHexDigit) &&
             Id==Id.ToUpperInvariant() && Text(Name) && Text(Version,32,true));
+        Check(LegacyArchiveId==null || LegacyArchiveId is {Length:64} &&
+            LegacyArchiveId==LegacyArchiveId.ToUpperInvariant() && LegacyArchiveId.All(char.IsAsciiHexDigit));
         CheckStations(Stations);
     }
 

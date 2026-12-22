@@ -7,6 +7,7 @@
   <title>ABT Simulation Manager</title>
   <link rel="icon" href="/icon.ico">
   <link rel="stylesheet" href="/app.css">
+  <script defer src="/transfer.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -70,6 +71,16 @@
         <div id="storage-folder" role="group" aria-labelledby="storage-label" hidden>
           <strong id="storage-label">Cartella dati Helper</strong>
           <span id="storage-path" dir="ltr"></span>
+          <form id="storage-actions" class="connection-fields" autocomplete="off" hidden>
+            <label>Nuova cartella sull’Helper
+              <input id="storage-input" type="text" placeholder="/srv/abt-sim/data" required disabled
+                     spellcheck="false" aria-describedby="storage-note storage-busy" dir="ltr">
+            </label>
+            <button type="submit" id="storage-apply" disabled>Applica</button>
+            <button type="button" id="storage-default" disabled>Predefinita</button>
+            <p class="sub" id="storage-note">Usa una cartella dedicata in /srv/abt-sim oppure un percorso assoluto già abilitato alla scrittura per i servizi. I dischi esistenti restano al loro posto.</p>
+            <p class="sub warn" id="storage-busy" role="status" hidden>Ferma tutte le VM prima di cambiare cartella.</p>
+          </form>
         </div>
         <details id="lan">
           <summary>Accesso remoto a questa GUI</summary>
@@ -265,6 +276,7 @@
       <span class="sub" id="summary"></span>
     </footer>
   </div>
+  <input type="file" id="station-file" accept=".abtsim" hidden>
   <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-body">
     <form method="dialog">
       <h2 id="confirm-title"></h2>

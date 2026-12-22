@@ -54,7 +54,7 @@ internal sealed class RemoteClient
 {
     const int Protocol = 3, DefaultPort = 47890;
     const string UnknownOutcome = "Verifica lo stato della AS prima di riprovare.";
-    static readonly string FilePath = Path.Combine(Local.Root, "gui-helper.json");
+    static readonly string FilePath = Path.Combine(Local.Profile, "gui-helper.json");
     sealed record Endpoint(string Ip, int Port, string Code)
     {
         public override string ToString() => $"{Ip}:{Port}";
@@ -111,7 +111,7 @@ internal sealed class RemoteClient
         return Info();
     }
 
-    internal Task<Answer> Send(Request cmd, CancellationToken cancel)
+    internal Task<Answer> Send(Request cmd, CancellationToken cancel,StationHttp? transfer=null)
     {
         if (broken || !settings.Remote || settings.Endpoint == null)
             return Task.FromResult(new Answer(false, null, "Riconfigura il collegamento dell’Helper.", 503));
@@ -121,7 +121,7 @@ internal sealed class RemoteClient
         return Call(settings.Endpoint, cmd with {
             Protocol = Protocol, ConnectionId = null, User = null, Remember = false,
             Value = cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null
-        }, cancel);
+        }, cancel,transfer);
     }
 
     static IPAddress Address(string input)
@@ -177,7 +177,7 @@ internal sealed class RemoteClient
         return candidates[0].Address;
     }
 
-    static async Task<Answer> Call(Endpoint target, Request request, CancellationToken cancel)
+    static async Task<Answer> Call(Endpoint target, Request request, CancellationToken cancel,StationHttp? transfer=null)
     {
         bool pinFailed = false;
         try {
@@ -212,7 +212,8 @@ internal sealed class RemoteClient
                 }
             };
             using var http = new HttpClient(handler) {
-                Timeout = TimeSpan.FromSeconds(request.Op switch { "hello" => 10, "status" => 15, "start" => 465, _ => 200 }),
+                Timeout = TimeSpan.FromSeconds(transfer!=null || request.Op is "import" or "export"
+                    ? 850 : request.Op switch { "hello" => 10, "status" => 15, "start" => 465, _ => 200 }),
                 MaxResponseContentBufferSize = 4 * 1024 * 1024
             };
             using var message = new HttpRequestMessage(HttpMethod.Post, $"https://{peer}/v1/request") {
@@ -221,6 +222,7 @@ internal sealed class RemoteClient
             };
             message.Headers.ConnectionClose = true;
             message.Headers.Authorization = new("Bearer", token);
+            if(transfer!=null)return await transfer.Relay(http,message,body,cancel);
             message.Content.Headers.ContentType = new("application/json");
             using var response = await http.SendAsync(message, cancel);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)

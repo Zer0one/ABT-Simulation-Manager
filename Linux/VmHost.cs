@@ -15,7 +15,7 @@ internal sealed record VmCommand(string Op, string Token, string? Id = null, str
 }
 
 internal sealed record VmReply(bool Ok, string State, int Pid, string? Error = null, string? Token = null,
-    string? Id = null, int Protocol = 1)
+    string? Id = null, int Protocol = 1, bool ForceStop = false)
 {
     public override string ToString() => State;
 }
@@ -45,6 +45,8 @@ internal static class VmHost
     [DllImport("libc",SetLastError=true)] static extern int accept4(int fd, IntPtr address, IntPtr length, int flags);
     [DllImport("libc")] static extern uint geteuid();
 
+    internal static bool IsTapOwner(string owner)=>owner==geteuid().ToString(CultureInfo.InvariantCulture);
+
     static byte[] Option(int fd, int option, int size)
     {
         var data = new byte[size];
@@ -66,12 +68,18 @@ internal static class VmHost
 
     static void CheckPath(int tap)
     {
-        if (!OperatingSystem.IsLinux() || tap is < 1 or > 25) throw new IOException();
+        if (!OperatingSystem.IsLinux() || tap is < 1 or > TapPool.Maximum) throw new IOException();
         var path = PathFor(tap);
         if (new DirectoryInfo(DirectoryPath).LinkTarget != null || new FileInfo(path).LinkTarget != null ||
             (File.GetUnixFileMode(DirectoryPath) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite)) != 0 ||
             File.GetUnixFileMode(path) != (UnixFileMode.UserRead | UnixFileMode.UserWrite))
             throw new IOException();
+    }
+
+    internal static bool Ready(int tap)
+    {
+        try { CheckPath(tap); return true; }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException){ return false; }
     }
 
     static void CheckActivation(int tap)
@@ -95,7 +103,7 @@ internal static class VmHost
 
     static void Validate(VmCommand cmd)
     {
-        Local.Require(cmd.Protocol == Protocol && cmd.Op is "start" or "status" or "pause" or "resume" or "restart" or "stop",
+        Local.Require(cmd.Protocol == Protocol && cmd.Op is "start" or "status" or "pause" or "resume" or "restart" or "stop" or "forceStop",
             "Comando del controllore VM non valido.");
         Local.Require(cmd.Token is {Length:32} && Guid.TryParseExact(cmd.Token,"N",out _) &&
             (cmd.Op == "status" && cmd.Id == null || cmd.Id is {Length:64} && cmd.Id.All(char.IsAsciiHexDigitUpper)),
@@ -186,6 +194,7 @@ internal static class VmHost
     sealed class Session(int tap) : IDisposable
     {
         Vm? machine;
+        bool forceStop;
         string? token, id;
         string State {
             get {
@@ -200,9 +209,9 @@ internal static class VmHost
         {
             Validate(cmd);
             if (!Running) {
-                if (cmd.Op is "status" or "stop") return Stopped;
+                if (cmd.Op is "status" or "stop" or "forceStop") return Stopped;
                 Local.Require(cmd.Op == "start","VM non in esecuzione.");
-                var disk = Path.Combine(Local.Root,"Disks",cmd.Id! + ".qcow2");
+                var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap);
                 machine = Vm.Start(Local.BaseDisk,RuntimeStore.Kernel,disk,cmd.Model!,
                     SimulationProject.VmMac(cmd.Id!),"ABTSimTAP" + Number(tap),cmd.Key!);
                 token = cmd.Token;
@@ -214,12 +223,22 @@ internal static class VmHost
                     case "pause": machine!.Pause(); break;
                     case "resume": machine!.Resume(); break;
                     case "restart": machine!.Restart(); break;
-                    case "stop": machine!.Stop(); break;
+                    case "stop":
+                        try{machine!.Stop();}
+                        catch(OperatorError){
+                            forceStop=Running;
+                            if(forceStop)throw new OperatorError("QEMU è ancora attiva. Premi Ferma per confermare la chiusura forzata.");
+                        }
+                        break;
+                    case "forceStop":
+                        Local.Require(forceStop,"Provare prima Ferma.");
+                        machine!.ForceStop();
+                        break;
                     default: throw new OperatorError("VM già attiva.");
                 }
             }
             string state = State;
-            return state == "stopped" ? Stopped : new(true,state,machine!.Pid,Token:token,Id:id);
+            return state == "stopped" ? Stopped : new(true,state,machine!.Pid,Token:token,Id:id,ForceStop:forceStop);
         }
 
         internal void Serve(Socket peer)
@@ -236,6 +255,7 @@ internal static class VmHost
         {
             machine?.Dispose();
             machine = null;
+            forceStop=false;
             id = token = null;
         }
     }

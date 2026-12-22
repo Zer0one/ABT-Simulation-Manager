@@ -28,10 +28,19 @@ internal static class StationArchive
 
     // Il digest copre i byte esatti del manifesto e del disco non compresso.
     // Verifica l'integrità, non autentica la provenienza di un archivio.
-    static byte[] CopyDisk(Stream source, Stream destination, byte[] metadata, long bytes)
+    static byte[] CopyDisk(Stream source, Stream destination, byte[] metadata, long bytes, byte[]? prefix = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(metadata);
+        // Il primo cluster può avere un riferimento di base normalizzato per il
+        // trasferimento fra sistemi. Il disco originale non viene mai modificato.
+        if (prefix != null) {
+            Local.Require(prefix.Length <= bytes, Invalid);
+            hash.AppendData(prefix);
+            destination.Write(prefix);
+            source.Position = prefix.Length;
+            bytes -= prefix.Length;
+        }
         var buffer = new byte[BufferSize];
         while (bytes > 0) {
             var n = source.Read(buffer, 0, (int)Math.Min(bytes, buffer.Length));
@@ -61,6 +70,7 @@ internal static class StationArchive
         return bytes;
     }
 
+#if !ABT_LINUX
     internal static void Save(string file, string project, string code, string id, Slot slot)
     {
         CheckName(file);
@@ -71,10 +81,17 @@ internal static class StationArchive
             "Il disco deve essere un file locale della AS.");
         using var disk = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         long size = ModelCatalog.PrivateSize(disk);
+        SaveLayer(file, project, code, id, slot.Model, slot.FirmwareId!, disk, size);
+    }
+#endif
+
+    internal static void SaveLayer(string file, string project, string code, string id, string model,
+        string firmwareId, Stream disk, long size, byte[]? prefix = null, bool overwrite = true)
+    {
         Local.Require(size > 0 && disk.Length <= MaxLayer(size), "Disco differenziale non valido.");
         disk.Position = 0;
-        var manifest = new Manifest(Version, DateTimeOffset.UtcNow, project, code, id, slot.Model,
-            Firmware.Mac(id), slot.FirmwareId!, disk.Length);
+        var manifest = new Manifest(Version, DateTimeOffset.UtcNow, project, code, id, model,
+            SimulationProject.VmMac(id), firmwareId, disk.Length);
         var metadata = JsonSerializer.SerializeToUtf8Bytes(manifest, Local.Json);
         Local.Require(metadata.Length <= MaxManifest, "Descrizione della AS troppo lunga.");
         var temp = Path.Combine(Path.GetDirectoryName(file)!, Guid.NewGuid().ToString("N") + ".tmp");
@@ -86,12 +103,12 @@ internal static class StationArchive
                     Put(zip, "manifest.json", metadata);
                     byte[] digest;
                     using (var data = zip.CreateEntry("disk.qcow2", CompressionLevel.Fastest).Open())
-                        digest = CopyDisk(disk, data, metadata, disk.Length);
+                        digest = CopyDisk(disk, data, metadata, disk.Length, prefix);
                     Put(zip, "sha256.txt", Encoding.ASCII.GetBytes(Convert.ToHexString(digest)));
                 }
                 output.Flush(true);
             }
-            File.Move(temp, file, overwrite:true);
+            File.Move(temp, file, overwrite);
             created = false;
         } finally {
             if (created) File.Delete(temp);
@@ -101,40 +118,74 @@ internal static class StationArchive
     // Limite sul contenuto espanso, compreso lo spazio per le tabelle QCOW2.
     static long MaxLayer(long virtualSize) => virtualSize * 2 + 64L * 1024 * 1024;
 
-    // Il chiamante usa una nuova generazione casuale, eliminata anche in caso di annullamento.
+    static Manifest ReadManifest(ZipArchive zip,out byte[] metadata)
+    {
+        Local.Require(zip.Entries.Count == 3, Invalid);
+        metadata = ReadSmall(zip, "manifest.json", MaxManifest);
+        var manifest = JsonSerializer.Deserialize<Manifest>(metadata, Local.Json)
+            ?? throw new OperatorError(Invalid);
+        Local.Require(manifest.Version == Version && manifest.Saved != default, Invalid);
+        return manifest;
+    }
+
+    // Solo per uno slot vuoto. L'alias deve derivare dall'archivio ABT
+    // originale aperto su Windows e dal medesimo nodo, mai dal solo nome.
+    // RestoreLayer verifica nuovamente tutti i campi e il digest del disco.
+    internal static string ImportKey(string file,SimulationProject project,Station station,string id,long size)
+    {
+        if(project.LegacyArchiveId==null || id!=project.StationKey(station))return id;
+        try {
+            using var input=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read);
+            Local.Require(input.Length<=MaxLayer(size)+4*1024*1024,Invalid);
+            using var zip=new ZipArchive(input,ZipArchiveMode.Read);
+            var manifest=ReadManifest(zip,out _);
+            string previous=Local.Hash(project.LegacyArchiveId+"/"+station.Id);
+            if(manifest.StationKey==previous && manifest.Mac==SimulationProject.VmMac(previous) &&
+                manifest.Code==station.Code && manifest.Model==station.Model.ToUpperInvariant())return previous;
+            return id;
+        }
+        catch(Exception e) when(e is InvalidDataException or EndOfStreamException or JsonException){
+            throw new OperatorError(Invalid);
+        }
+    }
+
+#if !ABT_LINUX
     internal static DateTimeOffset Restore(string file, string id, string generation, string model, string? diskRoot = null)
     {
         CheckName(file);
+        return RestoreLayer(file, id, model, Firmware.Layer(id, generation, diskRoot),
+            Firmware.VirtualSize(), Firmware.Fingerprint(model), ModelCatalog.PrivateSize);
+    }
+#endif
+
+    // Il chiamante usa un file nuovo, eliminato anche in caso di annullamento.
+    internal static DateTimeOffset RestoreLayer(string file, string id, string model, string path,
+        long expectedSize, string firmwareId, Func<Stream,long> validate)
+    {
         try {
-            long expectedSize = Firmware.VirtualSize();
             using var input = File.Open(file, FileMode.Open, FileAccess.Read, FileShare.Read);
             Local.Require(input.Length <= MaxLayer(expectedSize) + 4 * 1024 * 1024, Invalid);
             using var zip = new ZipArchive(input, ZipArchiveMode.Read);
-            Local.Require(zip.Entries.Count == 3, Invalid);
-            var metadata = ReadSmall(zip, "manifest.json", MaxManifest);
-            var manifest = JsonSerializer.Deserialize<Manifest>(metadata, Local.Json)
-                ?? throw new OperatorError(Invalid);
-            Local.Require(manifest.Version == Version && manifest.Saved != default, Invalid);
-            Local.Require(manifest.StationKey == id && manifest.Mac == Firmware.Mac(id),
+            var manifest = ReadManifest(zip,out var metadata);
+            Local.Require(manifest.StationKey == id && manifest.Mac == SimulationProject.VmMac(id),
                 "L’archivio appartiene a un altro progetto o a un’altra AS.");
             Local.Require(manifest.Model == model, "Il modello della AS non corrisponde all’archivio.");
-            Local.Require(manifest.FirmwareId == Firmware.Fingerprint(model),
+            Local.Require(manifest.FirmwareId == firmwareId,
                 "L’archivio richiede una base o un kernel Siemens diverso da quello installato.");
             var disk = zip.GetEntry("disk.qcow2") ?? throw new OperatorError(Invalid);
             Local.Require(disk.Length == manifest.Bytes && disk.Length >= 104 &&
                 disk.Length <= MaxLayer(expectedSize), Invalid);
             var digest = ReadSmall(zip, "sha256.txt", 64);
-            var path = Firmware.Layer(id, generation, diskRoot);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             using var target = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             using var data = disk.Open();
             var actual = CopyDisk(data, target, metadata, disk.Length);
             Local.Require(Encoding.ASCII.GetString(digest) == Convert.ToHexString(actual),
                 "Verifica SHA-256 fallita. Archivio AS danneggiato.");
-            target.Flush(true);
             target.Position = 0;
-            Local.Require(ModelCatalog.PrivateSize(target) == expectedSize,
+            Local.Require(validate(target) == expectedSize,
                 "Il disco nell’archivio non è un differenziale compatibile.");
+            target.Flush(true);
             return manifest.Saved;
         }
         catch (Exception e) when (e is InvalidDataException or EndOfStreamException or JsonException) {

@@ -12,6 +12,6 @@
   <ItemGroup>
     <Compile Include="../SpiaBacnet/ProvaSpiaBacnet.cs" />
     <Compile Include="../../src/BacnetWatch.cs;../../src/GuestAddress.cs;../../src/SimulationProject.cs" />
-    <Compile Include="../../Linux/BacnetMonitor.cs;../../Linux/BacnetObserver.cs" />
+    <Compile Include="../../Linux/BacnetMonitor.cs;../../Linux/BacnetObserver.cs;../../Linux/TapPool.cs" />
   </ItemGroup>
 </Project>

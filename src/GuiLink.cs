@@ -96,7 +96,7 @@ internal sealed class GuiLink
         return Info();
     }
 
-    internal async Task<Answer> Call(Request command,int timeoutMs,int connectMs,CancellationToken cancel)
+    internal async Task<Answer> Call(Request command,int timeoutMs,int connectMs,CancellationToken cancel,StationHttp? transfer=null)
     {
         if(command.Op=="connectionInfo")return Info();
         if(!await serial.WaitAsync(750,cancel))return new(false,null,"GUI occupata. Riprovare al termine del comando.",409);
@@ -105,6 +105,9 @@ internal sealed class GuiLink
             if(command.ConnectionId!=id && (changed||settings.Remote||broken||command.ConnectionId!=null))
                 return new(false,null,"Connessione modificata. Aggiornare la pagina.",409);
             if(command.Op=="setConnection")return await Select(command,cancel);
+            if(transfer!=null)
+                Local.Require(!test&&!broken&&settings.Remote&&command.Op is "export" or "import",
+                    "Per il trasferimento via browser seleziona l’Helper Linux.");
             var req=command with{ConnectionId=null,Protocol=0,Snapshot=null};
             Task<Answer> Forward(Request r)
             {
@@ -113,7 +116,8 @@ internal sealed class GuiLink
                 if(!settings.Remote)return Channels.Call<Answer>(Channels.Main,r,timeoutMs,null,connectMs);
                 Local.Require(HelperAccess.Permitted(r.Op),"Operazione disponibile solo nella GUI locale.");
                 string? address=r.Op=="network" && r.Mode is "addressAdd" or "addressRemove" ? r.Value : null;
-                return RemoteTransport.Call(settings.Endpoint!,r with{Protocol=HelperAccess.Protocol,Value=address},cancel);
+                return RemoteTransport.Call(settings.Endpoint!,r with{Protocol=HelperAccess.Protocol,Value=address},cancel,
+                    transfer==null?null:transfer.Relay);
             }
 
             // Il browser non può fornire direttamente le stazioni da simulare.

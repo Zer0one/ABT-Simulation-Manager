@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>abt-sim</AssemblyName>
-    <Version>0.1.7</Version>
+    <Version>0.1.8</Version>
     <DefineConstants>$(DefineConstants);ABT_LINUX</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -13,8 +13,10 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../src/StationHttp.cs" />
+    <EmbeddedResource Include="../src/Web/transfer.js" LogicalName="transfer.js" />
     <Compile Include="../src/Projects.cs;../src/SimulationProject.cs;../src/ModelCatalog.cs;../src/RuntimePackage.cs" />
-    <Compile Include="../src/RemoteProjectCache.cs" />
+    <Compile Include="../src/RemoteProjectCache.cs;../src/StationArchive.cs" />
     <Compile Include="../src/BacnetWatch.cs;../src/GuestAddress.cs" />
     <EmbeddedResource Include="../ABTSimulationManager.ico" LogicalName="icon.ico" />
     <EmbeddedResource Include="Web/*" LogicalName="%(Filename)%(Extension)" />

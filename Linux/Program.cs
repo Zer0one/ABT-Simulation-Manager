@@ -21,7 +21,8 @@ internal sealed record Answer(bool Ok,object? Data=null,string? Error=null,int S
 
 internal static class Local
 {
-    internal static readonly string Root="/var/lib/abt-sim";
+    internal const string Profile="/var/lib/abt-sim";
+    internal static string Root=>DataPaths.Current;
     internal static string Siemens=>RuntimeStore.Root;
     internal static string BaseDisk=>RuntimeStore.BaseDisk;
     internal static string LayerReference=>BaseDisk;
@@ -47,7 +48,7 @@ internal static class Program
     const string Config="/etc/abt-sim/";
     const long UploadLimit=2200L*1024*1024;
     internal const int ApiLimit=2*1024*1024;
-    internal static readonly string Inbox=Path.Combine(Local.Root,"Incoming");
+    internal static readonly string Inbox=Path.Combine(Local.Profile,"Incoming");
 
     static async Task<int> Main(string[] args)
     {
@@ -62,7 +63,7 @@ internal static class Program
             return 0;
         }
         if(args is ["vm",var number] && int.TryParse(number,out int tap) &&
-            tap is >=1 and <=25 && number==tap.ToString("D2"))return VmHost.Run(tap);
+            tap is >=1 and <=TapPool.Maximum && number==tap.ToString("D2"))return VmHost.Run(tap);
         if(args is ["--self-test"]) {
             Vm.SelfTest();
             Console.WriteLine("OK QEMU ARM, QCOW2 e comandi QMP");
@@ -111,9 +112,18 @@ internal static class Program
                 return engine!.Execute(cmd,remote);
             }
         }
-        await using var listener=gui?null:new HelperListener(ip,cert,cmd=>Execute(cmd,true),engine!.ClearRemote,Config);
+        Answer Transfer(Request cmd,string file,bool remote){
+            lock(gate){
+                if(preparing)return new(false,null,"Aggiornamento in corso.",503);
+                return engine!.TransferStation(cmd,file,remote);
+            }
+        }
+        await using var listener=gui?null:new HelperListener(ip,cert,cmd=>Execute(cmd,true),engine!.ClearRemote,Config,
+            (cmd,path)=>Transfer(cmd,path,true));
         if(listener!=null)await listener.StartAsync();
-        app.Run(async context=>{
+        Task<Answer> LocalTransfer(Request cmd,string path) => Task.FromResult(
+            cmd.Protocol==0?Transfer(cmd,path,false):new Answer(false,null,"Protocollo non valido.",400));
+        async Task Handle(HttpContext context){
             var req=context.Request;
             var res=context.Response;
             res.Headers.CacheControl="no-store";
@@ -135,14 +145,22 @@ internal static class Program
                     if(req.Method=="GET"){await Gui.Asset(context);return;}
                     if(req.Method!="POST" || req.Headers.Origin.ToString()!="https://"+req.Host.Value ||
                         req.Headers["X-ABT"].ToString()!="1"){res.StatusCode=403;return;}
-                    await Write(context,await client!.Handle(context));return;
+                    var reply=await client!.Handle(context);
+                    if(!res.HasStarted)await Write(context,reply);
+                    else if(!reply.Ok)context.Abort();
+                    return;
+                }
+                if(context.Connection.LocalIpAddress==null && req.Path.Value==StationHttp.Route){
+                    await StationEndpoint.Receive(context,LocalTransfer);
+                    return;
                 }
                 if(context.Connection.LocalIpAddress!=null || req.Method!="POST" || req.Path.Value!="/api"||!req.HasJsonContentType()){
                     res.StatusCode=404;return;
                 }
                 var cmd=await Read(req,context.RequestAborted);
                 var result=cmd.Op is "accessInfo" or "accessSet" or "accessCode"
-                    ? await listener!.ExecuteAsync(cmd) : Execute(cmd,false);
+                    ? await listener!.ExecuteAsync(cmd) : cmd.Op=="helperFolder"
+                    ? await listener!.WithSettings(()=>Execute(cmd,false)) : Execute(cmd,false);
                 await Write(context,result);
             }catch(Exception e) when(!res.HasStarted){
                 var reply=e switch{
@@ -152,7 +170,8 @@ internal static class Program
                 };
                 await Write(context,reply);
             }
-        });
+        }
+        app.Run(Handle);
         await app.RunAsync();
         return 0;
     }

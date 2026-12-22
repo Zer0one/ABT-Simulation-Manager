@@ -19,15 +19,11 @@ internal static class ProjectStore
             Local.Require(file.Exists && file.Length > 0 && file.LinkTarget == null &&
                 file.Extension.Equals(".ABTArchive", StringComparison.OrdinalIgnoreCase),
                 "Scegli un archivio .ABTArchive.");
-            using var input = File.OpenRead(path);
-            // Il percorso di upload cambia a ogni importazione. Lo stesso archivio
-            // deve riaprire gli stessi dischi anche se il browser lo ha rinominato.
-            var id = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input));
             var source = Projects.FromPath(file.FullName);
             var stations = Projects.Load(source);
             Local.Require(stations.Count > 0, "Nessuna stazione di automazione trovata nell’archivio.");
-            var project = new SimulationProject(id, label, source.Version, stations);
-            project.Validate(id);
+            var project = new SimulationProject(source.Id, label, source.Version, stations);
+            project.Validate(source.Id);
             return project;
         }
         catch (FileNotFoundException)

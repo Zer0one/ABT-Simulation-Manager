@@ -6,7 +6,8 @@ namespace AbtSim;
 
 internal sealed record BridgeAddress(string Cidr, bool Managed);
 internal sealed record BridgeDevice(string Id, string Name, string[] Ports, BridgeAddress[] Addresses, string? Issue);
-internal sealed record BridgeInfo(string DeviceId, BridgeDevice[] Devices, string Revision, string? Issue, bool Busy)
+internal sealed record BridgeInfo(string DeviceId, BridgeDevice[] Devices, string Revision, string? Issue, bool Busy,
+    int[]? TapNumbers=null)
 {
     public string DeviceName => DeviceId;
     public string Mode => "tap";
@@ -16,7 +17,7 @@ internal sealed record BridgeInfo(string DeviceId, BridgeDevice[] Devices, strin
     internal bool Owns(string? ip) => ip!=null && Selected?.Addresses.Any(a=>a.Cidr.Split('/')[0]==ip)==true;
 }
 
-internal sealed record BridgeAction(string Mode, string? DeviceId=null, string? Value=null, string? Revision=null);
+internal sealed record BridgeAction(string Mode, string? DeviceId=null, string? Value=null, string? Revision=null, int? Number=null);
 internal sealed record BridgeReply(BridgeInfo? Network, string? Error);
 
 // Un canale privato e limitato alle operazioni di rete. Il servizio non riceve

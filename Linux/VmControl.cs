@@ -12,6 +12,7 @@ internal sealed class VmControl(string id, VmLease lease)
     internal bool Creating=>lease.Creating;
     internal string State { get; private set; }="fault";
     internal int? Pid { get; private set; }
+    internal bool ForceStop { get; private set; }
     internal string? Issue { get; private set; }="In attesa del processo della AS.";
 
     // Un timeout, una risposta incompleta o un'identità diversa non autorizzano
@@ -28,6 +29,7 @@ internal sealed class VmControl(string id, VmLease lease)
             Pid=reply.Pid;
         }
         State=reply.State;
+        ForceStop=reply.ForceStop && State!="stopped";
         Issue=null;
         return true;
     }
@@ -39,6 +41,7 @@ internal sealed class VmControl(string id, VmLease lease)
         }catch(Exception e) when(e is IOException or OperatorError or TimeoutException or OperationCanceledException
             or System.Net.Sockets.SocketException or System.Text.Json.JsonException or UnauthorizedAccessException){ }
         State="fault";
+        ForceStop=false;
         Issue="Controllo AS non raggiungibile. Disco e TAP restano riservati.";
     }
 
@@ -47,7 +50,7 @@ internal sealed class VmControl(string id, VmLease lease)
         var answer=VmHost.Call(Tap,new(op,lease.Token,id,model,key));
         if(!Accept(answer))throw new OperatorError(answer.Error??"Il processo della AS non ha confermato il comando.");
         Local.Require(op switch {
-            "stop"=>State=="stopped",
+            "stop" or "forceStop"=>State=="stopped",
             "pause"=>State=="paused",
             "start" or "resume" or "restart"=>State=="running",
             _=>false

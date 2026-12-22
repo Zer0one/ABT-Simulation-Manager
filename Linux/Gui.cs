@@ -13,7 +13,7 @@ internal sealed class Gui : IDisposable
     readonly SemaphoreSlim serial=new(1,1);
     readonly HttpClient helper;
     readonly RemoteClient link=new();
-    static readonly string ProjectFile=Path.Combine(Local.Root,"gui-project.json");
+    static readonly string ProjectFile=Path.Combine(Local.Profile,"gui-project.json");
     SimulationProject? selected;
     readonly GuiAccess access;
 
@@ -31,7 +31,7 @@ internal sealed class Gui : IDisposable
                     return new NetworkStream(sock,true);
                 }catch{sock.Dispose();throw;}
             }
-        }) { Timeout=TimeSpan.FromMinutes(8) };
+        }) { Timeout=TimeSpan.FromSeconds(850) };
     }
 
     internal static async Task Asset(HttpContext ctx)
@@ -40,6 +40,7 @@ internal sealed class Gui : IDisposable
             "/" => ("index.html","text/html; charset=utf-8"),
             "/app.css"=>("app.css","text/css; charset=utf-8"),
             "/app.js"=>("app.js","text/javascript; charset=utf-8"),
+            "/transfer.js"=>("transfer.js","text/javascript; charset=utf-8"),
             "/icon.ico"=>("icon.ico","image/x-icon"),
             _=>("","")
         };
@@ -65,8 +66,10 @@ internal sealed class Gui : IDisposable
         var req=ctx.Request;
         var cancel=ctx.RequestAborted;
         bool upload=req.Path=="/project"||req.Path=="/runtime";
-        if(!upload&&req.Path!="/api")return new(false,null,"Percorso non disponibile.",404);
-        var cmd=upload ? new Request("upload",ConnectionId:req.Headers["X-Connection"].ToString()) : await Program.Read(req,cancel);
+        bool transfer=StationHttp.Matches(req.Path.Value);
+        if(!transfer&&!upload&&req.Path!="/api")return new(false,null,"Percorso non disponibile.",404);
+        var cmd=transfer?await StationHttp.Read(req,cancel):
+            upload ? new Request("upload",ConnectionId:req.Headers["X-Connection"].ToString()) : await Program.Read(req,cancel);
         Local.Require(cmd.Snapshot==null&&cmd.Protocol==0,"Dati di progetto non ammessi dal browser.");
         if(!await serial.WaitAsync(1000,cancel))return new(false,null,"GUI occupata. Attendi il termine del comando.",409);
         try{
@@ -79,24 +82,23 @@ internal sealed class Gui : IDisposable
                 if(req.Path=="/runtime"&&!link.IsLocal)return LocalOnly();
                 return await Upload(ctx,req.Path=="/project");
             }
-            if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear")
+            if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear" or "helperFolder")
                 return link.IsLocal ? await Send(cmd with {ConnectionId=null}) : LocalOnly();
             if(cmd.Op is "network" or "createTap" or "removeTap"){
                 var change=new Request(cmd.Op,Number:cmd.Number,Revision:cmd.Revision,Mode:cmd.Mode,DeviceId:cmd.DeviceId,
                     Value:cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null);
                 if(!link.IsLocal)return await link.Send(change,cancel);
-                return cmd.Op=="network" ? await Send(change) :
-                    new(false,null,"Le TAP del bridge Linux sono predisposte dal servizio di rete.",400);
+                return await Send(change);
             }
             Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin" or "export" or "import",
                 "Comando non disponibile.");
-            return await Dispatch(cmd,cancel);
+            return await Dispatch(cmd,cancel,transfer?new StationHttp(ctx):null);
         }finally{serial.Release();}
     }
 
     static Answer LocalOnly()=>new(false,null,"Seleziona l’Helper locale su questa macchina.",403);
 
-    async Task<Answer> Dispatch(Request cmd,CancellationToken cancel)
+    async Task<Answer> Dispatch(Request cmd,CancellationToken cancel,StationHttp? transfer)
     {
         bool status=cmd.Op=="status",mirrored=SimulationProject.IsRemote(cmd.ProjectId);
         bool view=mirrored||cmd.ProjectId==SimulationProject.Sessions;
@@ -109,6 +111,13 @@ internal sealed class Gui : IDisposable
         // essere inoltrati come parte del comando. Nessun fallback locale.
         var request=new Request(cmd.Op,id,cmd.StationId,cmd.Number,Revision:cmd.Revision,Force:cmd.Force,
             Mode:cmd.Mode,Snapshot:project);
+        if(transfer!=null){
+            if(!link.IsLocal)return await link.Send(request,cancel,transfer);
+            var json=JsonSerializer.SerializeToUtf8Bytes(request,Local.Json);
+            Local.Require(json.Length<=Program.ApiLimit,"Progetto troppo grande per l’Helper.");
+            using var message=new HttpRequestMessage(HttpMethod.Post,"http://localhost/api");
+            return await transfer.Relay(helper,message,json,cancel);
+        }
         Answer reply;
         try{reply=link.IsLocal ? await Send(request) : await link.Send(request,cancel);}
         catch(Exception e) when(status && e is HttpRequestException or IOException or OperationCanceledException or JsonException){
@@ -151,7 +160,7 @@ internal sealed class Gui : IDisposable
         var id=Guid.NewGuid().ToString("N");
         string path=Path.Combine(Program.Inbox,id+suffix);
         try {
-            Local.Require(new DriveInfo(Local.Root).AvailableFreeSpace>2*req.ContentLength+512L*1024*1024,
+            Local.Require(new DriveInfo(Program.Inbox).AvailableFreeSpace>2*req.ContentLength+512L*1024*1024,
                 "Spazio insufficiente per l’importazione.");
             await using(var temp=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
                 await req.Body.CopyToAsync(temp,ctx.RequestAborted);

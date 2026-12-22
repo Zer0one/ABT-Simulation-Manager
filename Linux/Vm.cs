@@ -107,7 +107,7 @@ internal sealed class Vm : IDisposable
               Regex.IsMatch(model,@"\APXC[0-9]{1,3}\.[A-Z][0-9][A-Z0-9]*(?:[-.][A-Z0-9]+)*\z"),
               "Modello PXC non valido.");
         Check(mac!=null && Regex.IsMatch(mac,@"\A02(?::[0-9A-Fa-f]{2}){5}\z"),"MAC non valido.");
-        Check(tap==null || Regex.IsMatch(tap,@"\AABTSimTAP(?:0[1-9]|1[0-9]|2[0-5])\z"),"TAP non valida.");
+        Check(tap==null || TapPool.Number(tap)>0,"TAP non valida.");
         Check(!string.IsNullOrWhiteSpace(key) && !key.Any(char.IsControl) &&
               Encoding.UTF8.GetByteCount(key)<=2560,"Inserire la chiave del simulatore.");
         Check(File.Exists(Arm) && File.Exists(Img),"Installare qemu-system-arm e qemu-utils.");
@@ -125,7 +125,22 @@ internal sealed class Vm : IDisposable
         }
     }
 
-    Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key)
+    internal static void CheckArchive(string disk,string model,string mac,string key) =>
+        CheckArchive(RuntimeStore.BaseDisk,RuntimeStore.Kernel,disk,model,mac,key);
+
+    static void CheckArchive(string basis,string kernel,string disk,string model,string mac,string key)
+    {
+        // Controllare soltanto la copia appena estratta. Nessun riferimento
+        // esterno dell'archivio può determinare quale base verrà aperta.
+        var spec=JsonSerializer.Serialize(new{driver="qcow2",file=new{driver="file",filename=disk},backing=(string?)null});
+        var check=Run(Img,null,"check","-q","json:"+spec);
+        try {
+            Check(check.WaitForExit(30000)&&check.ExitCode==0,"QEMU non ha convalidato il disco della AS.");
+        } finally { Release(check); }
+        using var vm=new Vm(basis,kernel,disk,model,mac,null,key,prelaunch:true);
+    }
+
+    Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key,bool prelaunch=false)
     {
         static string Escape(string value) => value.Replace(",",",,");
         var temp = Directory.CreateTempSubdirectory("abt-qmp-");
@@ -159,6 +174,11 @@ internal sealed class Vm : IDisposable
             monitor = new StreamReader(new NetworkStream(server.Accept(),ownsSocket:true));
             Check(Read(timer.Token).TryGetProperty("QMP",out _),"Monitor QMP non disponibile.");
             Execute("qmp_capabilities",10000);
+            if(prelaunch){
+                Check(Execute("query-status").GetProperty("status").GetString()=="prelaunch",
+                    "Impossibile confermare l'apertura del disco prima dell'avvio.");
+                return;
+            }
             Execute("cont");
             Check(UpdateState()=="running","QEMU non è in esecuzione dopo l’avvio.");
         }
@@ -269,6 +289,20 @@ internal sealed class Vm : IDisposable
             lastState="stopped";
         }
     }
+    // Chiamato soltanto dal controllore proprietario dopo un quit fallito.
+    // Non terminare mai processi cercati per nome o per PID dal registro.
+    public void ForceStop()
+    {
+        lock(gate){
+            if(!disposed && !process.HasExited){
+                try { process.Kill(); }
+                catch(InvalidOperationException) when(process.HasExited) { }
+                Check(process.WaitForExit(5000),"Uscita di QEMU non confermata. Disco e TAP restano riservati.");
+            }
+            lastState="stopped";
+        }
+    }
+
     public void Dispose()
     {
         lock (gate) {
@@ -298,6 +332,28 @@ internal sealed class Vm : IDisposable
             vm.Resume(); Check(vm.State=="running","Ripresa fallita.");
             vm.Restart(); Check(vm.State=="running","Riavvio fallito.");
             vm.Stop(); Check(vm.State=="stopped","Arresto fallito.");
+            // Stesso percorso dell'import reale, senza usare il runtime installato.
+            const string model="PXC7.E400L";
+            var archive=Path.Combine(dir.FullName,"test.abtsim");
+            var restored=Path.Combine(dir.FullName,"test.qcow2");
+            var id=Local.Hash("project/Dev_1");
+            var version=Local.Hash(Local.FileHash(basis)+"|"+Local.FileHash(kernel)+"|"+model);
+            long size=DiskSize(basis,true);
+            using(var disk=File.OpenRead(layer))
+                StationArchive.SaveLayer(archive,"Test","AS_1",id,model,version,disk,size,
+                    ModelCatalog.ExportHeader(disk,size,basis),overwrite:false);
+            StationArchive.RestoreLayer(archive,id,model,restored,size,version,disk=>ModelCatalog.ImportHeader(disk,basis));
+            Check(Local.FileHash(restored)==Local.FileHash(layer),"Contenuto del disco modificato durante il trasferimento.");
+            CheckArchive(basis,kernel,restored,model,SimulationProject.VmMac(id),key);
+            var previous=Path.Combine(dir.FullName,"previous.qcow2");
+            File.WriteAllText(previous,"original");
+            try {
+                Engine.CommitLayer(restored,previous,true,()=>throw new InvalidOperationException("test"));
+                throw new OperatorError("Mancato annullamento della sostituzione del disco.");
+            } catch(InvalidOperationException e) when(e.Message=="test") {}
+            Check(File.ReadAllText(previous)=="original","Mancato ripristino del disco precedente.");
+            Engine.CommitLayer(layer,previous,true,()=>{});
+            Check(DiskSize(previous,false)==size,"Mancata conferma del ripristino del disco.");
         }
         finally { dir.Delete(recursive:true); }
     }

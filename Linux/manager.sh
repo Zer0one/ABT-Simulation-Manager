@@ -9,7 +9,7 @@ sock=/run/abt-sim/helper.sock
 die(){ echo "$*" >&2; exit 1; }
 
 setup(){
-    local dev ip name n bridge=br-abt gateway
+    local dev ip name bridge=br-abt gateway
     dev=$(ip -4 route show default | awk '/^default/{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
     [[ -n $dev && $dev != br-abt ]] || die "Interfaccia di gestione non trovata."
     # Su un bridge con più reti il primo IPv4 può essere quello delle AS.
@@ -57,27 +57,44 @@ setup(){
             die "br-abt appartiene a un altro servizio."
         for name in /sys/class/net/br-abt/brif/*; do
             [[ ! -e $name ]] && continue
-            [[ $name =~ /ABTSimTAP(0[1-9]|1[0-9]|2[0-5])$ && $(cat "/sys/class/net/${name##*/}/ifalias") == abt-sim ]] ||
+            [[ $name =~ /ABTSimTAP(0[1-9]|[1-9][0-9]{1,3})$ && $(cat "/sys/class/net/${name##*/}/ifalias") == abt-sim ]] ||
                 die "Il bridge di simulazione contiene una porta esterna."
         done
+        ip link set br-abt up
     fi
-    for n in $(seq -w 1 25); do
-        name=ABTSimTAP$n
-        if [[ ! -d /sys/class/net/$name ]]; then
-            ip tuntap add dev "$name" mode tap user abt-sim
-            ip link set "$name" alias abt-sim
-        fi
-        [[ $(cat "/sys/class/net/$name/ifalias") == abt-sim &&
-           $(cat "/sys/class/net/$name/owner") == "$(id -u abt-sim)" ]] ||
-            die "$name già in uso da un altro servizio."
-        if [[ -e /sys/class/net/$name/master ]]; then
-            [[ -e /sys/class/net/$bridge/brif/$name ]] || die "$name collegata a un altro bridge."
-        else
-            ip link set "$name" master "$bridge"
-        fi
-        ip link set "$name" up
+    # abt-bridge ripristina le sole TAP registrate dopo aver letto il profilo.
+}
+
+# Trigger di systemd senza payload. I numeri delle socket aggiuntive si
+# ricavano soltanto da TAP reali o dalla directory delle socket di PID 1.
+# Le prime 25 restano supportate anche durante gli aggiornamenti a caldo.
+sync_vm(){
+    local dir n uid socket
+    local pending=()
+    rm -f -- /run/abt-bridge/sync-vm
+    uid=$(id -u abt-sim)
+    [[ $uid != 0 && $(stat -c '%u:%g:%a' /run/abt-vm) == 0:0:755 && ! -L /run/abt-vm ]] ||
+        die "Directory dei canali VM non valida."
+    for dir in /sys/class/net/ABTSimTAP*; do
+        [[ $dir =~ /ABTSimTAP(2[6-9]|[3-9][0-9]|[1-9][0-9]{2,3})$ ]] || continue
+        n=${BASH_REMATCH[1]}
+        [[ -S /run/abt-vm/$n.sock ]] && continue
+        [[ -e $dir/tun_flags && -e $dir/master && $(<"$dir/ifalias") == abt-sim &&
+           $(<"$dir/owner") == "$uid" ]] || continue
+        (( $(<"$dir/tun_flags") & 2 )) || continue
+        pending+=("abt-vm@$n.socket")
     done
-    if [[ $bridge == br-abt ]]; then ip link set br-abt up; fi
+    if ((${#pending[@]})); then systemctl start "${pending[@]}"; fi
+    for socket in /run/abt-vm/*.sock; do
+        [[ -S $socket && $socket =~ /(2[6-9]|[3-9][0-9]|[1-9][0-9]{2,3})\.sock$ ]] || continue
+        n=${BASH_REMATCH[1]}
+        [[ ! -e /sys/class/net/ABTSimTAP$n ]] || continue
+        # Mai fermare il controllore. Una socket appena utilizzata può
+        # rimanere inattiva fino alla prossima sincronizzazione.
+        [[ $(systemctl show -p ActiveState --value "abt-vm@$n.service") == inactive &&
+           ! -e /sys/class/net/ABTSimTAP$n ]] || continue
+        systemctl stop "abt-vm@$n.socket"
+    done
 }
 
 # Il canale di amministrazione è la stessa socket privata usata dalla GUI.
@@ -113,6 +130,7 @@ change_password()(
 
 case "${1:-}" in
     setup) setup ;;
+    sync-vm) sync_vm ;;
     passwd) change_password ;;
     access)
         echo "GUI https://$(cat "$addr"):47891/"

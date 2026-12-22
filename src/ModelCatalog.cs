@@ -77,7 +77,7 @@ internal static partial class ModelCatalog
     // estensioni necessarie e il riferimento JSON, mai il contenuto LUKS.
     internal static long PrivateSize(Stream stream) => Header(stream, false, privateLayer:true);
 
-    static long Header(Stream stream, bool parent, bool privateLayer = false)
+    static long Header(Stream stream, bool parent, bool privateLayer = false, string? expectedReference = null)
     {
         Span<byte> h = stackalloc byte[104];
         stream.ReadExactly(h);
@@ -141,7 +141,7 @@ internal static partial class ModelCatalog
         // Per i dischi creati dal Manager la base è sempre quella locale. Non
         // risolvere percorsi, URL o altre opzioni provenienti da un archivio.
         if (privateLayer)
-            return reference.AsSpan().SequenceEqual(System.Text.Encoding.UTF8.GetBytes(Local.LayerReference)) ? size : 0;
+            return reference.AsSpan().SequenceEqual(System.Text.Encoding.UTF8.GetBytes(expectedReference ?? Local.LayerReference)) ? size : 0;
         return ValidReference(reference) ? size : 0;
     }
 

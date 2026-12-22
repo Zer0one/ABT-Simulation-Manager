@@ -11,7 +11,7 @@ namespace AbtSim;
 internal sealed class GuiAccess
 {
     sealed record Account(string User,string PasswordHash);
-    readonly string file=Path.Combine(Local.Root,"gui-access.json");
+    readonly string file=Path.Combine(Local.Profile,"gui-access.json");
     readonly PasswordHasher<string> hasher=new();
     readonly string ip, fingerprint;
     readonly object gate=new();

@@ -74,7 +74,11 @@ internal sealed class ProjectCatalog
         if(saved.ArchivePath!=null){
             try{
                 var a=Projects.FromPath(saved.ArchivePath);
-                if(a.Kind=="archive"&&a.Id==saved.LastProjectId)result.Items.Add(a);
+                if(a.Kind=="archive" && saved.LastProjectId!=null &&
+                    (a.Id==saved.LastProjectId || a.ArchiveStamp==saved.LastProjectId)){
+                    saved.LastProjectId=a.Id;
+                    result.Items.Add(a);
+                }
             }catch{ /* Resta accessibile il selettore delle cartelle. */ }
         }
         if(saved.LastProjectId!=null&&!result.Items.Any(p=>p.Id==saved.LastProjectId)){

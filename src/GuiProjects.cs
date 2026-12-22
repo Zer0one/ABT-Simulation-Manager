@@ -110,7 +110,7 @@ internal sealed class GuiProjects
     {
         if(project.Kind=="drop")return source.Snapshots[project.Id];
         if(project.Kind!="archive")return Projects.Load(project);
-        Local.Require(Projects.FromPath(project.FilePath).Id==project.Id,
+        Local.Require(Projects.IsCurrent(project),
             "Archivio cambiato. Riaprire l’archivio.");
         if(archiveId!=project.Id||archive==null){archive=Projects.Load(project);archiveId=project.Id;}
         return archive;
@@ -137,7 +137,7 @@ internal sealed class GuiProjects
             try{
                 stations=Load(project);
                 // Un unico oggetto di progetto per le due GUI, sia su pipe sia su HTTPS.
-                snapshot=new(project.Id,project.Name,project.Version,stations);
+                snapshot=new(project.Id,project.Name,project.Version,stations){LegacyArchiveId=project.ArchiveStamp};
                 snapshot.Validate(project.Id);
             }catch when(status){
                 notice="Il progetto non è leggibile o è cambiato sul PC della GUI. Aggiornare la cartella o riaprire l’archivio.";

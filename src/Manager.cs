@@ -69,7 +69,7 @@ internal sealed class Manager:IDisposable
             if(command)Volatile.Write(ref commandBusy,0);
         }
     }
-    static string Key(SimulationProject p,Station a)=>p.StationKey(a);
+    string Key(SimulationProject p,Station a)=>p.StationKey(a,store.Slots.ContainsKey);
     string Revision(string id,Slot? slot,string state,string model,NetworkOptions network)=>
         Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap}|{(slot?.Active==null?network.Revision:null)}");
     static string TapRevision(TapDevice? tap)=>Local.Hash($"{tap?.Guid}|{tap?.Name}|{tap?.Status}");
@@ -217,7 +217,7 @@ internal sealed class Manager:IDisposable
                 revision=Revision(id,slot,state,model,network),forceStop,recovery,
                 npcap=slot?.Npcap==true,mode=npc?"npcap":"tap",link,
                 canStart=!recovery&&state=="stopped"&&reason==null,
-                canReset=editable&&slot?.Generation!=null,
+                hasDisk,canReset=editable&&slot?.Generation!=null,
                 canExport=editable&&hasDisk&&slot?.FirmwareId!=null,
                 canImport=editable&&supported&&ready};
         }).ToArray();
@@ -372,8 +372,22 @@ internal sealed class Manager:IDisposable
             }else{
                 Firmware.CheckSource(model);
                 Local.Require(Vault.Present,"Chiave della base mancante.");
-                if(!PrepareDisk(slot,id,model,file,saved=>dialogs.Confirm(project.Name,station.Code,saved,slot.Generation!=null)))
-                    return new{cancelled=true};
+                var target=slot.Generation==null && slot.Pin==null && !slot.Npcap
+                    ? StationArchive.ImportKey(file,project,station,id,Firmware.VirtualSize()) : id;
+                if(target!=id){
+                    Local.Require(!store.Slots.ContainsKey(target),"L’identità della AS precedente è già in uso.");
+                    store.Slots.Remove(id);
+                    store.Slots.Add(target,slot);
+                }
+                try {
+                    if(!PrepareDisk(slot,target,model,file,saved=>dialogs.Confirm(project.Name,station.Code,saved,slot.Generation!=null)))
+                        return new{cancelled=true};
+                } finally {
+                    if(target!=id && slot.Generation==null){
+                        store.Slots.Remove(target);
+                        store.Slots.Add(id,slot);
+                    }
+                }
             }
             return null;
         }

@@ -39,6 +39,9 @@
 !/Prove/*/*.csproj
 !/Prove/*/.gitignore
 !/Prove/SerialeIsolato/README.md
+!/Prove/TapLinux/TestPool.sh
+!/Prove/ParitaGui/prova.js
+!/Prove/ParitaLinux/TestManager.sh
 
 **/bin/
 **/obj/

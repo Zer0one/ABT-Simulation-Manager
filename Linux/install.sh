@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.7
-digest=514f9afc785fa77464c5879f4d1ada0590d252fb9ae1e0f38e1a30c28bbe351b
+version=0.1.8
+digest=a33a81eb0691338b0519f69919d763c50bd6e9abb62fdbc88c8990c0e4d434af
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim
@@ -12,9 +12,9 @@ state=/var/lib/abt-sim
 tool=/usr/local/sbin/abt-manager
 units=/etc/systemd/system
 services=(abt-helper.service abt-gui.service)
-network_units=(abt-bridge.service abt-observer.service)
+network_units=(abt-vm-pool.path abt-bridge.service abt-observer.service)
 previous_network=()
-templates=(abt-vm@.socket abt-vm@.service)
+templates=(abt-vm@.socket abt-vm@.service abt-vm-pool.service)
 sockets=(abt-vm@{01..25}.socket)
 vm_dir=/run/abt-vm
 switch=0
@@ -39,6 +39,10 @@ cleanup(){
                 rm -f -- "$units/$unit"
             fi
         done
+        if [[ ! -f $work/abt-vm-pool.service ]]; then
+            systemctl stop abt-vm-pool.service 2>/dev/null
+            rm -f -- "$units/abt-vm-pool.service"
+        fi
         # Solo la prima installazione o la migrazione da 0.1.3 possono
         # aver aggiunto le socket. Quelle già esistenti non vengono fermate.
         if ((new_sockets)); then
@@ -121,13 +125,49 @@ SETUP
 }
 
 create_network_units(){
+    cat > "$units/abt-vm-pool.path" <<'PATHUNIT'
+[Unit]
+Description=ABT Simulation Manager - richiesta canali VM
+
+[Path]
+PathExists=/run/abt-bridge/sync-vm
+Unit=abt-vm-pool.service
+
+[Install]
+WantedBy=multi-user.target
+PATHUNIT
+    cat > "$units/abt-vm-pool.service" <<'SYNCUNIT'
+[Unit]
+Description=ABT Simulation Manager - canali VM aggiuntivi
+StartLimitIntervalSec=5
+StartLimitBurst=40
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/abt-manager sync-vm
+TimeoutStartSec=15
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/run/abt-bridge
+ProtectControlGroups=yes
+ProtectKernelTunables=yes
+InaccessiblePaths=/etc/abt-sim /var/lib/abt-sim -/run/credentials -/run/abt-sim
+SYNCUNIT
+    chmod 644 "$units"/abt-vm-pool.{path,service}
     # Solo questi due processi ricevono capability di rete. Il gestore del
     # bridge lavora su netlink e restituisce lo stato sulla socket locale.
     cat > "$units/abt-bridge.service" <<UNIT
 [Unit]
 Description=ABT Simulation Manager - collegamento delle TAP
 Requires=abt-setup.service
-After=abt-setup.service
+Wants=abt-vm-pool.path
+After=abt-setup.service abt-vm-pool.path
 Before=abt-helper.service
 
 [Service]
@@ -156,7 +196,8 @@ ProtectHome=yes
 ProtectSystem=strict
 ProtectControlGroups=yes
 ProtectKernelTunables=yes
-InaccessiblePaths=$cfg $state -/run/credentials -/run/abt-sim -/run/abt-vm
+InaccessiblePaths=$cfg $state -/run/credentials -/run/abt-sim
+ReadOnlyPaths=-/run/abt-vm
 
 [Install]
 WantedBy=multi-user.target
@@ -240,12 +281,12 @@ PrivateTmp=yes
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=$state
+ReadWritePaths=$state /srv/abt-sim
 UNIT
     for part in helper gui; do
         local extra= after=
         if [[ $part == helper ]]; then
-            extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700\nLoadCredential=simulator-vault:/etc/abt-sim/simulator-vault.key'
+            extra=$'RuntimeDirectory=abt-sim\nRuntimeDirectoryMode=0700\nReadWritePaths=/srv/abt-sim\nLoadCredential=simulator-vault:/etc/abt-sim/simulator-vault.key'
             after="${network_units[*]} ${sockets[*]}"
         else
             after=abt-helper.service
@@ -322,7 +363,7 @@ vault_key()(
         die "Directory delle chiavi del simulatore non valida."
     shopt -s nullglob dotglob
     local saved=("$state"/Vault/*.json)
-    ((${#saved[@]} == 0)) ||
+    ((${#saved[@]} == 0)) && [[ ! -e $state/helper-root.json && ! -L $state/helper-root.json ]] ||
         die "Chiave di protezione mancante. Ripristinare $file dal backup per leggere le chiavi già salvate."
     [[ ${1:-} != check ]] || exit 0
 
@@ -356,6 +397,7 @@ sockets_ready(){
 
 network_ready(){
     local socket=/run/abt-bridge/control.sock
+    systemctl is-active --quiet abt-vm-pool.path &&
     systemctl is-active --quiet abt-bridge.service &&
         systemctl is-active --quiet abt-observer.service &&
         [[ -S $socket && ! -L $socket && $(stat -c '%U:%G' "$socket") == abt-bridge:abt-sim ]] &&
@@ -448,11 +490,17 @@ main(){
     for unit in "${services[@]}" "${network_units[@]}" "${templates[@]}"; do
         [[ ! -L $units/$unit ]] || die "Collegamento inatteso: $units/$unit"
     done
-    for unit in "${network_units[@]}"; do
+    local marker
+    for unit in "${network_units[@]}" abt-vm-pool.service; do
+        case "$unit" in
+            abt-vm-pool.path) marker='PathExists=/run/abt-bridge/sync-vm' ;;
+            abt-vm-pool.service) marker='ExecStart=/usr/local/sbin/abt-manager sync-vm' ;;
+            *) marker="ExecStart=$app/current/abt-sim " ;;
+        esac
         if [[ -e $units/$unit ]]; then
-            [[ -n $old && -f $units/$unit ]] && grep -Fq "ExecStart=$app/current/abt-sim " "$units/$unit" ||
+            [[ -n $old && -f $units/$unit ]] && grep -Fq "$marker" "$units/$unit" ||
                 die "Servizio già in uso: $unit"
-            previous_network+=("$unit")
+            if [[ $unit != abt-vm-pool.service ]]; then previous_network+=("$unit"); fi
         elif [[ -n $(systemctl show -p FragmentPath --value "$unit" 2>/dev/null || :) ]]; then
             die "Servizio già in uso: $unit"
         fi
@@ -480,6 +528,9 @@ main(){
     check_directory /run/abt-observer abt-sim:abt-sim
     check_directory "$state" abt-sim:abt-sim
     check_directory "$state/Vault" abt-sim:abt-sim
+    check_directory /srv/abt-sim abt-sim:abt-sim
+    [[ ! -L /srv ]] || die "Verificare il percorso /srv prima di installare."
+    install -d -m 700 -o abt-sim -g abt-sim /srv/abt-sim
     install -d -m 700 -o abt-sim -g abt-sim "$state"
     install -d -m 700 -o abt-sim -g abt-sim "$state/Vault"
     install -d -m 750 -o root -g abt-sim "$cfg"
@@ -512,7 +563,7 @@ main(){
     systemctl enable "${network_units[@]}" "${services[@]}"
     if [[ -z $old ]]; then systemctl enable --now abt-setup.service; fi
     systemctl enable --now "${sockets[@]}"
-    sockets_ready || die "Verifica delle 25 socket abt-vm fallita."
+    sockets_ready || die "Verifica dei canali di base abt-vm fallita."
     systemctl start "${network_units[@]}"
     network_ready || die "Verificare abt-bridge, abt-observer e /run/abt-bridge/control.sock."
     systemctl start abt-helper abt-gui

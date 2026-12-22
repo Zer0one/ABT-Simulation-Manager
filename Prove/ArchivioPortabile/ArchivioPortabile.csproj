@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)..\..\src\NuGet.Config</RestoreConfigFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/StationArchive.cs;../../src/ModelCatalog.cs;../../src/Projects.cs;../../src/SimulationProject.cs" />
+    <Compile Include="../../Linux/ArchiveHeader.cs;../../Linux/ProjectStore.cs" />
+  </ItemGroup>
+</Project>

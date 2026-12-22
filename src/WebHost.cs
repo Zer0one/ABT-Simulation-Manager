@@ -45,7 +45,7 @@ internal static class LocalWeb
         var token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var expected=Encoding.ASCII.GetBytes("Bearer "+token);
         var assets=new Dictionary<string,(byte[] Bytes,string Type)>();
-        foreach(var (file,type) in new Dictionary<string,string>{{"index.html","text/html; charset=utf-8"},{"app.css","text/css; charset=utf-8"},{"app.js","text/javascript; charset=utf-8"},{"drop.js","text/javascript; charset=utf-8"},{"icon.ico","image/x-icon"}}){
+        foreach(var (file,type) in new Dictionary<string,string>{{"index.html","text/html; charset=utf-8"},{"app.css","text/css; charset=utf-8"},{"app.js","text/javascript; charset=utf-8"},{"transfer.js","text/javascript; charset=utf-8"},{"drop.js","text/javascript; charset=utf-8"},{"icon.ico","image/x-icon"}}){
             using var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(file)??throw new InvalidOperationException();
             using var mem=new MemoryStream();stream.CopyTo(mem);
             assets["/"+file]=(mem.ToArray(),type);
@@ -77,14 +77,16 @@ internal static class LocalWeb
                 await res.Body.WriteAsync(fromLan&&(path is "/" or "/index.html")?lanPage:asset.Bytes);
                 return;
             }
-            if(path!="/api"||req.Method!="POST"){res.StatusCode=404;return;}
-            if(req.Headers.Origin.ToString()!=req.Scheme+"://"+host || !req.HasJsonContentType()||
+            bool transfer=StationHttp.Matches(path);
+            if((!transfer&&path!="/api")||req.Method!="POST"){res.StatusCode=404;return;}
+            if(req.Headers.Origin.ToString()!=req.Scheme+"://"+host || (!transfer&&!req.HasJsonContentType())||
                 !fromLan&&!CryptographicOperations.FixedTimeEquals(expected,Encoding.ASCII.GetBytes(req.Headers.Authorization.ToString()))){
                 res.StatusCode=403;return;
             }
             bool entered=false,read=false;
             try{
-                Request? command=await JsonSerializer.DeserializeAsync<Request>(req.Body,Local.Json,context.RequestAborted);
+                Request? command=transfer?await StationHttp.Read(req,context.RequestAborted):
+                    await JsonSerializer.DeserializeAsync<Request>(req.Body,Local.Json,context.RequestAborted);
                 if(command?.Op==null){res.StatusCode=400;return;}
                 read=command.Op is "status" or "connectionInfo" or "lanInfo";
                 entered=gui.Enter(read);
@@ -97,11 +99,15 @@ internal static class LocalWeb
                     _=>215000};
                 var reply=command.Op is "lanInfo" or "lanSet"
                     ?await access.Execute(command)
-                    :await link.Call(command with{User=null},timeoutMs,connectMs,context.RequestAborted);
+                    :await link.Call(command with{User=null},timeoutMs,connectMs,context.RequestAborted,transfer?new StationHttp(context):null);
+                if(res.HasStarted){if(!reply.Ok)context.Abort();return;}
                 launchError=null;
                 res.StatusCode=reply.Status;
                 await res.WriteAsJsonAsync(reply,Local.Json);
-            }catch(JsonException){res.StatusCode=400;}
+            }catch(OperatorError e) when(!res.HasStarted){
+                res.StatusCode=400;
+                await res.WriteAsJsonAsync(new Answer(false,null,e.Message,400),Local.Json);
+            }catch(JsonException) when(!res.HasStarted){res.StatusCode=400;}
             catch when(!res.HasStarted){
                 res.StatusCode=503;
                 await res.WriteAsJsonAsync(new Answer(false,null,launchError??"Helper non raggiungibile.",503),Local.Json);

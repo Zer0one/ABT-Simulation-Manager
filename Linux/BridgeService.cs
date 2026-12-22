@@ -8,13 +8,13 @@ namespace AbtSim;
 
 // Servizio separato con CAP_NET_ADMIN. Soltanto i bridge Linux già esistenti
 // possono ricevere le TAP. Schede, routing e gateway del PC non sono modificabili.
-internal sealed class BridgeService
+internal sealed partial class BridgeService
 {
     const string Home="br-abt", FileName="/var/lib/abt-bridge/bridges.json";
-    static readonly string[] Pool=Enumerable.Range(1,25).Select(n=>$"ABTSimTAP{n:D2}").ToArray();
     sealed record Config(string Bridge, Dictionary<string,string[]> Profiles);
     sealed record Address(string Cidr, string Label, bool Secondary);
-    sealed record Link(string Name, string? Master, bool Up, bool Carrier, bool IsBridge, Address[] Ips);
+    sealed record Link(string Name, string? Master, bool Up, bool Carrier, bool IsBridge, Address[] Ips,
+        int Index,bool GlobalV6);
     sealed record View(Dictionary<string,Link> Links, HashSet<string> Protected, string Management, string? Shared);
     Config config=new(Home,new());
     string? failure;
@@ -52,8 +52,12 @@ internal sealed class BridgeService
             string name=item.GetProperty("ifname").GetString()!;
             var flags=item.GetProperty("flags").EnumerateArray().Select(f=>f.GetString()).ToArray();
             var ips=new List<Address>();
+            bool globalV6=false;
             foreach(var address in item.GetProperty("addr_info").EnumerateArray()){
-                if(address.GetProperty("family").GetString()!="inet")continue;
+                if(address.GetProperty("family").GetString()!="inet"){
+                    globalV6|=address.TryGetProperty("scope",out var scope) && scope.GetString()=="global";
+                    continue;
+                }
                 string local=address.GetProperty("local").GetString()!;
                 if(local==management)reserved.Add(name);
                 ips.Add(new(local+"/"+address.GetProperty("prefixlen").GetInt32(),
@@ -62,7 +66,8 @@ internal sealed class BridgeService
             }
             links[name]=new(name,item.TryGetProperty("master",out var master)?master.GetString():null,
                 flags.Contains("UP"),flags.Contains("LOWER_UP"),
-                Valid(name)&&Directory.Exists("/sys/class/net/"+name+"/bridge"),ips.ToArray());
+                Valid(name)&&Directory.Exists("/sys/class/net/"+name+"/bridge"),ips.ToArray(),
+                item.GetProperty("ifindex").GetInt32(),globalV6);
         }
         foreach(string family in new[]{"-4","-6"}){
             using var routes=JsonDocument.Parse(Ip("-j",family,"route","show","default"));
@@ -74,10 +79,10 @@ internal sealed class BridgeService
         return new(links,reserved,management,shared);
     }
 
-    static string[] OtherPorts(View view,string name) => view.Links.Values
+    string[] OtherPorts(View view,string name) => view.Links.Values
         .Where(d=>d.Master==name && !Pool.Contains(d.Name)).Select(d=>d.Name).Order().ToArray();
 
-    static string? Problem(View view,string name)
+    string? Problem(View view,string name)
     {
         if(!view.Links.TryGetValue(name,out var link) || !link.IsBridge)return "Bridge non disponibile.";
         if(view.Shared!=null){
@@ -93,11 +98,10 @@ internal sealed class BridgeService
         return null;
     }
 
-    static void CheckPool(View view)
+    void CheckPool(View view)
     {
         foreach(string name in Pool)
-            Check(view.Links.TryGetValue(name,out var tap) && tap.Up && Sys(name,"ifalias")=="abt-sim" &&
-                (Convert.ToInt32(Sys(name,"tun_flags"),16)&2)!=0 && !view.Protected.Contains(name),
+            Check(view.Links.TryGetValue(name,out var tap) && tap.Up && OwnsTap(view,tap),
                 "Controllare le TAP del Manager prima di cambiare bridge.");
     }
 
@@ -112,11 +116,11 @@ internal sealed class BridgeService
             .Select(v=>new BridgeDevice(v.Name,v.Name,OtherPorts(view,v.Name),
                 v.Ips.Select(a=>new BridgeAddress(a.Cidr,Managed(view,v,a))).ToArray(),Problem(view,v.Name))).ToArray();
         string? issue=failure??Problem(view,selected);
-        if(Pool.Any(name=>view.Links.GetValueOrDefault(name)?.Master!=selected))
-            issue??="Una o più TAP non sono collegate al bridge selezionato.";
         var busy=Pool.Any(name=>view.Links.GetValueOrDefault(name)?.Carrier==true);
-        string revision=Local.Hash(JsonSerializer.Serialize(new{selected,devices,issue,busy},Local.Json));
-        return new(selected,devices,revision,issue,busy);
+        var numbers=Pool.Select(TapPool.Number).Order().ToArray();
+        var links=numbers.Select(n=>view.Links.GetValueOrDefault(TapPool.Name(n))).ToArray();
+        string revision=Local.Hash(JsonSerializer.Serialize(new{selected,devices,issue,busy,numbers,links},Local.Json));
+        return new(selected,devices,revision,issue,busy,numbers);
     }
 
     static (uint Ip,int Prefix) Parse(string cidr,bool validate)
@@ -204,9 +208,9 @@ internal sealed class BridgeService
 
     void ChangeBridge(View view,string dest,Stack<Action> undo)
     {
-        CheckPool(view);
-        bool changing=dest!=config.Bridge || Pool.Any(t=>view.Links[t].Master!=dest);
+        bool changing=dest!=config.Bridge || Pool.Any(t=>view.Links.GetValueOrDefault(t)?.Master!=dest);
         if(changing){
+            CheckPool(view);
             Check(Pool.All(t=>!view.Links[t].Carrier),"Fermare le AS prima di cambiare bridge.");
             Check(Pool.All(t=>view.Links[t].Master is null or Home || view.Links[t].Master==config.Bridge),
                 "Una TAP è stata collegata a un altro bridge fuori dal Manager.");
@@ -247,6 +251,8 @@ internal sealed class BridgeService
         string dest=action.DeviceId??"";
         Check(Valid(dest),"Selezionare un bridge valido.");
         if(Problem(view,dest) is string issue)throw new OperatorError(issue);
+        if(action.Mode is "createTap" or "removeTap" or "syncTap")
+            return ChangeTap(action,view,dest);
         var profiles=new Dictionary<string,string[]>(config.Profiles);
         var undo=new Stack<Action>();
         try{
@@ -296,9 +302,10 @@ internal sealed class BridgeService
             // Un precedente profilo isolato non deve riportare le TAP su br-abt.
             var shared=Inspect().Shared;
             if(shared!=null)saved=new(shared,saved?.Profiles??new());
-            if(saved==null)return;
+            saved??=new(Home,new());
             Check(Valid(saved.Bridge) && saved.Profiles!=null,"Configurazione del bridge illeggibile.");
             config=saved;
+            RestoreTaps();
             Apply(new("bridge",saved.Bridge),true);
         }catch(Exception e){
             failure=e is OperatorError?e.Message:"Controllare la configurazione salvata del bridge.";
@@ -317,8 +324,11 @@ internal sealed class BridgeService
         catch(Exception e){
             result=new(null,e is OperatorError?e.Message:"Operazione non riuscita. Controllare il servizio abt-bridge.");
         }
-        limit.CancelAfter(TimeSpan.FromSeconds(2));
-        await BridgeControl.Write(io,result,limit.Token);
+        // Il canale systemd di una nuova TAP può richiedere più del timeout
+        // di lettura. Una richiesta già accettata ha una risposta autonoma.
+        using var reply=CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        reply.CancelAfter(TimeSpan.FromSeconds(2));
+        await BridgeControl.Write(io,result,reply.Token);
     }
 
     internal static async Task RunAsync(CancellationToken cancel)

@@ -114,6 +114,8 @@
   const local = () => endpoint?.mode === 'local';
   const remote = () => endpoint?.mode === 'remote';
   const selectable = project => Boolean(project && (project.kind !== 'remote' || (local() && project.available === true)));
+  const managesTaps = () => windows() || (linux() && data.tapManagement === true);
+  const stationFiles = () => linux() && data.stationTransfer === true;
 
   function button(op, label, active = true, css = '') {
     const b = el('button', css, label);
@@ -136,6 +138,28 @@
     }
   }
 
+  const transfers = createArchiveTransfers({
+    connection: () => endpoint?.connectionId,
+    source: stationById,
+    RequestError,
+    error: message => announce(message, 'error'),
+    validate(command) {
+      const station = stationById(command.stationId);
+      return canAct() && stationFiles() && data.projectId === command.projectId && selectable(currentProject()) &&
+        station?.state === 'stopped' && station.canImport && station.revision === command.revision;
+    },
+    onImport(command) {
+      const station = stationById(command.stationId);
+      const replace = station.hasDisk ?? station.canReset;
+      const target = [station.code, station.model, projectLabel(), command.file.name].filter(Boolean).join(' · ');
+      if (replace) command.force = true;
+      ask(command, target, replace ? 'Sostituire il disco della AS?' : 'Importare il disco della AS?',
+        (replace ? 'Il programma e i dati salvati nel disco attuale verranno sostituiti. Per conservarli, annulla e scegli Esporta. ' : '') +
+        'Importa solo archivi attendibili. La VM resterà ferma.', replace ? 'Sostituisci' : 'Importa',
+        confirmationSignature(station, 'import'));
+    }
+  });
+
   async function send(command, timeout = 48000) {
     const isKey = command.op === 'keyGet' || command.op === 'keySet';
     if ((isKey || runtimeOps.has(command.op) || command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
@@ -144,6 +168,9 @@
       if (!endpoint) throw new RequestError(409, 'Verifica prima la connessione all’Helper.');
       command = { ...command, connectionId: endpoint.connectionId };
     }
+    if (stationFiles() && (command.op === 'import' || command.op === 'export'))
+      return transfers.send(command, lanPage ? {} : { Authorization: 'Bearer ' + session },
+        lanPage ? 'same-origin' : 'omit', timeout);
     const guard = new AbortController();
     const expiry = setTimeout(() => guard.abort(), timeout);
     try {
@@ -189,6 +216,7 @@
           (runtimeOps.has(item.dataset.op) && !local()) ||
           (item.dataset.op === 'exportRuntime' && !data.image?.available) ||
           (item.dataset.op === 'deployRuntime' && data.image?.available) ||
+          (item.dataset.op === 'createTap' && !managesTaps()) ||
           (item.dataset.op === 'clear-key' && keyState === 'saving');
       }
     });
@@ -722,7 +750,7 @@
         if (view === 'stations') scrollArea().scrollTop = 0;
       }
       const helperError = updated.helperError?.trim() || '';
-      Object.assign(data, updated, { helperError, storage: helperError ? null : updated.storage ?? null });
+      data = { ...updated, helperError, storage: helperError ? null : updated.storage ?? null };
       clearTimeout(bacnetExpiry);
       bacnetExpired = Boolean(helperError);
       if (!helperError) bacnetExpiry = setTimeout(() => {
@@ -1415,7 +1443,7 @@
     } else if (station.pin) {
       const tap = tapByNumber(station.pin);
       if (!tap || tap.status === 'missing') {
-        cell.append(state('Mancante', 'warn'), sub(linux() ? 'Controlla ' + bridgeName() : 'Ricreata all’avvio'));
+        cell.append(state('Mancante', 'warn'), sub(managesTaps() ? 'Ricreata all’avvio' : 'Controlla ' + bridgeName()));
       } else if (tap.status === 'blocked') {
         cell.append(state('Non disponibile', 'warn'));
       } else {
@@ -1451,13 +1479,14 @@
     actions.setAttribute('role', 'group');
     actions.setAttribute('aria-label', 'Comandi per ' + station.code);
     actions.append(
-      active || fault ? button('stop', 'Ferma', true, 'danger') : button('start', 'Avvia', start, 'accent'),
+      active || fault || station.forceStop ? button('stop', 'Ferma', true, 'danger') : button('start', 'Avvia', start, 'accent'),
       paused ? button('resume', 'Riprendi', true, 'accent') : button('pause', 'Pausa', run),
       button('restart', 'Riavvia', active),
       button('reset', 'Ripristina', idle && station.canReset === true),
-      button('export', 'Esporta', idle && station.canExport === true),
-      button('import', 'Importa', idle && station.canImport === true)
+      button('export', 'Esporta', idle && (windows() || stationFiles()) && station.canExport === true),
+      button('import', 'Importa', idle && (windows() || stationFiles()) && station.canImport === true)
     );
+    if (station.forceStop) actions.firstElementChild.title = 'Chiusura forzata disponibile dopo conferma';
     const description = el('div', 'station-description', station.description?.trim() || '—');
     status.className = 'station-status';
     item.append(identity, description, status, association(station), effectiveLink(station), actions);
@@ -1514,7 +1543,7 @@
     const owner = box(tap.owner || '—');
     if (tap.owner || tap.project) owner.append(sub([tap.project, tap.fixed ? 'Fissa' : 'Automatica'].filter(Boolean).join(' · ')));
     const actions = el('div', 'actions');
-    if (!linux()) actions.append(button('removeTap', 'Rimuovi', free(tap)));
+    if (managesTaps()) actions.append(button('removeTap', 'Rimuovi', free(tap)));
     else actions.append(sub(bridgeName()));
     item.append(box(el('strong', '', tap.name)), status, owner, actions);
     return item;
@@ -1582,7 +1611,7 @@
     const query = stationFilter.value.trim().toLowerCase();
     get('clear-filter').hidden = !stationFilter.value;
     const nextStations = JSON.stringify([data.projectId, data.stations.map(stationSnapshot), data.taps,
-      data.network?.revision, data.network?.issue, deviceName(), query]);
+      data.network?.revision, data.network?.issue, deviceName(), query, managesTaps(), stationFiles()]);
     if (stationSignature !== nextStations) {
       const position = keepPosition && view === 'stations' ? readPosition() : null;
       const hadSelection = get('station-list').contains(document.activeElement);
@@ -1620,17 +1649,17 @@
     projectHeader();
     get('interfaces-note').textContent = linux() ? 'TAP persistenti · Bridge ' + bridgeName() :
       'Interfacce gestite · Tutti i progetti';
-    get('tap-action-title').textContent = linux() ? 'Bridge' : 'Gestione';
-    get('interfaces').querySelector('[data-op=createTap]').hidden = linux();
+    get('tap-action-title').textContent = managesTaps() ? 'Gestione' : 'Bridge';
+    get('interfaces').querySelector('[data-op=createTap]').hidden = !managesTaps();
     renderNetwork();
     renderStations();
-    const nextTaps = JSON.stringify([data.taps, data.network, Boolean(data.helperError)]);
+    const nextTaps = JSON.stringify([data.taps, data.network, managesTaps(), Boolean(data.helperError)]);
     if (tapSignature !== nextTaps) {
       const sorted = [...data.taps].sort((a, b) => a.number - b.number);
       const rows = sorted.map(tapRow);
       if (windows()) rows.unshift(npcapRow(data.network));
       if (!sorted.length) rows.push(empty(data.helperError ? 'Collega l’Helper per consultare le interfacce di rete.' :
-        linux() ? 'Nessuna TAP rilevata sul bridge ' + bridgeName() + '.' :
+        !managesTaps() ? 'Nessuna TAP rilevata sul bridge ' + bridgeName() + '.' :
         'Nessuna TAP gestita. Puoi crearne una qui o al primo avvio su TAP.'));
       get('tap-list').replaceChildren(...rows);
       tapSignature = nextTaps;
@@ -1915,7 +1944,7 @@
     }
     if (command.op === 'removeTap') {
       const tap = tapByNumber(command.number);
-      return Boolean(tap) && free(tap) && signature === JSON.stringify(tap);
+      return managesTaps() && Boolean(tap) && free(tap) && signature === JSON.stringify(tap);
     }
     const target = stationById(command.stationId);
     return data.projectId === command.projectId && selectable(currentProject()) &&
@@ -1953,8 +1982,10 @@
     const where = remote() ? ' sul PC dell’Helper (' + endpoint.ip + ')' : '';
     const labels = {
       browse: ['Seleziona un archivio ABT sul PC della GUI…', 'Archivio aperto in sola lettura.'],
-      createTap: ['Creazione TAP in corso. Controlla la richiesta di Windows' + where + '.', 'Interfaccia TAP creata.'],
-      removeTap: ['Rimozione TAP in corso. Controlla la richiesta di Windows' + where + '.', name + ' rimossa.'],
+      createTap: [linux() ? 'Creazione TAP su ' + bridgeName() + '…' :
+        'Creazione TAP in corso. Controlla la richiesta di Windows' + where + '.', 'Interfaccia TAP creata.'],
+      removeTap: [linux() ? 'Rimozione di ' + name + ' da ' + bridgeName() + '…' :
+        'Rimozione TAP in corso. Controlla la richiesta di Windows' + where + '.', name + ' rimossa.'],
       pin: ['Aggiornamento dell’associazione…', command.mode === 'npcap' ? code + ' associata a Npcap.' :
         name ? name + ' riservata a ' + code + '.' : code + ' in modalità automatica.'],
       start: ['Avvio di ' + code + where + '…', linux() ? 'VM di ' + code + ' avviata sul bridge ' + bridgeName() + '.' :
@@ -1964,8 +1995,10 @@
       resume: ['Ripresa di ' + code + '…', 'Ripresa richiesta per ' + code + '.'],
       restart: ['Riavvio di ' + code + '…', 'Riavvio richiesto per ' + code + '.'],
       reset: ['Eliminazione del disco di ' + code + '…', 'Disco di ' + code + ' eliminato. Al prossimo avvio verrà creato un disco nuovo. Ripeti Assign e Load in ABT Site.'],
-      export: ['Scegli dove salvare l’archivio .abtsim di ' + code + ' nella finestra di Windows' + where + '…', 'Disco di ' + code + ' esportato.'],
-      import: ['Seleziona l’archivio .abtsim di ' + code + ' nella finestra di Windows' + where + '…', 'Disco di ' + code + ' importato. La VM è ferma.']
+      export: [stationFiles() ? 'Esportazione di ' + code + '…' :
+        'Scegli dove salvare l’archivio .abtsim di ' + code + ' nella finestra di Windows' + where + '…', 'Disco di ' + code + ' esportato.'],
+      import: [stationFiles() ? 'Importazione di ' + code + '…' :
+        'Seleziona l’archivio .abtsim di ' + code + ' nella finestra di Windows' + where + '…', 'Disco di ' + code + ' importato. La VM è ferma.']
     };
     const messages = labels[command.op];
     if (messages) perform(command, messages[0], messages[1]);
@@ -1976,6 +2009,10 @@
     if (station.state === 'fault' && op !== 'stop') return;
     if (station.recovery && ['start', 'reset', 'export', 'import'].includes(op)) return;
     const command = { op, projectId: data.projectId, stationId: station.id, revision: station.revision };
+    if (linux() && (op === 'import' || op === 'export')) {
+      if (!stationFiles() || station.state !== 'stopped' || !(op === 'import' ? station.canImport : station.canExport)) return;
+      if (op === 'import') return transfers.choose(command);
+    }
     if (op === 'stop' && station.forceStop) command.force = true;
     const npcapStart = op === 'start' && station.mode === 'npcap';
     if (npcapStart) {
@@ -2055,11 +2092,12 @@
     }
     if (op === 'folder' || op === 'resetFolder') scanFolder(op === 'resetFolder');
     else if (op === 'pickFolder') perform({ op, projectId: selected }, 'Seleziona una cartella sul PC della GUI…', 'Elenco dei progetti aggiornato.');
-    else if (op === 'browse' || op === 'createTap') execute({ op });
+    else if (op === 'browse' || (op === 'createTap' && managesTaps())) execute({ op });
     else if (op === 'removeTap') {
       const tap = tapByNumber(trigger.closest('[data-tap]').dataset.tap);
       if (tap && free(tap)) ask({ op, number: tap.number, revision: tap.revision }, tap.name,
-        'Rimuovere l’interfaccia TAP?', 'Windows disinstallerà questa interfaccia dal PC.', 'Rimuovi', JSON.stringify(tap));
+        'Rimuovere l’interfaccia TAP?', linux() ? 'La TAP libera sarà eliminata dal bridge ' + bridgeName() + '.' :
+          'Windows disinstallerà questa interfaccia dal PC.', 'Rimuovi', JSON.stringify(tap));
     } else stationCommand(op, stationById(trigger.closest('[data-station]')?.dataset.station));
   });
 

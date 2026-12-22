@@ -18,8 +18,7 @@ internal static class BacnetObserver
 
     internal static string Owner(string id,string token) => Local.Hash(id+"/"+token);
     internal static string PathFor(string tap) => Path.Combine(DirectoryName,tap+".json");
-    internal static bool ValidTap(string tap) => tap.Length==11 && tap.StartsWith("ABTSimTAP",StringComparison.Ordinal)
-        && char.IsAsciiDigit(tap[9]) && char.IsAsciiDigit(tap[10]) && int.Parse(tap.AsSpan(9)) is >=1 and <=25;
+    internal static bool ValidTap(string tap) => TapPool.Number(tap)>0;
 
     internal static int TapIndex(string tap)
     {
@@ -48,9 +47,9 @@ internal static class BacnetObserver
         var registry=PrivateSettings.Load<Dictionary<string,Slot>>(Path.Combine(Local.Root,"stations.json"));
         if(registry==null)return result;
         foreach(var (id,slot) in registry){
-            if(slot?.Lease is not {Tap:>=1 and <=25} lease || id.Length!=64 || !id.All(char.IsAsciiHexDigit) ||
+            if(slot?.Lease is not {Tap:>=1 and <=TapPool.Maximum} lease || id.Length!=64 || !id.All(char.IsAsciiHexDigit) ||
                 !Guid.TryParseExact(lease.Token,"N",out _))continue;
-            result.Add($"ABTSimTAP{lease.Tap:D2}",new(Owner(id,lease.Token),SimulationProject.VmMac(id)));
+            result.Add(TapPool.Name(lease.Tap),new(Owner(id,lease.Token),SimulationProject.VmMac(id)));
         }
         return result;
     }

@@ -10,7 +10,10 @@ using System.Xml.Linq;
 
 namespace AbtSim;
 
-public sealed record ProjectInfo(string Id, string Name, string FilePath, string Kind="site", string Folder="", string Version="",string? SiteId=null);
+public sealed record ProjectInfo(string Id, string Name, string FilePath, string Kind="site", string Folder="", string Version="",string? SiteId=null)
+{
+    internal string? ArchiveStamp { get; init; }
+}
 public sealed record Station(string Id, string Code, string Model, int? Instance, string? Ip, string? Description = null, int? UdpPort = 47808);
 
 /// <summary>Catalogo ABT. Legge soltanto metadati e non estrae file su disco.</summary>
@@ -139,7 +142,21 @@ public static class Projects
     private sealed class NotCustomerProject : Exception { }
 
     // Da usare con un file o una cartella selezionati localmente dall'operatore.
-    public static ProjectInfo FromPath(string path) => Describe(Canonical(path));
+    public static ProjectInfo FromPath(string path)
+    {
+        var source = Describe(Canonical(path));
+        if (source.Kind != "archive") return source;
+        // L'identità viaggia con l'archivio. Conservare il precedente ID
+        // di Windows per gli slot esistenti, senza trasmettere il percorso.
+        using var input = File.OpenRead(source.FilePath);
+        var id = Convert.ToHexString(SHA256.HashData(input));
+        return source with { Id = id, ArchiveStamp = source.Id };
+    }
+
+    // Il controllo periodico della GUI deve restare indipendente dalla
+    // dimensione dell'archivio. Una modifica richiede una nuova apertura.
+    internal static bool IsCurrent(ProjectInfo source) =>
+        Describe(Canonical(source.FilePath)).Id == (source.ArchiveStamp ?? source.Id);
 
     private static ProjectInfo Describe(string path)
     {
@@ -169,7 +186,7 @@ public static class Projects
             name = Path.GetFileNameWithoutExtension(path);
             kind = "archive";
         }
-        // Copie in cartelle diverse devono mantenere stati delle VM separati.
+        // L'identità delle cartelle ABT resta distinta per percorso.
         string id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant() + "|" + revision)));
         return new ProjectInfo(id, name, path, kind, Version:version, SiteId:siteId);
     }
@@ -178,7 +195,7 @@ public static class Projects
     {
         void CheckRevision()
         {
-            if (FromPath(project.FilePath).Id != project.Id)
+            if (!IsCurrent(project))
                 throw new InvalidDataException("La sorgente ABT è cambiata. Aggiornare l’elenco dei progetti.");
         }
         CheckRevision();

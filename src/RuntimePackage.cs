@@ -161,6 +161,7 @@ internal static partial class RuntimePackage
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
+#if !ABT_LINUX
     internal static void Export(string outputPath)
     {
         string output = ArchivePath(outputPath), source = Local.Siemens;
@@ -215,6 +216,7 @@ internal static partial class RuntimePackage
         }
     }
 
+#endif
     // Il writer v1 non usa commenti, ZIP64 né archivi multi-volume. Limitare la
     // directory centrale prima di far materializzare l'elenco completo a ZipArchive.
     static void CheckZip(FileStream input)
@@ -251,6 +253,7 @@ internal static partial class RuntimePackage
         return manifest;
     }
 
+#if !ABT_LINUX
     internal static void Deploy(string inputPath)
     {
         string archive = ArchivePath(inputPath);
@@ -410,6 +413,7 @@ internal static partial class RuntimePackage
             InvalidDataException or JsonException or OperatorError or System.Security.SecurityException) { return false; }
     }
 
+#endif
     static Manifest InstalledIndex(string directory)
     {
         var index = Path.Combine(directory, Index);

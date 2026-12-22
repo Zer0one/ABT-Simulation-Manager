@@ -30,9 +30,10 @@ internal sealed class HelperListener : IAsyncDisposable
     readonly IPAddress management;
     readonly X509Certificate2 certificate;
     readonly Func<Request,Answer> execute;
+    readonly Func<Request,string,Answer> transfer;
     readonly Action clearRemote;
     readonly string configDirectory;
-    readonly string file = Path.Combine(Local.Root, "helper-access.json");
+    static string file => Path.Combine(Local.Root, "helper-access.json");
     readonly SemaphoreSlim settings = new(1,1);
     readonly SemaphoreSlim dispatch = new(1,1);
     volatile Binding? current;
@@ -42,11 +43,12 @@ internal sealed class HelperListener : IAsyncDisposable
     bool started, closed;
 
     internal HelperListener(IPAddress ip, X509Certificate2 cert, Func<Request,Answer> execute,
-        Action clearRemote, string configDirectory)
+        Action clearRemote, string configDirectory, Func<Request,string,Answer> transfer)
     {
         management = ip;
         certificate = cert;
         this.execute = execute;
+        this.transfer = transfer;
         this.clearRemote = clearRemote;
         this.configDirectory = configDirectory;
         access = new(ip.ToString(), DefaultPort, "", "", false);
@@ -100,6 +102,13 @@ internal sealed class HelperListener : IAsyncDisposable
         if (binding == null) return false;
         try { return RemoteClient.Source(binding.Peer, binding.Local).Equals(binding.Local); }
         catch (Exception e) when (e is OperatorError or NetworkInformationException) { return false; }
+    }
+
+    internal async Task<Answer> WithSettings(Func<Answer> run)
+    {
+        await settings.WaitAsync();
+        try { return run(); }
+        finally { settings.Release(); }
     }
 
     internal async Task<Answer> ExecuteAsync(Request req)
@@ -233,6 +242,20 @@ internal sealed class HelperListener : IAsyncDisposable
             req.Host.Value != $"{binding.Local}:{ctx.Connection.LocalPort}" || req.Headers.Keys.Any(ProxyHeader) ||
             req.Headers.Authorization.Count != 1 || !CryptographicOperations.FixedTimeEquals(binding.Authorization,
                 Encoding.ASCII.GetBytes(req.Headers.Authorization.ToString()))) { res.StatusCode=403; return; }
+        if(req.Path.Value==StationHttp.Route){
+            try{
+                await StationEndpoint.Receive(ctx,async (cmd,path)=>{
+                    await dispatch.WaitAsync(ctx.RequestAborted);
+                    try{
+                        if(!ReferenceEquals(current,binding)||!Active()||cmd.Protocol!=Protocol||
+                           SimulationProject.IsRemote(cmd.ProjectId))
+                            return new Answer(false,null,"Collegamento non autorizzato o cambiato.",403);
+                        return transfer(cmd,path);
+                    }finally{dispatch.Release();}
+                });
+            }catch(Exception) when(!res.HasStarted){res.StatusCode=400;}
+            return;
+        }
         if (req.Method != "POST" || req.Path.Value != "/v1/request" || req.QueryString.HasValue) { res.StatusCode=404; return; }
         if (!req.HasJsonContentType() || req.Headers.ContainsKey("Content-Encoding")) { res.StatusCode=415; return; }
         if (req.ContentLength is null or <= 0 or > Program.ApiLimit) { res.StatusCode=413; return; }
@@ -249,7 +272,8 @@ internal sealed class HelperListener : IAsyncDisposable
                 if (!ReferenceEquals(current,binding) || !Active()) { res.StatusCode=403; return; }
                 if (cmd.Protocol != Protocol)
                     result = new(false,null,"Versioni del protocollo incompatibili. Aggiorna GUI e Helper.",409);
-                else if (cmd.Op is "hello" or "status" or "pin" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "network")
+                else if (cmd.Op is "hello" or "status" or "pin" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "network"
+                    or "createTap" or "removeTap")
                     result = execute(cmd);
                 else result = new(false,null,"Operazione disponibile solo sul PC locale.",403);
             }

@@ -213,7 +213,8 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
 
             // Un comando già partito può terminare anche se si perde il collegamento.
             // Non ripetere l'operazione e non restituire dettagli di eccezioni interne.
-            limit.CancelAfter(TimeSpan.FromSeconds(request.Op=="start"?StartupTimeouts.HelperSeconds:195));
+            limit.CancelAfter(TimeSpan.FromSeconds(request.Op switch {
+                "start"=>StartupTimeouts.HelperSeconds, "import" or "export"=>840, _=>195 }));
             var answer=await Task.Run(()=>handle(request),limit.Token).WaitAsync(limit.Token);
             var data=JsonSerializer.SerializeToUtf8Bytes(answer,Local.Json);
             if(data.Length>ReplyLimit){res.StatusCode=500;return;}
@@ -224,14 +225,16 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
         catch when(!res.HasStarted){res.StatusCode=500;}
     }
 
-    internal static Task<Answer> Call(RemoteEndpoint target,Request request,CancellationToken cancel)
+    internal static Task<Answer> Call(RemoteEndpoint target,Request request,CancellationToken cancel,
+        Func<HttpClient,HttpRequestMessage,byte[],CancellationToken,Task<Answer>>? relay=null)
     {
         var peer=Address(target.Ip,target.Port);
         var (selected,code)=SplitCode(target.Code);
-        return Send(Source(peer,selected),new IPEndPoint(peer,target.Port),code,request,cancel);
+        return Send(Source(peer,selected),new IPEndPoint(peer,target.Port),code,request,cancel,relay);
     }
 
-    static async Task<Answer> Send(IPAddress local,IPEndPoint peer,string code,Request request,CancellationToken cancel)
+    static async Task<Answer> Send(IPAddress local,IPEndPoint peer,string code,Request request,CancellationToken cancel,
+        Func<HttpClient,HttpRequestMessage,byte[],CancellationToken,Task<Answer>>? relay=null)
     {
         var (pin,secret)=Decode(code);
         var body=JsonSerializer.SerializeToUtf8Bytes(request,Local.Json);
@@ -263,7 +266,8 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
             }
         };
         using var http=new HttpClient(handler){
-            Timeout=TimeSpan.FromSeconds(request.Op=="start"?StartupTimeouts.ClientSeconds:200),
+            Timeout=TimeSpan.FromSeconds(relay!=null || request.Op is "import" or "export"
+                ?850:request.Op=="start"?StartupTimeouts.ClientSeconds:200),
             MaxResponseContentBufferSize=ReplyLimit};
         using var message=new HttpRequestMessage(HttpMethod.Post,$"https://{peer}{Route}"){
             Version=HttpVersion.Version11,VersionPolicy=HttpVersionPolicy.RequestVersionExact,
@@ -273,6 +277,7 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
         message.Headers.Authorization=new AuthenticationHeaderValue("Bearer",secret);
         message.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");
         try{
+            if(relay!=null)return await relay(http,message,body,cancel).ConfigureAwait(false);
             using var response=await http.SendAsync(message,cancel).ConfigureAwait(false);
             if(response.StatusCode==HttpStatusCode.Forbidden)
                 throw new OperatorError("Accesso negato. Verificare codice e IP della GUI autorizzata.");

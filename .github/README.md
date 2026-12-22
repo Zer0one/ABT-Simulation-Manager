@@ -2,25 +2,33 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
+## Trasferire il simulatore o una stazione
+
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.17** e **Linux 0.1.8**.
+
+| File | Cosa contiene | Come usarlo |
+|---|---|---|
+| `.abtruntime` | QEMU per Windows, kernel, base e catalogo dei modelli | Usa **Chiavi Siemens → Esporta simulatore** su Windows. Su Linux è disponibile solo **Importa simulatore** con l’Helper locale. Linux usa il proprio QEMU e scarta i binari Windows. Per preparare un altro host Windows conserva il pacchetto originale. |
+| `.ABTArchive` | Progetto ABT | Con **Apri archivio** le due GUI riconoscono lo stesso file dal contenuto. Su Linux l’altra sorgente è **Progetto aperto sulla GUI remota**, disponibile anche dalla cache locale. |
+| `.abtsim` | Disco differenziale e dati identificativi di una AS | Nella riga della AS ferma scegli **Esporta** e sulla destinazione **Importa**. Il trasferimento funziona in entrambe le direzioni fra Linux e Windows. Servono lo stesso progetto, la stessa stazione e una base compatibile. |
+
+Per i dischi creati con un vecchio ID Windows, riapri l’archivio originale nella GUI Windows dalla posizione iniziale. Vedi [compatibilità e trasferimento dei dischi](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux#trasferire-una-as).
+
 ## Aggiornare senza interrompere le AS
 
 Le funzioni comuni avanzano in parallelo su Windows e Linux. Le due piattaforme mantengono pacchetti separati. Le AS avviate da **Windows 0.4.14** o **Linux 0.1.4** conservano processo QEMU, stato di esecuzione o pausa e collegamento di rete mentre riavvii o aggiorni GUI e Helper. I comandi tornano disponibili quando il nuovo Helper si ricollega. Puoi usare anche **Sessioni e riserve**.
 
-Per il primo passaggio dalle versioni precedenti ferma le AS avviate con quelle versioni. Per le successive versioni compatibili non serve. **Ferma** chiude sempre la singola VM. Il riavvio del sistema operativo e la disconnessione della sessione utente Windows possono interrompere le simulazioni.
+Per il primo passaggio dalle versioni precedenti ferma le AS avviate con quelle versioni. Il riavvio del sistema operativo e la disconnessione della sessione utente Windows possono interrompere le simulazioni.
+
+**Ferma** invia `quit` alla singola VM. Se QEMU resta in esecuzione e il controllore lo consente, premi di nuovo **Ferma** e conferma **Forza chiusura**. Le ultime scritture potrebbero andare perse. Su Linux i controllori precedenti alla 0.1.8 acquisiscono questa funzione solo dopo aver fermato e avviato di nuovo la AS.
 
 ## Gestire le AS quando la GUI remota si disconnette
 
-Da Windows 0.4.13 e Linux 0.1.2 l’Helper conserva sul proprio disco l’ultimo progetto di simulazione ricevuto da una GUI remota autorizzata. Nella GUI collegata all’Helper locale, apri **Progetto** e scegli **Progetto della GUI remota** oppure **Ultimo progetto remoto**. Dopo 15 secondi senza aggiornamenti cambia l’etichetta e la selezione resta valida. Puoi continuare a comandare le AS anche dopo aver chiuso il browser o la GUI remota.
+L’Helper conserva sul proprio disco l’ultimo progetto di simulazione ricevuto da una GUI remota autorizzata. Nella GUI collegata all’Helper locale, apri **Progetto** e scegli **Progetto della GUI remota** su Windows o **Progetto aperto sulla GUI remota** su Linux. Dopo 15 secondi senza aggiornamenti l’etichetta diventa **Ultimo progetto remoto** e la selezione resta valida. Puoi continuare a comandare le AS anche dopo aver chiuso il browser o la GUI remota.
 
 La copia contiene i dati delle stazioni, comprese le descrizioni. L’Helper rilegge lo stato delle VM e delle interfacce a ogni aggiornamento. Il progetto rimane selezionabile al riavvio dell’Helper. Un nuovo progetto remoto sostituisce la copia. Per le AS di altri progetti usa **Sessioni e riserve**. Revocare o sostituire l’abbinamento cancella la copia attiva.
 
 ## Linux x64 · Anteprima
-
-Con **Windows 0.4.16** e **Linux 0.1.7** la spia gialla distingue una risposta BACnet prima di Assign (istanza 4194303). La spia verde conferma l’istanza di progetto. Servono un IP attuale rilevato per il MAC della VM e un IPv4 compatibile sull’interfaccia. Linux ora supporta anche [un bridge condiviso con la gestione](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux#una-sola-scheda-per-gestione-e-simulazione).
-
-Con **Linux 0.1.6** o con **Windows 0.4.15** collegato a un Helper Linux 0.1.6, apri **Interfacce di rete** per scegliere un bridge Linux già configurato e aggiungere più IPv4 al bridge attivo. Il passaggio sposta le 25 TAP e richiede le AS ferme. Puoi cambiare gli indirizzi a VM accese. Il tooltip mostra l’IP osservato sulla TAP e la spia indica la risposta BACnet. Per collegare ABT Site esterno serve una porta del bridge sulla rete di prova. Leggi [configurazione e limiti](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux#rete-di-simulazione).
-
-Dalla 0.1.5 l’Helper Linux conserva la chiave Siemens per immagine di base, come su Windows. Dopo il primo aggiornamento apri **Chiavi Siemens**, inserisci la chiave e premi **Applica** una volta. Ritroverai lo stato **Configurata** dopo i riavvii. **Pulisci** rimuove la chiave per tutti i modelli della base corrente.
 
 Per installare o aggiornare GUI e Helper su una macchina fisica o virtuale con systemd, esegui nella shell Linux
 
@@ -31,9 +39,11 @@ sudo abt-manager access
 
 La GUI parte al boot ed è raggiungibile su HTTPS alla porta 47891. Dalla 0.1.1 le nuove installazioni usano **admin** / **admin**. Usa una rete fidata e cambia la password con `sudo abt-manager passwd`. Gli aggiornamenti mantengono le credenziali esistenti.
 
-Da Linux 0.1.3 la GUI permette di configurare **Accesso remoto a questo Helper** e di selezionare un Helper locale o remoto, Windows o Linux. I progetti si aprono da archivio oppure dalla GUI remota autorizzata. La GUI headless parte già in HTTPS sulla porta 47891. L’Helper richiede un abbinamento distinto.
+Dal menu **Helper** puoi selezionare un Helper locale o remoto, Windows o Linux. **Accesso remoto a questo Helper** richiede un abbinamento distinto. Con l’Helper locale puoi anche cambiare la **Cartella dati Helper** a VM ferme. I dischi esistenti restano al loro posto.
 
-Il pacchetto Linux ha una serie di release separata. Il primo collaudo è su Debian 12 con TAP su un bridge interno isolato. Leggi [requisiti, configurazione e limiti della versione Linux](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux).
+In **Interfacce di rete** puoi gestire le TAP, scegliere il bridge e aggiungere più IPv4. All’avvio di una AS in automatico l’Helper riusa una TAP libera o ne crea una. La numerazione arriva a `ABTSimTAP9999`. Il numero di AS eseguibili dipende dalle risorse dell’host. Per raggiungerle da ABT Site esterno serve un bridge con una porta verso la LAN di simulazione. Leggi [requisiti e configurazione Linux](https://github.com/Zer0one/ABT-Simulation-Manager/tree/main/Linux).
+
+La spia gialla può indicare una risposta BACnet prima di Assign (istanza 4194303). La spia verde conferma l’istanza di progetto. Il tooltip indica l’IP osservato e il motivo dello stato.
 
 ## Windows x64 · Installazione
 

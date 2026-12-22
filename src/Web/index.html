@@ -8,6 +8,7 @@
   <link rel="icon" href="/icon.ico">
   <link rel="stylesheet" href="/app.css">
   <script defer src="/drop.js"></script>
+  <script defer src="/transfer.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -61,7 +62,7 @@
           <button id="refresh" type="button">Verifica ora</button>
         </form>
         <p class="sub" id="pairing-note" hidden>Sul PC dell’Helper apri la GUI in modalità Locale. Nel pannello Helper scegli Accesso remoto a questo Helper e poi Copia codice.</p>
-        <p class="sub" id="remote-note" hidden>Cartelle e archivi ABT si aprono sul PC della GUI. Il PC dell’Helper esegue le VM, gestisce i dischi .abtsim e mostra le richieste di autorizzazione.</p>
+        <p class="sub" id="remote-note" hidden>Cartelle e archivi ABT si aprono sul PC della GUI. L’Helper remoto gestisce VM, dischi e rete. Con un Helper Linux trasferisci i file .abtsim dal browser.</p>
         <output id="connection-result" role="status"></output>
         <span class="sub" id="detail"></span>
         <div id="storage-folder" role="group" aria-labelledby="storage-label" hidden>
@@ -276,6 +277,7 @@
       <span class="sub" id="summary"></span>
     </footer>
   </div>
+  <input type="file" id="station-file" accept=".abtsim" hidden>
   <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-body">
     <form method="dialog">
       <h2 id="confirm-title"></h2>

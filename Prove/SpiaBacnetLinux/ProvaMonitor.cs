@@ -24,8 +24,12 @@ internal static class ProvaMonitor
     {
         const string tap="ABTSimTAP01",mac="02:00:00:00:00:0A",auto="169.254.2.3";
         Local.Require(BacnetObserver.ValidTap(tap)&&BacnetObserver.ValidTap("ABTSimTAP25")&&
-            !BacnetObserver.ValidTap("ABTSimTAP00")&&!BacnetObserver.ValidTap("ABTSimTAP26")&&
+            !BacnetObserver.ValidTap("ABTSimTAP00")&&BacnetObserver.ValidTap("ABTSimTAP26")&&
+            BacnetObserver.ValidTap("ABTSimTAP100")&&BacnetObserver.ValidTap("ABTSimTAP9999")&&
+            !BacnetObserver.ValidTap("ABTSimTAP0001")&&!BacnetObserver.ValidTap("ABTSimTAP10000")&&
             !BacnetObserver.ValidTap("eth0"),"Filtro TAP");
+        Local.Require(TapPool.Next(Enumerable.Range(1,25),_=>false)==26 &&
+            TapPool.Next([1,3,5],name=>name=="ABTSimTAP02")==4,"Numerazione TAP e riserve");
         var target=new BacnetMonitor.Target("sessione",tap,"br-abt",mac,900001,47808);
         var sample=new BacnetObserver.Observation("sessione",mac,auto,3,2000);
         Local.Require(BacnetMonitor.Observed(target,sample,3,2100)?.ToString()==auto,"Auto-IP assente");
