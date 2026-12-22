@@ -14,7 +14,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   page.on('pageerror', e => errors.push(e.message));
   const linux = helper === 'linux';
   const local = !forceRemote && (gui === 'Linux' ? linux : !linux);
-  const endpoint = { connectionId: 'test-link', mode: local ? 'local' : 'remote', ip:'192.0.2.2', port:47890 };
+  const endpoint = { connectionId: 'test-link', mode: local ? 'local' : 'remote', ip:'192.0.2.2', port:47890, paired:true };
   const network = { bridgeConfig:linux, mode:'tap', revision:'net-1', users:[],
     deviceId:linux ? 'br-qa' : null, deviceName:linux ? 'br-qa' : null,
     devices:linux ? [{ id:'br-qa', name:'br-qa', ports:['lan0'], addresses:[{ cidr:'192.0.2.2/24', managed:false }] }] : [] };
@@ -41,7 +41,11 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       {id:'bad',label:'APT',version:null,installed:false,available:false,reason:'Macchina non supportata'}
     ]
   };
-  if (!legacy) inventory.autoStart = {enabled:false,count:0,busy:false,issue:null};
+  if (!legacy) {
+    inventory.autoStart = {enabled:false,count:0,busy:false,issue:null};
+    // Il precedente Helper locale supportava già la casella, ma nessun intervallo.
+    if (!local) inventory.autoStart.delaySeconds = 3;
+  }
   let rejectAutoStart = false;
   let rejectQemu = false, qemuRevision = 1, nextRuntime;
   const pending = new Map();
@@ -84,6 +88,10 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     sent.push({path:url.pathname,cmd,headers});
     if (cmd.op === 'autoStartSet') {
       if (rejectAutoStart) return route.fulfill({status:409,json:{ok:false,error:'Salvataggio non riuscito'}});
+      if (cmd.mode === 'delay') {
+        inventory.autoStart.delaySeconds = cmd.number;
+        return res(null);
+      }
       const enabled = cmd.mode === 'on';
       Object.assign(inventory.autoStart,{enabled,count:enabled ? 1 : 0});
       return res(null);
@@ -254,29 +262,60 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     await ready();
     await get('#asm-helper').click();
     const auto = get('#auto-start-enabled'), status = get('#auto-start-status');
-    assert.equal(await auto.isVisible(),local && !legacy);
-    assert.equal(await auto.isDisabled(),!local || legacy);
-    if (local && !legacy) {
+    const delay = get('#auto-start-delay'), apply = get('#auto-start-apply');
+    assert.equal(await auto.isVisible(),!legacy);
+    assert.equal(await auto.isDisabled(),legacy);
+    assert.equal(await delay.isVisible(),!local && !legacy);
+    if (!legacy) {
       assert.equal(await auto.isChecked(),false);
-      assert.equal((await get('#auto-start-note').textContent()).includes('Windows'),!linux);
-      await get('#helper-mode').selectOption('remote');
-      assert.ok(await auto.isHidden() && await auto.isDisabled());
-      await get('#helper-mode').selectOption('local');
-      inventory.storage.busy = true; // Un disco in uso non blocca la preferenza.
-      await get('#refresh').click();
-      await get('#storage-busy').waitFor();
+      assert.equal(await get('#auto-start-login').isVisible(),!linux);
+      await get('#helper-mode').selectOption(local ? 'remote' : 'local');
+      assert.ok(await auto.isHidden() && await auto.isDisabled() && await delay.isHidden());
+      await get('#helper-mode').selectOption(endpoint.mode);
+      if (local) {
+        inventory.storage.busy = true; // Un disco in uso non blocca la preferenza.
+        inventory.autoStart.delaySeconds = 3;
+        await get('#refresh').click();
+        await get('#storage-busy').waitFor();
+      }
+      assert.equal(await delay.inputValue(),'3');
+      assert.ok(await apply.isDisabled());
+      for (const invalid of ['', '-1','301','1.5']) {
+        await delay.fill(invalid);
+        assert.ok(await apply.isDisabled() && await get('#auto-start-range').isVisible());
+        await delay.press('Enter');
+      }
+      assert.equal(sent.length,0);
+      await delay.fill('0');
+      await delay.press('Enter');
+      assert.deepEqual((await verify('autoStartSet')).cmd,
+        {op:'autoStartSet',mode:'delay',number:0,connectionId:endpoint.connectionId});
+      assert.ok(!await auto.isChecked() && await apply.isDisabled());
       await auto.click();
       assert.deepEqual((await verify('autoStartSet')).cmd,{op:'autoStartSet',mode:'on',connectionId:endpoint.connectionId});
       assert.equal(await status.textContent(),'1 AS memorizzata');
-      // I poll del servizio devono consentire la disattivazione anche durante il recupero.
-      Object.assign(inventory.autoStart,{busy:true,count:2,issue:'Errore AS <test>'});
+      await delay.fill('300');
+      // Durante i poll un secondo client modifica l’intervallo mentre c’è una bozza.
+      Object.assign(inventory.autoStart,{busy:true,count:2,issue:'Errore AS <test>',delaySeconds:8});
       await get('#auto-start-issue').filter({hasText:'Errore AS <test>'}).waitFor({timeout:8500});
+      assert.equal(await delay.inputValue(),'300');
       assert.match(await status.textContent(),/2 AS memorizzate.*Riavvio in corso/);
       assert.ok(await auto.isEnabled() && await auto.isChecked());
       const size = page.viewportSize();
       await page.setViewportSize({width:360,height:800});
       assert.ok(await get('#auto-start').evaluate(node => node.scrollWidth <= node.clientWidth));
       await page.setViewportSize(size);
+      rejectAutoStart = true;
+      await apply.click();
+      await verify('autoStartSet');
+      assert.match(await get('#message').textContent(),/Salvataggio non riuscito/);
+      assert.equal(await delay.inputValue(),'300');
+      assert.ok(await apply.isEnabled());
+      rejectAutoStart = false;
+      await apply.click();
+      assert.deepEqual((await verify('autoStartSet')).cmd,
+        {op:'autoStartSet',mode:'delay',number:300,connectionId:endpoint.connectionId});
+      assert.ok(await auto.isChecked() && await apply.isDisabled());
       rejectAutoStart = true;
       await auto.click();
       await verify('autoStartSet');
@@ -285,14 +324,21 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       rejectAutoStart = false;
       inventory.storage.busy = false;
       await auto.click();
-      assert.equal((await verify('autoStartSet')).cmd.mode,'off');
+      assert.deepEqual((await verify('autoStartSet')).cmd,{op:'autoStartSet',mode:'off',connectionId:endpoint.connectionId});
       assert.equal(await auto.isChecked(),false);
       assert.ok(await auto.isDisabled());
       assert.match(await status.textContent(),/Annullamento/);
-      Object.assign(inventory.autoStart,{busy:false,issue:null});
+      Object.assign(inventory.autoStart,{busy:false,issue:null,delaySeconds:19});
       await get('#auto-start-issue').waitFor({state:'hidden',timeout:8500});
       assert.ok(await auto.isEnabled() && !await auto.isChecked());
-      assert.equal(sent.length,3);
+      assert.equal(await delay.inputValue(),'19');
+      await delay.fill('22');
+      endpoint.connectionId = 'test-link-2';
+      inventory.autoStart.delaySeconds = 12;
+      await get('#refresh').click();
+      await page.waitForFunction(() => document.getElementById('auto-start-delay').value === '12');
+      assert.ok(await apply.isDisabled());
+      assert.equal(sent.length,6);
       sent.length = 0;
     }
     await get('#asm-helper').click();
@@ -569,7 +615,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       let v = await confirmAndVerify('import','/station-import');
       assert.equal(v.headers['x-connection'],endpoint.connectionId);
       assert.equal(v.headers['content-type'],'application/octet-stream');
-      assert.deepEqual(v.cmd,{op:'import',projectId:'p',stationId:'a',revision:'a-1',connectionId:'test-link',force:true});
+      assert.deepEqual(v.cmd,{op:'import',projectId:'p',stationId:'a',revision:'a-1',connectionId:endpoint.connectionId,force:true});
       await pick('b');
       assert.equal(await confirm.textContent(),'Importa');
       v = await confirmAndVerify('import','/station-import');
@@ -675,6 +721,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     await check(browser,'src','linux',false,true);
     await check(browser,'Linux','windows');
     await check(browser,'src','windows');
+    await check(browser,'src','windows',false,false,true);
     await check(browser,'Linux','linux',true);
   } finally { await browser.close(); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

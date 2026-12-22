@@ -3,6 +3,7 @@ internal sealed class ManagerState
 {
     public Dictionary<string,Slot> Slots{get;set;}=new();
     public bool AutoStart{get;set;}
+    public int AutoStartDelaySeconds{get;set;}=3;
     public bool DefaultNpcap{get;set;}
     public string? NetworkDevice{get;set;}
     public string? NetworkName{get;set;}

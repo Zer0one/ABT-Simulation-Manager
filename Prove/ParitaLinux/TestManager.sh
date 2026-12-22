@@ -147,8 +147,12 @@ def upload(data,force=False,i=0,ok=True,old=None):
  assert d['ok']==ok,('import',d.get('error'))
 print('GUI HTTPS pronta',flush=True)
 assert not inv()['image']['available']
-assert inv()['autoStart']==dict(enabled=False,count=0,busy=False,issue=None)
+assert inv()['autoStart']==dict(enabled=False,count=0,busy=False,issue=None,delaySeconds=3)
 post('autoStartSet',mode='invalid',ok=False)
+for invalid in [dict(mode='delay'),dict(mode='delay',number=-1),dict(mode='delay',number=301),
+                dict(mode='on',number=0),dict(mode='off',number=3)]:
+ post('autoStartSet',ok=False,**invalid)
+assert inv()['autoStart']==dict(enabled=False,count=0,busy=False,issue=None,delaySeconds=3)
 post('exportRuntime',ok=False)
 result=web('/runtime',package.getvalue(),{'Content-Type':'application/octet-stream','X-Filename':'qa.abtruntime','X-Connection':conn})
 assert result['ok'],result.get('error')
@@ -255,9 +259,23 @@ sys.stdout.buffer.write(r.read())"""
  return sh(*enter,'setpriv','--reuid=abt-sim','--regid=abt-sim','--clear-groups','python3','-c',code,path,mime,
    input=token.encode()+b'\n'+body,stdout=sp.PIPE).stdout
 assert json.loads(remote('import',remote('export'),force=True))['ok']
-assert request(dict(op='status',projectId=proj['id'])).get('autoStart') is None
-denied=json.loads(wire(json.dumps(dict(protocol=3,op='autoStartSet',mode='off')).encode(),'/v1/request','application/json'))
-assert not denied['ok'] and denied['status']==403 and inv()['autoStart']['enabled']
+def remote_auto(mode,ok=True,**args):
+ body=json.dumps(dict(protocol=3,op='autoStartSet',mode=mode,**args)).encode()
+ result=json.loads(wire(body,'/v1/request','application/json'))
+ assert result['ok']==ok,result.get('error')
+ return result.get('data')
+def remote_status():return request(dict(op='status',projectId=proj['id']))['autoStart']
+assert remote_status()==inv()['autoStart']
+remote_auto('off')
+remote_auto('delay',number=0)
+assert remote_status()==inv()['autoStart']==dict(enabled=False,count=0,busy=False,issue=None,delaySeconds=0)
+remote_auto('on')
+remote_auto('delay',number=300)
+remote_auto('delay',ok=False)
+remote_auto('delay',number=-1,ok=False)
+remote_auto('delay',number=301,ok=False)
+remote_auto('off',number=0,ok=False)
+assert remote_status()==inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None,delaySeconds=300)
 assert digest()==saved
 first=command('start')
 pending=begin(lambda:request(first))
@@ -270,6 +288,11 @@ assert os.waitpid(pending,os.WNOHANG)==(0,0)
 one=worker()
 finish(pending)
 assert inv()['autoStart']['count']==1
+before=(root/'stations.json').read_bytes()
+remote_auto('delay',number=17)
+assert remote_status()==inv()['autoStart']==dict(enabled=True,count=1,busy=False,issue=None,delaySeconds=17)
+assert before==(root/'stations.json').read_bytes()
+print('OK avvio automatico da GUI remota autenticata, estremi 0 e 300, valori non validi, elenco invariato',flush=True)
 action('stop')
 finish(one)
 print('OK comando da Helper remoto, status simultaneo via HTTPS e blocco duplicato dalla GUI locale',flush=True)
@@ -287,7 +310,7 @@ helper=service('helper')
 ready(lambda:Path('/run/abt-sim/helper.sock').exists() and helper.poll()==None)
 time.sleep(1)
 assert inv()['storage']['path']==str(target) and inv()['image']['configured']
-assert inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None)
+assert inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None,delaySeconds=17)
 one=worker()
 action('start')
 assert row()['state']=='running'
@@ -328,14 +351,48 @@ def start_helper():
 def stop_service(p):
  p.terminate()
  p.wait(12)
+post('autoStartSet',mode='delay',number=300)
 one=worker()
 action('start')
+two=worker('02')
+action('start',1)
+assert inv()['autoStart']['count']==2
+# Entrambe le VM sintetiche si fermano fuori dal Manager. Il controllore
+# sostitutivo risponde alla verifica senza avviare altre macchine.
+for pid in (one,two):
+ os.kill(pid,signal.SIGTERM)
+ finish(pid)
+one,two=worker(),worker('02')
+assert all(s['state']=='stopped' for s in inv()['stations'])
+finish(one)
+finish(two)
+assert inv()['autoStart']['count']==2
+stop_service(helper)
+helper=service('helper')
+# La prima partenza è immediata. Ridurre l'intervallo in corso a zero
+# deve sbloccare subito la seconda, senza attendere i 300 s iniziali.
+assert select.select([listeners['01']],[],[],15)[0]
+one=worker()
+ready(lambda:inv().get('autoStart',{}).get('busy') and sum(s['state']=='running' for s in inv()['stations'])==1)
+assert not select.select([listeners['02']],[],[],0.4)[0]
+post('autoStartSet',mode='delay',number=0)
+assert select.select([listeners['02']],[],[],5)[0]
+two=worker('02')
+ready(lambda:not inv()['autoStart']['busy'])
+assert all(s['state']=='running' for s in inv()['stations'])
+assert inv()['autoStart']==dict(enabled=True,count=2,busy=False,issue=None,delaySeconds=0)
+action('stop',1)
+finish(two)
+print('OK due AS, primo avvio immediato, intervallo modificabile durante la coda',flush=True)
 old_pid=row()['pid']
 assert inv()['autoStart']['count']==1
 stop_service(helper)
+# Formato precedente, senza il campo delaySeconds.
+write(root/'auto-start.json',json.dumps(dict(enabled=True)))
 start_helper()
 ready(lambda:not inv()['autoStart']['busy'])
 assert row()['pid']==old_pid and row()['state']=='running'
+assert inv()['autoStart']==dict(enabled=True,count=1,busy=False,issue=None,delaySeconds=3)
 print('OK riavvio del solo Helper, stesso processo QEMU',flush=True)
 stop_service(gui)
 stop_service(helper)
@@ -366,6 +423,9 @@ disk.rename(backup)
 start_helper()
 ready(lambda:not inv()['autoStart']['busy'])
 assert inv()['autoStart']['issue'] and not disk.exists() and not guests()
+snapshot=inv()['autoStart']
+post('autoStartSet',mode='delay',number=9)
+assert inv()['autoStart']==dict(snapshot,delaySeconds=9)
 backup.rename(disk)
 assert row()['state']=='stopped' and not guests()
 stop_service(helper)
@@ -377,8 +437,9 @@ action('stop')
 finish(one)
 stop_service(helper)
 start_helper()
-assert inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None) and not guests()
+assert inv()['autoStart']==dict(enabled=True,count=0,busy=False,issue=None,delaySeconds=9) and not guests()
 post('autoStartSet',mode='off')
+assert inv()['autoStart']==dict(enabled=False,count=0,busy=False,issue=None,delaySeconds=9)
 print('OK ripartenza senza GUI, due ordini di arresto, disco assente e Ferma volontaria',flush=True)
 for p in [gui,helper,bridge,client]:p.terminate();p.wait(10)
 PY

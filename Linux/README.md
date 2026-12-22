@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.18** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.27**.
+**Linux 0.1.19** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.28**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -29,9 +29,13 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 
 ## Riavvio automatico delle AS
 
-Nella GUI collegata all’Helper **Locale**, apri il pannello **Helper** e seleziona **Riavvia automaticamente le AS precedentemente in esecuzione**. L’opzione è disattivata nelle nuove installazioni. Quando la attivi, l’Helper memorizza le AS già in esecuzione su questa macchina, anche se avviate da una GUI remota. **Ferma** e **Pausa** le escludono. **Avvia** e **Riprendi** le includono nuovamente.
+Apri il pannello **Helper** nella GUI locale o in una GUI remota già autorizzata. Seleziona **Riavvia automaticamente le AS precedentemente in esecuzione**. L’opzione è disattivata nelle nuove installazioni. Quando la attivi, l’Helper a cui sei collegato memorizza le AS già in esecuzione sulla sua macchina. **Ferma** e **Pausa** le escludono. **Avvia** e **Riprendi** le includono nuovamente.
 
-All’avvio l’Helper si ricollega alle VM vive. Avvia le altre dai dischi esistenti, una alla volta, distanziando gli avvii di almeno tre secondi. La GUI può restare chiusa. Il programma riparte dall’ultimo salvataggio su disco e lo stato in RAM si perde. La spia BACnet indica quando la AS risponde.
+In **Intervallo tra gli avvii** inserisci un numero intero da **0 a 300 secondi** e premi **Applica** o Invio. Il valore predefinito è **3 secondi**. Tutte le GUI collegate allo stesso Helper condividono entrambe le impostazioni.
+
+All’avvio l’Helper si ricollega alle VM già attive e avvia le altre dai dischi esistenti, una alla volta. La prima AS parte senza ritardo aggiuntivo. Per le successive l’intervallo decorre dalla fine del comando **Avvia** precedente, indipendentemente dalla risposta BACnet. Con **0** l’Helper passa subito alla AS successiva. Se cambi l’intervallo durante l’attesa, l’Helper tiene conto del tempo già trascorso.
+
+La GUI può restare chiusa. Il programma riparte dall’ultimo salvataggio su disco e lo stato in RAM si perde. La spia BACnet indica quando la AS risponde.
 
 Il pannello mostra quante AS sono memorizzate e segnala eventuali problemi con il disco, la chiave o la rete. Se l’avvio fallisce, verifica il problema prima di usare **Avvia**. Disattivando l’opzione cancelli l’elenco e annulli gli avvii ancora in attesa. Le VM già in esecuzione restano accese. Se più Helper hanno una copia della stessa AS, abilita la ripartenza su uno solo per evitare conflitti in rete.
 

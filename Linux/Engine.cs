@@ -386,7 +386,7 @@ internal sealed partial class Engine : IDisposable
         if (remote) shared.Publish(project);
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
             stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(),
-            autoStart=remote?null:AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
+            autoStart=AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
     }
 
     internal Answer Execute(Request req, bool remote = false) => Execute(req,remote,null);
@@ -402,8 +402,8 @@ internal sealed partial class Engine : IDisposable
         if (req.Protocol != 0 && req.Protocol != Protocol)
             return new(false,null,"Versione del protocollo incompatibile.",409);
         if (req.Op == "hello") return new(true,new {protocol=Protocol});
-        if ((remote || req.Protocol != 0) && req.Op=="autoStartSet")
-            return new(false,null,"Configurare l’avvio automatico dalla GUI locale dell’Helper.",403);
+        if (req.Op=="autoStartSet" && req.Protocol!=(remote?Protocol:0))
+            return new(false,null,"Canale di configurazione non valido.",403);
         if ((remote || req.Protocol != 0) && IsQemuCommand(req.Op))
             return new(false,null,"Gestire QEMU dalla GUI locale dell’Helper.",403);
         if ((remote || req.Protocol != 0) && req.Op is "keySet" or "keyClear")
@@ -426,7 +426,7 @@ internal sealed partial class Engine : IDisposable
 
     object? Dispatch(Request req, bool remote,string? transferPath)
     {
-        if(req.Op=="autoStartSet")return SetAutoStart(req.Mode);
+        if(req.Op=="autoStartSet")return SetAutoStart(req.Mode,req.Number);
         if(IsQemuCommand(req.Op))return ChangeQemu(req);
         if(req.Op=="helperFolder"){
             Local.Require(!remote && req.Protocol==0 && req.Revision==storageRevision,

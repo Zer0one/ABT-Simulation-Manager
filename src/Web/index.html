@@ -84,7 +84,17 @@
             Riavvia automaticamente le AS precedentemente in esecuzione
           </label>
           <output id="auto-start-status" class="sub"></output>
-          <p id="auto-start-note" class="sub">Con questa opzione l’Helper parte anche all’accesso a Windows. Quando l’Helper si avvia, le AS ripartono dai dischi salvati una alla volta. Le AS ferme, in pausa o già attive restano invariate.</p>
+          <form id="auto-start-delay-form" autocomplete="off" hidden>
+            <label for="auto-start-delay">Intervallo tra gli avvii</label>
+            <div>
+              <input id="auto-start-delay" type="number" inputmode="numeric" min="0" max="300" step="1"
+                     aria-describedby="auto-start-unit auto-start-range" required disabled>
+              <span id="auto-start-unit" class="sub">secondi</span>
+              <button id="auto-start-apply" type="submit" disabled>Applica</button>
+            </div>
+            <output id="auto-start-range" data-level="error" hidden>Inserisci un numero intero da 0 a 300.</output>
+          </form>
+          <p id="auto-start-note" class="sub"><span id="auto-start-login" hidden>Con questa opzione l’Helper parte anche all’accesso a Windows. </span>Quando l’Helper si avvia, le AS ripartono dai dischi salvati una alla volta. Le AS ferme, in pausa o già attive restano invariate.</p>
           <output id="auto-start-issue" data-level="error"></output>
         </div>
         <details id="lan">

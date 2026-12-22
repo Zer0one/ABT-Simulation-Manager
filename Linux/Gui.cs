@@ -91,8 +91,12 @@ internal sealed class Gui : IDisposable
             lease.Forward(true);
             return await pending;
         }
-        if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear" or "helperFolder" or "autoStartSet")
+        if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear" or "helperFolder")
             return link.IsLocal ? await Send(cmd with {ConnectionId=null}) : LocalOnly();
+        if(cmd.Op=="autoStartSet"){
+            var change=new Request(cmd.Op,Mode:cmd.Mode,Number:cmd.Number);
+            return link.IsLocal ? await Send(change) : await link.Send(change,cancel);
+        }
         if(cmd.Op is "network" or "createTap" or "removeTap"){
             var change=new Request(cmd.Op,Number:cmd.Number,Revision:cmd.Revision,Mode:cmd.Mode,DeviceId:cmd.DeviceId,
                 Value:cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null);

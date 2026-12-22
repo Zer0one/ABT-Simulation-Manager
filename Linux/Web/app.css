@@ -190,6 +190,10 @@ button.danger:enabled:hover { background:color-mix(in srgb,var(--red) 10%,var(--
 .connection-fields .access-check,#auto-start .access-check { display:flex; align-items:center; gap:6px; min-height:34px; font-size:13px; color:var(--ink) }
 #access-enabled,#lan-enabled,#auto-start-enabled { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
 #auto-start-enabled { flex:none }
+#auto-start-delay-form,#auto-start-delay-form > div { display:flex; align-items:center; gap:6px }
+#auto-start-delay-form { flex-wrap:wrap; gap:4px 8px; min-width:0 }
+#auto-start-delay { width:80px }
+#auto-start-delay,#auto-start-apply { min-height:30px; padding:4px 8px }
 #access-client,#access-ip,#lan-ip { width:158px }
 #access-port,#lan-port { width:92px }
 #lan-user { width:150px }

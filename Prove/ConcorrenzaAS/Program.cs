@@ -118,16 +118,31 @@ Console.WriteLine("OK - Windows concurrent station operations, persistence, dupl
 JsonElement Auto(Manager m)=>Success(m.Accept(new("status"))).GetProperty("autoStart");
 int Count(Manager m)=>Auto(m).GetProperty("count").GetInt32();
 string? Issue(Manager m)=>Text(Auto(m),"issue");
+int Delay(Manager m)=>Auto(m).GetProperty("delaySeconds").GetInt32();
+Request Interval(int? seconds)=>new("autoStartSet",Mode:"delay",Number:seconds,Protocol:3);
 var on=new Request("autoStartSet",Mode:"on");
 var off=on with{ Mode="off" };
 Check(!Auto(manager).GetProperty("enabled").GetBoolean()&&Count(manager)==0,"Expected opt-in");
-Check(manager.AcceptRemote(on).Status==403&&!manager.Accept(on with{Mode="wrong"}).Ok,"Invalid or remote toggle");
-Check(Success(manager.AcceptRemote(status)).GetProperty("autoStart").ValueKind==JsonValueKind.Null,"Leaked local setting");
+Check(Delay(manager)==3,"Wrong default delay");
+var legacy=JsonSerializer.Deserialize<ManagerState>("""{"autoStart":true}""",new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+Check(legacy.AutoStart&&legacy.AutoStartDelaySeconds==3,"Missing delay on upgrade");
+foreach(var bad in new[]{on with{Mode="wrong"},on with{Number=0},off with{Number=1},Interval(-1),Interval(null),Interval(301)})
+    Check(!manager.Accept(bad).Ok&&!manager.AcceptRemote(bad with{Protocol=3}).Ok,"Invalid setting accepted");
+Fixture.Step=step=>{if(step=="login")throw new InvalidOperationException("Delay changed login");};
+Success(manager.AcceptRemote(Interval(0)));
+Check(Delay(manager)==0&&!HelperLogin.Enabled&&Count(manager)==0,"Remote delay toggled startup");
+Success(manager.Accept(Interval(300) with{Protocol=0}));
+Check(Success(manager.AcceptRemote(status with{Protocol=3})).GetProperty("autoStart").GetProperty("delaySeconds").GetInt32()==300,
+    "Remote status missing updated delay");
+using(var persisted=new Manager(testing:true))Check(Delay(persisted)==300,"Delay not persisted");
+Success(manager.AcceptRemote(Interval(3)));
+Fixture.Step=_=>{};
 Success(manager.AcceptRemote(Cmd(Rows(),1,"pause")));
 Fixture.Step=step=>{if(step=="save")throw new IOException("synthetic save failure");};
+Check(!manager.AcceptRemote(Interval(20)).Ok&&Delay(manager)==3,"Delay did not roll back");
 Check(!manager.Accept(on).Ok&&!HelperLogin.Enabled&&Count(manager)==0,"Activation did not roll back");
 Fixture.Step=_=>{};
-Success(manager.Accept(on));
+Success(manager.AcceptRemote(on with{Protocol=3}));
 Check(HelperLogin.Enabled&&Count(manager)==1,"Wrong running set at opt-in");
 Success(manager.AcceptRemote(Cmd(Rows(),1,"resume")));
 Check(Count(manager)==2,"Resume lost a remote AS");
@@ -170,13 +185,31 @@ using(var restored=new Manager(testing:true)){
 }
 launches.Clear();
 db.Save(running);
+using(var retimed=new Manager(testing:true)){
+    Success(retimed.AcceptRemote(Interval(300)));
+    Check(Count(retimed)==2&&HelperLogin.Enabled,"Delay changed the startup plan");
+    var task=retimed.RecoverAtStartup();
+    Check(SpinWait.SpinUntil(()=>retimed.Running()?.Length==1,5000),"First launch delayed");
+    await Task.Delay(2100);
+    Check(Auto(retimed).GetProperty("busy").GetBoolean()&&retimed.Running()?.Length==1,"Missing wait");
+    // Il nuovo intervallo decorre dalla fine del primo avvio, già trascorso.
+    Success(retimed.AcceptRemote(Interval(2)));
+    await task.WaitAsync(TimeSpan.FromMilliseconds(1500));
+    Check(launches.Count==2&&Count(retimed)==2&&Delay(retimed)==2,"Queue not rescheduled");
+    using var reopened=new Manager(testing:true);
+    Check(Count(reopened)==2&&Delay(reopened)==2,"Schedule lost after restart");
+}
+launches.Clear();
+db.Save(running);
 using(var cancelled=new Manager(testing:true)){
     var task=cancelled.RecoverAtStartup();
     Check(SpinWait.SpinUntil(()=>cancelled.Running()?.Length==1,5000),"No first recovery");
     Check(Auto(cancelled).GetProperty("busy").GetBoolean(),"Missing busy status");
-    Success(cancelled.Accept(off));
+    Success(cancelled.AcceptRemote(Interval(300)));
+    Success(cancelled.AcceptRemote(off with{Protocol=3}));
     await task.WaitAsync(TimeSpan.FromSeconds(2));
-    Check(launches.Count==1&&!HelperLogin.Enabled&&Count(cancelled)==0&&cancelled.Running()?.Length==1,"Off did not cancel queue safely");
+    Check(launches.Count==1&&!HelperLogin.Enabled&&Count(cancelled)==0&&cancelled.Running()?.Length==1&&Delay(cancelled)==300,
+        "Off did not cancel queue safely or changed delay");
 }
 HelperLogin.Enabled=true;
 db.Save(running);
@@ -255,4 +288,4 @@ using(var missing=new Manager(testing:true)){
     await missing.RecoverAtStartup();
     Check(creates==0&&Issue(missing)!=null,"Missing TAP recreated automatically");
 }
-Console.WriteLine("OK - Windows opt-in, local and remote sessions, paced restart, cancellation, disk, Npcap and TAP guards.");
+Console.WriteLine("OK - Windows local/remote startup, delay validation and rescheduling, cancellation, disk, Npcap and TAP guards.");

@@ -77,6 +77,7 @@ internal sealed partial class Manager:IDisposable
             disposed=true;
             recovery?.Cancel();
             while(Busy)Monitor.Wait(gate);
+            delayChanged.Dispose();
             bacnet.Dispose();db.Dispose();
         }
     }
@@ -89,7 +90,6 @@ internal sealed partial class Manager:IDisposable
             Monitor.TryEnter(gate,500,ref entered);
             if(!entered)return new(false,null,"Helper occupato. Riprovare dopo l’aggiornamento.",409);
             Local.Require(!disposed,"Helper in chiusura.");
-            if(remote&&input.Op=="autoStartSet")return new(false,null,"Operazione disponibile solo sul PC locale.",403);
             if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime")
                 return new(false,null,"Attendere la fine delle operazioni sulle AS e sulle TAP.",409);
             var output=Dispatch(input,remote);
@@ -276,7 +276,7 @@ internal sealed partial class Manager:IDisposable
         var info=storage.Info(store,Busy);
         if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,
-            autoStart=remote?null:AutoStartInfo(),remoteProject=remote?null:shared.Description()};
+            autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
         var network=readNetwork(store);
@@ -297,7 +297,6 @@ internal sealed partial class Manager:IDisposable
         return null;
     }
     object? Dispatch(Request req,bool remote){
-        if(req.Op=="autoStartSet")return SetAutoStart(req.Mode);
         string? viewId=null;
         if(SimulationProject.IsRemote(req.ProjectId)){
             Local.Require(!remote&&req.Snapshot==null,"La selezione remota è disponibile solo nella GUI locale.");
@@ -340,6 +339,7 @@ internal sealed partial class Manager:IDisposable
             return new{revision=keyRevision};
         }
         Local.Require(HelperAccess.Permitted(req.Op),"Operazione non gestita dall’Helper.");
+        if(req.Op=="autoStartSet")return SetAutoStart(req.Mode,req.Number);
         var taps=Inventory();
         if(req.Op=="createTap"){
             int n=NextNumber(taps);

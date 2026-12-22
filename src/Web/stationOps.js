@@ -1,5 +1,71 @@
 'use strict';
 
+// Le impostazioni appartengono all’Helper connesso, indipendentemente dal progetto.
+function createAutoStartControls(get, perform) {
+  const toggle = get('auto-start-enabled');
+  const form = get('auto-start-delay-form');
+  const input = get('auto-start-delay');
+  const apply = get('auto-start-apply');
+  const status = get('auto-start-status');
+  const issue = get('auto-start-issue');
+  let helperId, savedDelay;
+  let edited = false;
+
+  function validate() {
+    const valid = input.validity.valid && Number.isInteger(input.valueAsNumber);
+    get('auto-start-range').hidden = input.disabled || valid;
+    apply.disabled = input.disabled || !valid || input.valueAsNumber === savedDelay;
+  }
+
+  input.addEventListener('input', () => {
+    edited = input.valueAsNumber !== savedDelay;
+    validate();
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (apply.disabled) return;
+    perform({ op: 'autoStartSet', mode: 'delay', number: input.valueAsNumber },
+      'Salvataggio dell’intervallo…', 'Intervallo tra gli avvii aggiornato.');
+  });
+  toggle.addEventListener('change', () => {
+    if (toggle.disabled) return;
+    perform({ op: 'autoStartSet', mode: toggle.checked ? 'on' : 'off' },
+      'Salvataggio del riavvio automatico…', toggle.checked ? 'Riavvio automatico attivato.' : 'Riavvio automatico disattivato.');
+  });
+
+  return ({ connectionId, cfg, local, windows, busy, pending }) => {
+    if (helperId !== connectionId) {
+      helperId = connectionId;
+      edited = false;
+      input.value = '';
+    }
+    const hasDelay = Number.isInteger(cfg?.delaySeconds);
+    const visible = typeof cfg?.enabled === 'boolean' && (local || hasDelay);
+    get('auto-start').hidden = !visible;
+    get('auto-start-login').hidden = !windows;
+    // Durante il recupero resta possibile annullare gli avvii ancora in coda.
+    toggle.disabled = !visible || busy || (!cfg.enabled && (pending || cfg.busy));
+    if (!busy || !visible) toggle.checked = visible && cfg.enabled;
+    form.hidden = !visible || !hasDelay;
+    input.disabled = form.hidden || busy;
+    if (!form.hidden) {
+      savedDelay = cfg.delaySeconds;
+      // Anche un altro client può aver applicato esattamente il valore in bozza.
+      if (input.valueAsNumber === savedDelay) edited = false;
+      if (!edited && input.value !== String(savedDelay)) input.value = String(savedDelay);
+    }
+    validate();
+
+    let message = '';
+    if (cfg?.enabled) {
+      message = cfg.count + (cfg.count === 1 ? ' AS memorizzata' : ' AS memorizzate');
+      if (cfg.busy) message += ' · Riavvio in corso… Deseleziona per annullare gli avvii in attesa.';
+    } else if (cfg?.busy) message = 'Annullamento in corso…';
+    if (status.textContent !== message) status.textContent = message;
+    if (issue.textContent !== (cfg?.issue || '')) issue.textContent = cfg?.issue || '';
+  };
+}
+
 function createVmStatus(el, withTip) {
   const states = {
     stopped: ['Ferma', 'vm-stopped', 'La VM è spenta.'],

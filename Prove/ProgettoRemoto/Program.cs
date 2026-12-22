@@ -102,7 +102,8 @@ internal static class ProvaProgettoRemoto
 
         Task<Answer> Send(Request request,bool local)
         {
-            Check(request.Op is "status" or "pin","Operazione non prevista dalla prova");
+            Check(request.Op is "status" or "pin" or "autoStartSet","Operazione non prevista dalla prova");
+            if(!local)Check(HelperAccess.Permitted(request.Op),"Comando remoto non esposto dal trasporto");
             var input=OnWire(local?request:request with{Protocol=HelperAccess.Protocol});
             if(input.Snapshot!=null)
                 Check(!string.IsNullOrEmpty(input.Snapshot.Stations.Single().Description),
@@ -132,6 +133,15 @@ internal static class ProvaProgettoRemoto
         Check(Text(Row(initial),"description")=="Sala prove Locale","Descrizione del progetto locale mancante");
         Option(initial,null);
         var first=await GuestStatus(ids[0]);
+        static int Delay(JsonElement state)=>state.GetProperty("autoStart").GetProperty("delaySeconds").GetInt32();
+        Check(Delay(initial)==3 && Delay(first)==3,"Intervallo predefinito diverso fra le GUI");
+        Check(!HelperAccess.Permitted("accessSet") && !HelperAccess.Permitted("keySet") &&
+            !HelperAccess.Permitted("helperFolder"),"Impostazioni locali esposte al client remoto");
+        View(await Send(new("autoStartSet",Mode:"delay",Number:0),true));
+        Check(Delay(await GuestStatus(ids[0]))==0,"Intervallo locale non visibile da remoto");
+        View(await Send(new("autoStartSet",Mode:"delay",Number:17),false));
+        Check(!(await Send(new("autoStartSet",Mode:"delay",Number:301),false)).Ok,"Ritardo superiore al limite");
+        Check(Delay(await Host())==17 && Delay(await GuestStatus(ids[0]))==17,"Intervallo remoto non condiviso");
         string token=Option(await Host(),"Alfa");
         var selected=await Host(token,remember:true);
         Check(Text(selected,"projectId")==token&&Text(Row(selected),"code")=="ASAlfa","Selezione remota errata");
@@ -243,6 +253,7 @@ internal static class ProvaProgettoRemoto
         await Reject(unpin);
         helper.Restart();
         host=new GuiProjects(hostPath);
+        Check(Delay(await Host(back))==17,"Intervallo dell’Helper perso alla riapertura del database");
         Cached(await Host(back),back,"Alfa",restored);
         CheckCache(cache,back,alfa);
         helper.Current.ClearRemote();
@@ -269,6 +280,7 @@ internal static class ProvaProgettoRemoto
         Environment.SetEnvironmentVariable("ABTSIM_TEST_ID",id);
         try{
             await Test(root);
+            Console.WriteLine("OK · Intervallo condiviso fra GUI locale e remota, limiti e persistenza nel database.");
             Console.WriteLine("OK · Progetto remoto, cache protetta, identità e riserve, riconnessione, cambi tecnici, riavvio e revoca.");
             return 0;
         }catch(Exception ex){

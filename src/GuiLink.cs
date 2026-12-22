@@ -137,8 +137,8 @@ internal sealed class GuiLink
                 return connection==id ? answer : new(false,null,"Connessione modificata. Aggiornare la pagina.",409);
             }
             if(req.Op=="autoStartSet"){
-                Local.Require(!test && LocalStart,"Configura il riavvio delle AS dalla GUI locale dell’Helper.");
-                return await Forward(new Request(req.Op,Mode:req.Mode));
+                Local.Require(!test,"GUI di prova in sola lettura.");
+                return await Forward(new Request(req.Op,Mode:req.Mode,Number:req.Number));
             }
             if(req.Op=="helperFolder"){
                 Local.Require(!test&&LocalStart,"La cartella dati si modifica dalla GUI locale dell’Helper.");
