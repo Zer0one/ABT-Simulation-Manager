@@ -1144,10 +1144,15 @@
     });
   }
 
+  const stationPopover = createStationPopover({
+    el, list: get('station-list'), hideTips,
+    context: () => JSON.stringify([endpoint?.connectionId, data.projectId])
+  });
+
   function hideTips() {
-    get('station-list').querySelectorAll('[aria-expanded=true]').forEach(item => {
-      item.setAttribute('aria-expanded', 'false');
-      item.nextElementSibling.hidden = true;
+    get('station-list').querySelectorAll('[role=tooltip]:not([hidden])').forEach(tip => {
+      tip.previousElementSibling.setAttribute('aria-expanded', 'false');
+      tip.hidden = true;
     });
   }
 
@@ -1167,17 +1172,22 @@
     if (dy || dx) tip.style.translate = `${dx}px ${dy}px`;
   }
 
-  function withTip(ref, trigger, tip) {
+  function withTip(ref, trigger, tip, pinnable = false) {
     tip.hidden = true;
     tip.setAttribute('role', 'tooltip');
     trigger.setAttribute('aria-describedby', tip.id);
-    trigger.setAttribute('aria-controls', tip.id);
+    trigger.setAttribute('aria-controls', pinnable ? 'station-popover' : tip.id);
     trigger.setAttribute('aria-expanded', 'false');
-    const hide = () => { tip.hidden = true; trigger.setAttribute('aria-expanded', 'false'); };
+    const hide = () => {
+      if (tip.hidden) return;
+      tip.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+    };
     const show = () => {
+      if (stationPopover.open) return;
       hideTips();
       tip.hidden = false;
-      trigger.setAttribute('aria-expanded', 'true');
+      if (!pinnable) trigger.setAttribute('aria-expanded', 'true');
       if (tip.classList.contains('bacnet-tip')) {
         tip.classList.remove('above');
         const bottom = Math.min(innerHeight, main.getBoundingClientRect().bottom);
@@ -1185,15 +1195,20 @@
       } else if (tip.classList.contains('vm-detail')) positionVmTip(tip);
       else positionStationTip(tip);
     };
-    let closeOnTap = false;
     ref.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') show(); });
     ref.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') hide(); });
     trigger.addEventListener('focus', show);
     trigger.addEventListener('blur', hide);
-    trigger.addEventListener('pointerdown', event => {
-      closeOnTap = event.pointerType !== 'mouse' && !tip.hidden;
-    });
-    trigger.addEventListener('click', () => { if (closeOnTap) hide(); else show(); closeOnTap = false; });
+    if (pinnable) {
+      trigger.setAttribute('aria-haspopup', 'dialog');
+      trigger.addEventListener('click', () => stationPopover.toggle(trigger));
+    } else {
+      let closeOnTap = false;
+      trigger.addEventListener('pointerdown', event => {
+        closeOnTap = event.pointerType !== 'mouse' && !tip.hidden;
+      });
+      trigger.addEventListener('click', () => { if (closeOnTap) hide(); else show(); closeOnTap = false; });
+    }
     ref.append(trigger, tip);
     return ref;
   }
@@ -1214,6 +1229,7 @@
     const ref = el('div', 'station-ref');
     const trigger = el('button', 'station-code');
     trigger.type = 'button';
+    trigger.dataset.code = station.code;
     const name = el('strong', '', station.code);
     const icon = el('span', 'info', 'i');
     icon.setAttribute('aria-hidden', 'true');
@@ -1233,7 +1249,7 @@
       line.append(el('span', 'sub', label), el('b', '', value));
       tip.append(line);
     }
-    return withTip(ref, trigger, tip);
+    return withTip(ref, trigger, tip, true);
   }
 
   const trackVmTip = event => {
@@ -1303,6 +1319,7 @@
       const message = tip.querySelector('.bacnet-detail');
       if (message.textContent !== detail) message.textContent = detail;
     }
+    stationPopover.sync();
   }
 
   // Le letture di rete non invalidano la conferma di un comando sulla VM.
@@ -1828,6 +1845,7 @@
 
   function selectView(next) {
     if (view === next) return true;
+    stationPopover.close();
     if (view === 'keys' && keyEntry.value &&
         !window.confirm('La modifica alla chiave non è salvata. Scartarla e cambiare scheda?')) return false;
     viewPositions.set(view, readPosition());
@@ -1850,7 +1868,7 @@
 
   function hint() {
     const hints = {
-      stations: 'Passa sul nome della AS per vedere IP di progetto, IP attuale, Device Instance, seriale e MAC. Assign e Load restano in ABT Site.',
+      stations: 'Passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per selezionarli o copiarli. Assign e Load restano in ABT Site.',
       interfaces: windows() ? 'Ogni TAP fissa è riservata a una AS. Più AS possono condividere Npcap.' :
         'Una TAP fissa rimane riservata anche quando la AS è ferma.',
       qemu: 'Durante le operazioni APT non è possibile avviare AS.',

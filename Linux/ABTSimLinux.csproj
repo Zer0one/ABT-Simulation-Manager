@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>abt-sim</AssemblyName>
-    <Version>0.1.16</Version>
+    <Version>0.1.17</Version>
     <DefineConstants>$(DefineConstants);ABT_LINUX</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -16,6 +16,7 @@
     <Compile Include="../src/StationHttp.cs" />
     <Compile Include="../src/GuiRequests.cs" />
     <EmbeddedResource Include="../src/Web/stationOps.js" LogicalName="stationOps.js" />
+    <EmbeddedResource Include="../src/Web/stationInfo.js" LogicalName="stationInfo.js" />
     <EmbeddedResource Include="../src/Web/transfer.js" LogicalName="transfer.js" />
     <Compile Include="../src/Projects.cs;../src/SimulationProject.cs;../src/ModelCatalog.cs;../src/RuntimePackage.cs" />
     <Compile Include="../src/RemoteProjectCache.cs;../src/StationArchive.cs" />

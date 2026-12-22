@@ -42,6 +42,7 @@ internal sealed class Gui : IDisposable
             "/app.js"=>("app.js","text/javascript; charset=utf-8"),
             "/transfer.js"=>("transfer.js","text/javascript; charset=utf-8"),
             "/stationOps.js"=>("stationOps.js","text/javascript; charset=utf-8"),
+            "/stationInfo.js"=>("stationInfo.js","text/javascript; charset=utf-8"),
             "/icon.ico"=>("icon.ico","image/x-icon"),
             _=>("","")
         };

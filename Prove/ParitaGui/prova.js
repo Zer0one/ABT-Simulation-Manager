@@ -31,6 +31,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     models:[],image:{ available:true, configured:true, revision:'img-1' } };
   station.mac = '02:aa:4b:05:6c:ed';
   const inferredSerial = '204B056CED', bacnetSerial = '2012345678';
+  Object.assign(inventory.stations[2],{ip:'192.0.2.20',instance:71003,mac:'02:BB:01:02:03:04',serialNumber:bacnetSerial,pid:4321});
   const file = Buffer.from('archive-test');
   if (!legacy) inventory.qemu = {
     selected:'system', revision:'q-1', issue:null, busy:false,
@@ -48,15 +49,20 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     return error => { pending.delete(id); release(error); };
   }
   let rejectExport = false;
-  await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
+  await page.addInitScript(() => {
+    window.showSaveFilePicker = undefined;
+    window.copied = [];
+    Object.defineProperty(navigator,'clipboard',{value:{writeText:async text => { window.copied.push(text); }}});
+  });
   await page.route('**/*', async route => {
     const req = route.request(), url = new URL(req.url());
     if (url.hostname !== 'gui.invalid') return route.abort();
     const res = data => route.fulfill({ json:{ ok:true, data } });
     if (req.method() === 'GET') {
       const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-      if (!['index.html','app.js','transfer.js','stationOps.js','drop.js','app.css'].includes(file)) return route.fulfill({status:404});
-      const src = ['transfer.js','stationOps.js'].includes(file) ? path.join(dir,'../../src/Web',file) : path.join(dir,file);
+      const shared = ['transfer.js','stationOps.js','stationInfo.js'].includes(file);
+      if (!shared && !['index.html','app.js','drop.js','app.css'].includes(file)) return route.fulfill({status:404});
+      const src = shared ? path.join(dir,'../../src/Web',file) : path.join(dir,file);
       let body = await fs.readFile(src,'utf8');
       if (lan && file === 'index.html') body = body.replace('<html ', '<html data-lan="true" ');
       return route.fulfill({body,contentType:file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'text/javascript'});
@@ -135,6 +141,52 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     assert.ok(await trigger.evaluate(node => node === document.activeElement));
   };
   const serial = get('[data-station=a] .station-serial b');
+  const checkStationInfo = async () => {
+    const ref = get('[data-station=c] .station-ref'), code = ref.locator('.station-code');
+    const icon = code.locator('.info'), tip = ref.locator('.net-tip');
+    const panel = get('.station-popover[role=dialog]'), fields = panel.locator('.station-field');
+    const current = fields.filter({hasText:'IP attuale'});
+    await code.hover();
+    await tip.waitFor();
+    await icon.click();
+    await panel.waitFor();
+    assert.ok(await tip.isHidden());
+    assert.ok(await current.locator('.copy-field').isDisabled());
+    const missing = await current.locator('b').textContent();
+    await panel.locator('.copy-all').click();
+    const ip = '192.0.2.21';
+    inventory.stations[2].currentIp = ip;
+    const value = current.locator('b').filter({hasText:ip});
+    await value.waitFor({timeout:8500});
+    await value.selectText();
+    assert.equal(await page.evaluate(() => getSelection().toString()),ip);
+    await current.locator('.copy-field').click();
+    await panel.locator('.copy-all').click();
+    const lines = ['AS-QA-VM','IP di progetto\t192.0.2.20','IP attuale\t'+ip,'Device Instance\t71003',
+      'Seriale\t'+bacnetSerial,'MAC della VM\t02:BB:01:02:03:04'];
+    if (gui === 'Linux') lines.push('PID QEMU\t4321');
+    const all = lines.join('\n');
+    assert.deepEqual(await page.evaluate(() => window.copied),[all.replace(ip,missing),ip,all]);
+    await icon.click();
+    await panel.waitFor({state:'hidden'});
+    for (const dismiss of [() => page.keyboard.press('Escape'),() => page.mouse.click(1,1)]) {
+      await code.press('Enter');
+      await panel.waitFor();
+      await dismiss();
+      await panel.waitFor({state:'hidden'});
+    }
+    if (local && !legacy) {
+      const size = page.viewportSize();
+      await page.setViewportSize({width:360,height:800});
+      await icon.click();
+      await panel.waitFor();
+      const box = await panel.boundingBox();
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= 360 && box.y + box.height <= 800);
+      await panel.locator('.popover-close').click();
+      await panel.waitFor({state:'hidden'});
+      await page.setViewportSize(size);
+    }
+  };
   const checkInferredSerial = async () => {
     await get('[data-station=a] .station-code').hover();
     await serial.waitFor({state:'visible'});
@@ -226,6 +278,8 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       await vmTip();
       await page.setViewportSize(initial);
     }
+    await get('#station-filter').fill('qa-vm');
+    await checkStationInfo();
     await get('#station-filter').fill('');
     const qemuTab = get('[data-view=qemu]');
     if (gui === 'Linux' && local && !legacy) {
