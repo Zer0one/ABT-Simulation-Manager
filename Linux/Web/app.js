@@ -1144,8 +1144,12 @@
     });
   }
 
-  let closeTip;
-  function hideTips() { closeTip?.(); }
+  function hideTips() {
+    get('station-list').querySelectorAll('[aria-expanded=true]').forEach(item => {
+      item.setAttribute('aria-expanded', 'false');
+      item.nextElementSibling.hidden = true;
+    });
+  }
 
   function positionStationTip(tip) {
     if (tip.hidden) return;
@@ -1163,37 +1167,23 @@
     if (dy || dx) tip.style.translate = `${dx}px ${dy}px`;
   }
 
-  function withTip(ref, trigger, tip, place) {
+  function withTip(ref, trigger, tip) {
     tip.hidden = true;
     tip.setAttribute('role', 'tooltip');
     trigger.setAttribute('aria-describedby', tip.id);
     trigger.setAttribute('aria-controls', tip.id);
     trigger.setAttribute('aria-expanded', 'false');
-    const hide = () => {
-      if (closeTip !== hide) return;
-      closeTip = null;
-      if (tip.popover && tip.matches(':popover-open')) tip.hidePopover();
-      tip.hidden = true;
-      trigger.setAttribute('aria-expanded', 'false');
-      if (place) {
-        document.removeEventListener('scroll', hide, true);
-        window.removeEventListener('resize', hide);
-      }
-    };
+    const hide = () => { tip.hidden = true; trigger.setAttribute('aria-expanded', 'false'); };
     const show = () => {
       hideTips();
-      closeTip = hide;
       tip.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
-      if (place) {
-        place(trigger, tip);
-        document.addEventListener('scroll', hide, true);
-        window.addEventListener('resize', hide);
-      } else if (tip.classList.contains('bacnet-tip')) {
+      if (tip.classList.contains('bacnet-tip')) {
         tip.classList.remove('above');
         const bottom = Math.min(innerHeight, main.getBoundingClientRect().bottom);
         if (tip.getBoundingClientRect().bottom > bottom) tip.classList.add('above');
-      } else positionStationTip(tip);
+      } else if (tip.classList.contains('vm-detail')) positionVmTip(tip);
+      else positionStationTip(tip);
     };
     let closeOnTap = false;
     ref.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') show(); });
@@ -1246,7 +1236,12 @@
     return withTip(ref, trigger, tip);
   }
 
-  const vmStatus = createVmStatus(get('vm-info'), el, withTip);
+  const vmStatus = createVmStatus(el, withTip);
+  const hideVmTip = () => {
+    if (get('station-list').querySelector('.vm-ref [aria-expanded=true]')) hideTips();
+  };
+  window.addEventListener('scroll', hideVmTip, true);
+  window.addEventListener('resize', hideVmTip);
 
   const bacnetStatus = {
     off: ['Controllo inattivo', 'La VM è ferma.'],

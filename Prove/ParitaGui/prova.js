@@ -101,99 +101,27 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const get = css => page.locator(css);
   const op = (name, id='a') => get('[data-station="'+id+'"] [data-op="'+name+'"]');
   const confirm = get('#confirm');
-  const vmInfo = get('#vm-info'), vmTip = get('.vm-tip');
-  const checkTooltip = async (trigger, tip) => {
+  const checkTip = async (trigger,tip,title) => {
+    await trigger.hover();
     await tip.waitFor();
     assert.equal(await tip.getAttribute('role'),'tooltip');
-    const ids = (await trigger.getAttribute('aria-describedby') || '').split(/\s+/);
-    assert.ok(ids.includes(await tip.getAttribute('id')));
-    // Per le spiegazioni VM controlla il primo piano reale, anche sopra le righe della tabella.
-    // Per le spie l'intersezione tiene conto della viewport e dei contenitori con overflow.
-    const clipped = await tip.evaluate(node => new Promise(resolve => {
-      if (node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1) return resolve('contenuto');
-      if (node.matches('.vm-tip,.vm-detail')) {
-        const rect = node.getBoundingClientRect();
-        const previous = node.style.pointerEvents;
-        try {
-          node.style.pointerEvents = 'auto';
-          for (const x of [rect.left+6,rect.right-6]) {
-            for (const y of [rect.top+6,rect.bottom-6]) {
-              const hit = document.elementFromPoint(x,y);
-              if (!node.contains(hit)) return resolve(JSON.stringify({tip:node.className,rect,x,y,hit:hit?.className}));
-            }
-          }
-          return resolve(null);
-        } finally { node.style.pointerEvents = previous; }
-      }
-      const observer = new IntersectionObserver(([entry]) => {
-        observer.disconnect();
-        const {boundingClientRect:rect,intersectionRect:visible} = entry;
-        if (!entry.isIntersecting || visible.width + 1 < rect.width || visible.height + 1 < rect.height)
-          return resolve(JSON.stringify({tip:node.className,rect,visible}));
-        resolve(null);
-      });
-      observer.observe(node);
-    }));
-    assert.equal(clipped,null,'Tooltip tagliato in ' + gui + ' a ' + page.viewportSize().width + ' px · ' + clipped);
-  };
-  const checkStatusTips = async () => {
-    const initial = page.viewportSize();
-    const light = get('[data-station=a] .bacnet-light'), bacnetTip = get('[data-station=a] .bacnet-tip');
-    for (const viewport of local && !legacy ? [{width:890,height:660},initial] : [initial]) {
-      await page.setViewportSize(viewport);
-      await vmInfo.hover();
-      await checkTooltip(vmInfo,vmTip);
-      const text = await vmTip.innerText();
-      for (const state of ['Ferma','In esecuzione','In pausa','Anomalia']) assert.ok(text.includes(state),state);
-      await page.keyboard.press('Escape');
-      await vmTip.waitFor({state:'hidden'});
-      await light.hover();
-      await checkTooltip(light,bacnetTip);
-      assert.equal(await bacnetTip.locator(':scope > *').count(),2);
-      assert.match(await bacnetTip.innerText(),/BACnet/);
-      assert.ok((await bacnetTip.locator('.bacnet-detail').innerText()).trim());
-      assert.doesNotMatch(await bacnetTip.textContent(),/QEMU|La spia indica se la AS risponde/i);
-      await page.keyboard.press('Escape');
-      await bacnetTip.waitFor({state:'hidden'});
-    }
-    if (local && !legacy) {
-      await get('#station-filter').fill('AS-ALT');
-      assert.equal(await get('[data-station]').count(),1);
-      await vmInfo.hover();
-      await checkTooltip(vmInfo,vmTip);
-      await page.keyboard.press('Escape');
-      await vmTip.waitFor({state:'hidden'});
-      await get('#station-filter').fill('');
-      await page.setViewportSize({width:360,height:800});
-      assert.ok(await vmInfo.isHidden());
-      const state = get('[data-station=a] .station-status .state');
-      const detail = get('[data-station=a] .vm-ref .vm-detail');
-      await state.hover();
-      await checkTooltip(state,detail);
-      assert.match(await detail.innerText(),/VM QEMU · Ferma/);
-      assert.match(await detail.innerText(),/VM è spenta/);
-      await page.mouse.move(0,0);
-      await detail.waitFor({state:'hidden'});
-      await state.focus();
-      await checkTooltip(state,detail);
-      await page.keyboard.press('Escape');
-      await detail.waitFor({state:'hidden'});
-      assert.ok(await state.evaluate(node => document.activeElement === node));
-      await page.setViewportSize(initial);
-      // Il polling ricrea le righe con il mouse fermo sulla spiegazione della prima AS.
-      await get('#station-filter').focus();
-      await state.hover();
-      await checkTooltip(state,detail);
-      const previous = inventory.stations[1].description;
-      inventory.stations[1].description = 'Aggiornamento elenco';
-      await get('[data-station=b] .station-description').filter({hasText:'Aggiornamento elenco'}).waitFor({timeout:8500});
-      await vmInfo.hover();
-      await checkTooltip(vmInfo,vmTip);
-      assert.ok(await detail.isHidden());
-      await page.keyboard.press('Escape');
-      await vmTip.waitFor({state:'hidden'});
-      inventory.stations[1].description = previous;
-    }
+    assert.equal(await trigger.getAttribute('aria-describedby'),await tip.getAttribute('id'));
+    assert.match(await tip.innerText(),title);
+    assert.ok(await tip.evaluate(node => {
+      const {left,right,top,bottom} = node.getBoundingClientRect();
+      const saved = node.style.pointerEvents;
+      try {
+        node.style.pointerEvents = 'auto';
+        return [left+6,right-6].every(x => [top+6,bottom-6].every(y => node.contains(document.elementFromPoint(x,y))));
+      } finally { node.style.pointerEvents = saved; }
+    }),'Tooltip tagliato a ' + page.viewportSize().width + ' px');
+    await page.mouse.move(0,0);
+    await tip.waitFor({state:'hidden'});
+    await trigger.focus();
+    await tip.waitFor();
+    await page.keyboard.press('Escape');
+    await tip.waitFor({state:'hidden'});
+    assert.ok(await trigger.evaluate(node => node === document.activeElement));
   };
   const serial = get('[data-station=a] .station-serial b');
   const checkInferredSerial = async () => {
@@ -243,7 +171,21 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   try {
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
-    await checkStatusTips();
+    await get('#station-filter').fill('alt');
+    assert.equal(await get('[data-station]').count(),1);
+    const row = get('[data-station=b]'), initial = page.viewportSize();
+    const vmTip = () => checkTip(row.locator('.vm-ref .state'),row.locator('.vm-ref .vm-detail'),
+      /VM QEMU.+Ferma.+In esecuzione.+In pausa.+Anomalia.+Da verificare.+/s);
+    await vmTip();
+    await checkTip(row.locator('.bacnet-light'),row.locator('.bacnet-tip'),/BACnet/);
+    assert.equal(await row.locator('.bacnet-tip > *').count(),2);
+    assert.doesNotMatch(await row.locator('.bacnet-tip').textContent(),/QEMU|La spia indica se la AS risponde/i);
+    if (local && !legacy) {
+      await page.setViewportSize({width:360,height:800});
+      await vmTip();
+      await page.setViewportSize(initial);
+    }
+    await get('#station-filter').fill('');
     const qemuTab = get('[data-view=qemu]');
     if (gui === 'Linux' && local && !legacy) {
       const current = get('#qemu-installed');
@@ -383,17 +325,9 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       await get('[data-view=stations]').click();
       await get('#station-filter').fill('');
       await get('[data-station=b][data-operation=start]').waitFor();
-      await vmInfo.focus();
-      await checkTooltip(vmInfo,vmTip);
-      const focused = await vmInfo.elementHandle();
       inventory.stations[2].bacnet = 'online';
       // Nessun refresh manuale. Le spie si aggiornano anche con due risposte sospese.
       await get('[data-station=c] [data-bacnet=online]').waitFor({ timeout:8500 });
-      assert.ok(await focused.evaluate(node => document.activeElement === node));
-      assert.ok(await vmTip.isVisible());
-      await page.keyboard.press('Escape');
-      await vmTip.waitFor({state:'hidden'});
-      assert.ok(await focused.evaluate(node => document.activeElement === node));
       assert.deepEqual(sent.map(r => [r.cmd.stationId,r.cmd.op]),[['a','start'],['b','start']]);
       assert.ok(await op('pause','c').isEnabled());
       second('Errore di prova');

@@ -383,8 +383,6 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 .vm-ref button {
   min-height:0; border:0; padding:0; background:transparent; cursor:help; text-align:left
 }
-#vm-info { display:flex; align-items:center; gap:5px; font:inherit; white-space:nowrap }
-.vm-ref button:is(:enabled:hover,:focus-visible,[aria-expanded=true]) { text-decoration:underline; text-underline-offset:3px }
 .station-status .state::before { display:none }
 .bacnet-light {
   --lamp:light-dark(#7d8c96,#82939f);
@@ -411,7 +409,7 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   border:0;
 }
 .station-code strong { display:flex; gap:5px; align-items:center; font-size:14px; max-width:100% }
-.station-code .info,#vm-info .info {
+.station-code .info {
   color:var(--hi); font:600 10px/13px "Segoe UI",sans-serif; border-radius:50%;
   width:14px; height:14px; text-align:center; border:1px solid currentColor; flex:none
 }
@@ -435,19 +433,16 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   .station-ref .net-tip { left:-24px }
 }
 
+.vm-detail {
+  position:fixed; transform:none; width:342px; max-width:calc(100vw - 20px)
+}
+.vm-detail>div { margin-top:4px }
 .bacnet-tip {
   width:292px; max-width:calc(100cqw - 2 * var(--pad));
   left:6px; top:calc(100% + 3px); bottom:auto; transform:none
 }
 .bacnet-tip.above { top:auto; bottom:calc(100% + 3px) }
 .bacnet-detail { margin-top:4px }
-.vm-tip,.vm-detail {
-  position:fixed; inset:auto; margin:0; transform:none; font-weight:400;
-  max-width:calc(100vw - 24px); overflow:visible
-}
-.vm-tip { width:360px }
-.vm-tip>div+div { margin-top:6px }
-.vm-tip>div>div,.vm-detail>div { color:var(--dim) }
 @media (pointer:coarse) {
   button.bacnet-light { min-height:40px }
 }

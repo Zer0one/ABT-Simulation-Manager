@@ -1,49 +1,36 @@
 'use strict';
 
-// La legenda e i singoli stati usano gli stessi testi su Windows e Linux.
-function createVmStatus(heading, el, withTip) {
-  // Con poche AS la legenda può essere più alta dell'intera tabella.
-  // Aprirla sopra il contenitore scorrevole e tenerla entro la finestra.
-  function place(trigger, tip) {
-    if (tip.showPopover) {
-      tip.popover = 'manual';
-      tip.showPopover();
-    }
-    const ref = trigger.getBoundingClientRect();
-    const { width, height } = tip.getBoundingClientRect();
-    const gap = 6;
-    const bottom = innerHeight - gap - height;
-    const top = ref.bottom + gap <= bottom ? ref.bottom + gap : ref.top - gap - height;
-    tip.style.top = Math.max(gap, Math.min(top, bottom)) + 'px';
-    tip.style.left = Math.max(gap, Math.min(ref.left, document.documentElement.clientWidth - gap - width)) + 'px';
-  }
-
+function createVmStatus(el, withTip) {
   const states = {
     stopped: ['Ferma', '', 'La VM è spenta.'],
-    running: ['In esecuzione', 'good', 'La VM è attiva. La AS può essere ancora in avvio.'],
-    paused: ['In pausa', 'warn', 'Esecuzione sospesa. Lo stato resta in memoria.'],
-    fault: ['Anomalia', 'bad', 'Errore della VM o del processo che la controlla.'],
-    unknown: ['Da verificare', 'warn', 'Lo stato della VM non è confermato.']
+    running: ['In esecuzione', 'good', 'QEMU sta eseguendo la VM.'],
+    paused: ['In pausa', 'warn', 'VM sospesa, stato in memoria.'],
+    fault: ['Anomalia', 'bad', 'Errore della VM o del controllore.'],
+    unknown: ['Da verificare', 'warn', 'Stato della VM non confermato.']
   };
-  const legend = el('div', 'net-tip vm-tip');
-  legend.id = 'vm-legend';
-  for (const [label, , detail] of Object.values(states)) {
-    const line = el('div');
-    line.append(el('strong', '', label), el('div', '', detail));
-    legend.append(line);
-  }
-  withTip(heading.parentElement, heading, legend, place);
-
-  // Sulle viste compatte l’intestazione è nascosta. Lo stato resta consultabile nella riga.
   return (code, index) => {
-    const [label, color, detail] = Object.hasOwn(states, code) ? states[code] : states.unknown;
+    const [label, color] = Object.hasOwn(states, code) ? states[code] : states.unknown;
     const trigger = el('button', 'state ' + color, label);
     trigger.type = 'button';
     const tip = el('div', 'net-tip vm-detail');
     tip.id = 'vm-detail-' + index;
-    tip.append(el('strong', '', 'VM QEMU · ' + label), el('div', '', detail));
-    return withTip(el('div', 'vm-ref'), trigger, tip, place);
+    tip.append(el('strong', '', 'VM QEMU'));
+    for (const [name, , detail] of Object.values(states)) {
+      const line = el('div');
+      line.append(el('strong', '', name), ' · ' + detail);
+      tip.append(line);
+    }
+    return withTip(el('div', 'vm-ref'), trigger, tip);
   };
+}
+
+// Con una sola AS la tabella può essere più bassa del tooltip.
+function positionVmTip(tip) {
+  const ref = tip.previousElementSibling.getBoundingClientRect();
+  const { width, height } = tip.getBoundingClientRect();
+  const top = ref.bottom + 3 + height <= innerHeight ? ref.bottom + 3 : ref.top - height - 3;
+  tip.style.top = Math.max(4, top) + 'px';
+  tip.style.left = Math.max(4, Math.min(ref.left, document.documentElement.clientWidth - width - 4)) + 'px';
 }
 
 // Le due GUI condividono la coda. Lasciare libere connessioni HTTP/1.1 per
