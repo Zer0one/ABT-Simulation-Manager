@@ -1,5 +1,51 @@
 'use strict';
 
+// La legenda e i singoli stati usano gli stessi testi su Windows e Linux.
+function createVmStatus(heading, el, withTip) {
+  // Con poche AS la legenda può essere più alta dell'intera tabella.
+  // Aprirla sopra il contenitore scorrevole e tenerla entro la finestra.
+  function place(trigger, tip) {
+    if (tip.showPopover) {
+      tip.popover = 'manual';
+      tip.showPopover();
+    }
+    const ref = trigger.getBoundingClientRect();
+    const { width, height } = tip.getBoundingClientRect();
+    const gap = 6;
+    const bottom = innerHeight - gap - height;
+    const top = ref.bottom + gap <= bottom ? ref.bottom + gap : ref.top - gap - height;
+    tip.style.top = Math.max(gap, Math.min(top, bottom)) + 'px';
+    tip.style.left = Math.max(gap, Math.min(ref.left, document.documentElement.clientWidth - gap - width)) + 'px';
+  }
+
+  const states = {
+    stopped: ['Ferma', '', 'La VM è spenta.'],
+    running: ['In esecuzione', 'good', 'La VM è attiva. La AS può essere ancora in avvio.'],
+    paused: ['In pausa', 'warn', 'Esecuzione sospesa. Lo stato resta in memoria.'],
+    fault: ['Anomalia', 'bad', 'Errore della VM o del processo che la controlla.'],
+    unknown: ['Da verificare', 'warn', 'Lo stato della VM non è confermato.']
+  };
+  const legend = el('div', 'net-tip vm-tip');
+  legend.id = 'vm-legend';
+  for (const [label, , detail] of Object.values(states)) {
+    const line = el('div');
+    line.append(el('strong', '', label), el('div', '', detail));
+    legend.append(line);
+  }
+  withTip(heading.parentElement, heading, legend, place);
+
+  // Sulle viste compatte l’intestazione è nascosta. Lo stato resta consultabile nella riga.
+  return (code, index) => {
+    const [label, color, detail] = Object.hasOwn(states, code) ? states[code] : states.unknown;
+    const trigger = el('button', 'state ' + color, label);
+    trigger.type = 'button';
+    const tip = el('div', 'net-tip vm-detail');
+    tip.id = 'vm-detail-' + index;
+    tip.append(el('strong', '', 'VM QEMU · ' + label), el('div', '', detail));
+    return withTip(el('div', 'vm-ref'), trigger, tip, place);
+  };
+}
+
 // Le due GUI condividono la coda. Lasciare libere connessioni HTTP/1.1 per
 // l'inventario e la navigazione anche durante trasferimenti lunghi.
 function createStationOperations({ connection, project, ready, stationById, confirmationSignature,

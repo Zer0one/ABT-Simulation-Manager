@@ -1144,12 +1144,8 @@
     });
   }
 
-  function hideTips() {
-    get('station-list').querySelectorAll('[aria-expanded=true]').forEach(item => {
-      item.setAttribute('aria-expanded', 'false');
-      item.nextElementSibling.hidden = true;
-    });
-  }
+  let closeTip;
+  function hideTips() { closeTip?.(); }
 
   function positionStationTip(tip) {
     if (tip.hidden) return;
@@ -1167,18 +1163,33 @@
     if (dy || dx) tip.style.translate = `${dx}px ${dy}px`;
   }
 
-  function withTip(ref, trigger, tip) {
+  function withTip(ref, trigger, tip, place) {
     tip.hidden = true;
     tip.setAttribute('role', 'tooltip');
     trigger.setAttribute('aria-describedby', tip.id);
     trigger.setAttribute('aria-controls', tip.id);
     trigger.setAttribute('aria-expanded', 'false');
-    const hide = () => { tip.hidden = true; trigger.setAttribute('aria-expanded', 'false'); };
+    const hide = () => {
+      if (closeTip !== hide) return;
+      closeTip = null;
+      if (tip.popover && tip.matches(':popover-open')) tip.hidePopover();
+      tip.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (place) {
+        document.removeEventListener('scroll', hide, true);
+        window.removeEventListener('resize', hide);
+      }
+    };
     const show = () => {
       hideTips();
+      closeTip = hide;
       tip.hidden = false;
       trigger.setAttribute('aria-expanded', 'true');
-      if (tip.classList.contains('bacnet-tip')) {
+      if (place) {
+        place(trigger, tip);
+        document.addEventListener('scroll', hide, true);
+        window.addEventListener('resize', hide);
+      } else if (tip.classList.contains('bacnet-tip')) {
         tip.classList.remove('above');
         const bottom = Math.min(innerHeight, main.getBoundingClientRect().bottom);
         if (tip.getBoundingClientRect().bottom > bottom) tip.classList.add('above');
@@ -1235,6 +1246,8 @@
     return withTip(ref, trigger, tip);
   }
 
+  const vmStatus = createVmStatus(get('vm-info'), el, withTip);
+
   const bacnetStatus = {
     off: ['Controllo inattivo', 'La VM è ferma.'],
     starting: ['In attesa', 'Avvio in corso. In attesa della prima risposta della AS.'],
@@ -1251,8 +1264,7 @@
     trigger.type = 'button';
     const tip = el('div', 'net-tip bacnet-tip');
     tip.id = 'bacnet-' + index;
-    tip.append(el('strong'), el('div', 'bacnet-detail'),
-      sub('QEMU indica lo stato della VM. La spia indica se la AS risponde via BACnet.'));
+    tip.append(el('strong'), el('div', 'bacnet-detail'));
     return withTip(el('div', 'bacnet-ref'), trigger, tip);
   }
 
@@ -1369,9 +1381,7 @@
     const fault = station.state === 'fault';
     const stopped = station.state === 'stopped';
     const active = run || paused;
-    const status = box(run ? state('In esecuzione', 'good') :
-      paused ? state('In pausa', 'warn') : fault ? state('Anomalia', 'bad') :
-        stopped ? state('Ferma') : state('Da verificare', 'warn'));
+    const status = box(vmStatus(station.state, index));
     const identity = box(bacnetInfo(index), stationInfo(station, index));
     identity.className = 'station-identity';
     const idle = stopped && !station.recovery;
@@ -1547,7 +1557,8 @@
         const replacement = Array.from(get('station-list').children).find(item => item.dataset.station === oldId);
         const focus = oldCommand >= 0 ? replacement?.querySelector('.commands').children[oldCommand] :
           replacement?.querySelector(old.matches('select') ? '[data-pin]' :
-            old.matches('.bacnet-light') ? '.bacnet-light' : '.station-code');
+            old.matches('.bacnet-light') ? '.bacnet-light' :
+            old.matches('.vm-ref .state') ? '.vm-ref .state' : '.station-code');
         if (focus && !focus.disabled) focus.focus({ preventScroll: true });
       }
       if (position) restorePosition(position);
@@ -2049,7 +2060,7 @@
   });
   get('refresh').addEventListener('click', refresh);
   document.addEventListener('pointerdown', event => {
-    if (!event.target.closest('.station-ref,.bacnet-ref')) hideTips();
+    if (!event.target.closest('.station-ref,.bacnet-ref,.vm-ref')) hideTips();
   });
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape') hideTips();
