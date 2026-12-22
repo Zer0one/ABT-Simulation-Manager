@@ -6,8 +6,9 @@ namespace AbtSim;
 
 internal static class StationEndpoint
 {
-    // Una sola copia temporanea alla volta. Non accettare percorsi dal client.
-    static readonly SemaphoreSlim busy=new(1,1);
+    // Anche durante il trasferimento il blocco riguarda la sola riga.
+    // Il controllo dell'identità effettiva del disco è dell'Engine.
+    static readonly HashSet<(string Project,string Station)> transfers=new();
     internal static async Task Receive(HttpContext ctx,Func<Request,string,Task<Answer>> apply)
     {
         var req=ctx.Request;
@@ -39,8 +40,11 @@ internal static class StationEndpoint
             res.StatusCode=error.Status;
             await res.WriteAsJsonAsync(error,Local.Json,ctx.RequestAborted);
         }
-        if(!await busy.WaitAsync(0,cancel)){
-            await Fail(new(false,null,"Trasferimento di un’altra AS in corso.",409));return;
+        var id=(cmd.ProjectId,cmd.StationId);
+        bool acquired;
+        lock(transfers)acquired=transfers.Add(id);
+        if(!acquired){
+            await Fail(new(false,null,"Trasferimento già in corso per questa AS.",409));return;
         }
         string temp=Path.Combine(Program.Inbox,Guid.NewGuid().ToString("N")+".abtsim");
         try{
@@ -48,7 +52,10 @@ internal static class StationEndpoint
             if(size>0){
                 Local.Require(new DriveInfo(Program.Inbox).AvailableFreeSpace>size+128L*1024*1024,
                     "Spazio insufficiente per trasferire la AS.");
-                await using var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,131072,true);
+                await using var file=new FileStream(temp,new FileStreamOptions{
+                    Mode=FileMode.CreateNew,Access=FileAccess.Write,Share=FileShare.None,BufferSize=131072,
+                    Options=FileOptions.Asynchronous,PreallocationSize=size
+                });
                 await req.Body.CopyToAsync(file,cancel);
                 Local.Require(file.Position==size,"Trasferimento incompleto.");
             }
@@ -63,7 +70,7 @@ internal static class StationEndpoint
         }catch(Exception e) when(!res.HasStarted && !ctx.RequestAborted.IsCancellationRequested){
             await Fail(new(false,null,Local.Error(e),400));
         }finally{
-            try{File.Delete(temp);}finally{busy.Release();}
+            try{File.Delete(temp);}finally{lock(transfers)transfers.Remove(id);}
         }
     }
 }

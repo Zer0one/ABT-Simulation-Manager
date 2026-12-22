@@ -22,10 +22,12 @@ internal sealed class BacnetMonitor : IDisposable
         internal Task<Sample>? Pending;
         internal Sample? Last;
         internal long Next,NextSerial;
-        internal string? Serial;
         internal bool Answered;
     }
     readonly Dictionary<string,Watch> watches=new();
+    // Il seriale letto appartiene alla sessione QEMU. Una pausa o un cambio
+    // della rete interrompono le sonde, ma il disco rimane lo stesso.
+    readonly Dictionary<string,(string Token,string Number)> serials=new();
     const int Period=5000, Lifetime=12000, Startup=300000;
     readonly Func<long> clock;
     readonly Func<Target,bool,CancellationToken,Task<Sample>> query;
@@ -38,6 +40,12 @@ internal sealed class BacnetMonitor : IDisposable
 
     internal void Forget(string id)
     {
+        serials.Remove(id);
+        Suspend(id);
+    }
+
+    internal void Suspend(string id)
+    {
         if(!watches.Remove(id,out var watch))return;
         watch.Stop.Cancel();
         watch.Stop.Dispose();
@@ -45,23 +53,29 @@ internal sealed class BacnetMonitor : IDisposable
 
     public void Dispose()
     {
-        foreach(var id in watches.Keys.ToArray())Forget(id);
+        foreach(var id in watches.Keys.ToArray())Suspend(id);
+        serials.Clear();
     }
 
     internal Indicator Read(string id,string state,string? token,string? tap,string bridge,Station station)
     {
+        string? number=null;
+        if(serials.TryGetValue(id,out var previous)){
+            if(previous.Token==token && state!="stopped")number=previous.Number;
+            else serials.Remove(id);
+        }
         if(state!="running" || string.IsNullOrEmpty(token) || tap==null || !BacnetObserver.ValidTap(tap)){
-            Forget(id);
+            Suspend(id);
             return state switch{
                 "stopped"=>new("off","VM ferma. Verifica BACnet sospesa."),
-                "paused"=>new("paused","VM in pausa. Verifica BACnet sospesa."),
-                _=>new("unavailable","Stato della VM o della TAP non confermato.")
+                "paused"=>new("paused","VM in pausa. Verifica BACnet sospesa.",SerialNumber:number),
+                _=>new("unavailable","Stato della VM o della TAP non confermato.",SerialNumber:number)
             };
         }
         var target=new Target(BacnetObserver.Owner(id,token),tap,bridge,SimulationProject.VmMac(id),station.Instance,station.UdpPort);
         long now=clock();
         if(!watches.TryGetValue(id,out var item)||item.Target!=target){
-            Forget(id);
+            Suspend(id);
             watches[id]=item=new Watch(target,now);
         }
         if(item.Pending is {IsCompleted:true} done){
@@ -69,19 +83,22 @@ internal sealed class BacnetMonitor : IDisposable
             item.Last=done.IsCompletedSuccessfully?done.Result:null;
             if(item.Last?.Lamp.State is "online" or "unassigned" or "busy")item.Answered=true;
             if(item.Last?.Lamp.State=="online"){
-                if(item.Last.Lamp.SerialNumber!=null)item.Serial=item.Last.Lamp.SerialNumber;
+                if(item.Last.Lamp.SerialNumber is {Length:>0} value){
+                    number=value;
+                    serials[id]=(token,value);
+                }
                 else if(item.Last.SerialTried)item.NextSerial=now+60000;
             }
         }
         if(item.Pending==null&&now>=item.Next){
             item.Next=now+Period;
             var cancel=item.Stop.Token;
-            bool serial=item.Serial==null&&now>=item.NextSerial;
+            bool serial=number==null&&now>=item.NextSerial;
             item.Pending=Task.Run(()=>query(target,serial,cancel),cancel);
         }
         var last=item.Last;
-        if(last==null||now-last.At>Lifetime)return new("starting","Verifica della risposta BACnet in corso.");
-        var lamp=last.Lamp with{SerialNumber=item.Serial};
+        if(last==null||now-last.At>Lifetime)return new("starting","Verifica della risposta BACnet in corso.",SerialNumber:number);
+        var lamp=last.Lamp with{SerialNumber=number};
         if(!item.Answered && now-item.Boot<Startup && lamp.State is "offline" or "waiting")
             return lamp with{State="starting",Detail=lamp.State=="waiting"?lamp.Detail:
                 $"Avvio della AS. In attesa della risposta BACnet da {lamp.CurrentIp}."};

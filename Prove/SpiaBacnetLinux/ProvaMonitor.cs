@@ -115,7 +115,17 @@ internal static class ProvaMonitor
         reply="online";now+=5000;WaitFor("online");
         Local.Require(Read().SerialNumber=="test"&&Read().CurrentIp!=station.Ip,"Seriale o IP della AS");
         reply="offline";now+=5000;WaitFor("offline");
-        Local.Require(Read("paused").State=="paused"&&Read("stopped").CurrentIp==null,"Pausa e rilascio");
+        monitor.Suspend(Local.Hash("QA"));
+        Local.Require(Read("paused") is { State:"paused", SerialNumber:"test", CurrentIp:null } &&
+            Read().SerialNumber=="test","Seriale BACnet perso durante pausa e ripresa");
+        Local.Require(monitor.Read(Local.Hash("QA"),"running","token2",tap,"br-abt",station).SerialNumber==null,
+            "Seriale BACnet ereditato da un'altra sessione");
+        reply="online";now+=5000;WaitFor("online");
+        monitor.Forget(Local.Hash("QA"));
+        Local.Require(Read().SerialNumber==null,"Seriale BACnet ancora presente dopo il riavvio");
+        now+=5000;WaitFor("online");
+        Local.Require(Read("stopped") is { CurrentIp:null, SerialNumber:null } && Read().SerialNumber==null,
+            "Seriale BACnet rimasto dopo l'arresto");
         Console.WriteLine("OK  Linux, identità TAP/MAC, DHCP, Auto-IP, scadenze, avvio, busy, online e arresto");
     }
 }

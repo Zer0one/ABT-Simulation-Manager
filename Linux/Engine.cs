@@ -18,6 +18,12 @@ internal sealed partial class Engine : IDisposable
     readonly Dictionary<string, Slot> slots;
     readonly Dictionary<string, VmControl> active = new();
     readonly Dictionary<string, string> changes = new();
+    // Indicizzato come il registro, anche per la vista Sessioni e riserve e
+    // per i progetti provenienti dalla GUI remota. Non segue la connessione HTTP.
+    readonly Dictionary<string,string> operations = new();
+    readonly HashSet<string> refreshing = new();
+    bool bridgeBusy;
+    sealed class OperationBusy : Exception { }
     static string registry => Path.Combine(Local.Root, "stations.json");
     readonly RemoteProjectCache shared;
     static string disks => Path.Combine(Local.Root, "Disks");
@@ -100,16 +106,56 @@ internal sealed partial class Engine : IDisposable
         changes[id] = NewRevision();
     }
 
+    // Dispatch possiede gate una sola volta. Le attese esterne lavorano su
+    // copie private. Modifiche al registro e pubblicazione restano atomiche.
+    T Outside<T>(Func<T> work)
+    {
+        Monitor.Exit(gate);
+        try { return work(); }
+        finally { Monitor.Enter(gate); }
+    }
+
+    void Outside(Action work) => Outside(()=>{work();return true;});
+
+    // Il servizio del bridge accetta una sola richiesta alla volta. Solo chi
+    // deve allocare/modificare una TAP aspetta. Le letture usano nel frattempo
+    // l'ultimo inventario, e i comandi QMP delle altre VM restano indipendenti.
+    void WithBridge(Action work)
+    {
+        while(bridgeBusy && !closed)Monitor.Wait(gate);
+        Local.Require(!closed,"Helper in chiusura.");
+        bridgeBusy=true;
+        try { work(); }
+        finally { bridgeBusy=false; Monitor.PulseAll(gate); }
+    }
+
+    void RefreshBridge() => network=Outside(()=>BridgeControl.Query());
+
     // Il rilascio avviene soltanto dopo l'uscita di QEMU, anche per arresti
     // imprevisti. La prenotazione permanente rimane in slots.
-    void Reap()
+    void Reap(bool concurrent=false)
     {
         if(active.Count==0)return;
-        // Il timeout di un controllore non si somma a quello delle altre AS.
-        if(active.Count==1)active.Values.First().Refresh();
-        else Parallel.ForEach(active.Values, vm=>vm.Refresh());
-        foreach (var (id, vm) in active.ToArray()) {
-            if(vm.State=="stopped")Release(id,vm);
+        var probes=active.Where(x=>!operations.ContainsKey(x.Key) && !refreshing.Contains(x.Key))
+            .Select(x=>(id:x.Key,prior:x.Value,next:new VmControl(x.Key,slots[x.Key].Lease!))).ToArray();
+        if(probes.Length==0)return;
+        foreach(var p in probes)refreshing.Add(p.id);
+        try {
+            void Poll(){
+                if(probes.Length==1)probes[0].next.Refresh();
+                else Parallel.ForEach(probes, p=>p.next.Refresh());
+            }
+            if(concurrent)Outside(Poll); else Poll();
+            foreach(var (id,prior,next) in probes){
+                // Una lettura già partita non può sovrascrivere l'esito di
+                // un comando successivo, neppure dopo il riuso della TAP.
+                if(operations.ContainsKey(id)||active.GetValueOrDefault(id)!=prior)continue;
+                if(next.State=="stopped")Release(id,next);
+                else active[id]=next;
+            }
+        } finally {
+            foreach(var p in probes)refreshing.Remove(p.id);
+            if(concurrent)Monitor.PulseAll(gate);
         }
     }
 
@@ -124,16 +170,17 @@ internal sealed partial class Engine : IDisposable
     internal object Health()
     {
         lock(gate){
-            Reap();
+            Reap(concurrent:true);
             return new {version=typeof(Engine).Assembly.GetName().Version!.ToString(3),
                 running=active.Values.Count(vm=>vm.State=="running"),paused=active.Values.Count(vm=>vm.State=="paused"),
-                unreachable=active.Values.Count(vm=>vm.Issue!=null)};
+                unreachable=active.Count(x=>x.Value.Issue!=null && !operations.ContainsKey(x.Key))};
         }
     }
 
     internal void PrepareUpdate(int? protocol)
     {
         lock(gate){
+            RequireIdleOperations();
             Reap();
             Local.Require(active.Count==0 || protocol==VmControl.Protocol && active.Values.All(vm=>vm.Issue==null),
                 "Aggiornamento sospeso. Verificare la raggiungibilità e la compatibilità dei controllori delle AS.");
@@ -145,10 +192,17 @@ internal sealed partial class Engine : IDisposable
         lock (gate) shared.Clear();
     }
 
+    void RequireIdleOperations()
+    {
+        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0,
+            "Attendere il completamento delle operazioni in corso.");
+    }
+
     internal void CheckIdle()
     {
         lock (gate) {
             Local.Require(!closed, "Helper in chiusura.");
+            RequireIdleOperations();
             Reap();
             Local.Require(active.Count == 0, "Fermare prima tutte le VM.");
         }
@@ -194,9 +248,11 @@ internal sealed partial class Engine : IDisposable
             var pair = running.GetValueOrDefault(n);
             var slot = pair.Value != null ? slots[pair.Key] : pins.GetValueOrDefault(n);
             string name = Name(n);
-            var reason = pair.Value?.Issue ?? CheckTap(name, pair.Value != null);
+            bool starting = pair.Value!=null && operations.GetValueOrDefault(pair.Key)=="start";
+            var reason = (starting ? null : pair.Value?.Issue) ?? CheckTap(name, pair.Value != null);
             if(reason==null && !numbers.Contains(n))reason="TAP non gestita dal Manager.";
             string status = reason != null ? (reason == "TAP mancante" ? "missing" : "blocked")
+                : starting ? "reserved"
                 : pair.Value == null ? (slot == null ? "free" : "reserved")
                 : pair.Value.State switch { "running"=>"used", "paused"=>"paused", _=>"blocked" };
             return new Tap(n, name, status, reason, slot?.Code, slot?.Project, slot?.Pin == n,
@@ -214,7 +270,24 @@ internal sealed partial class Engine : IDisposable
     void ChangeTap(string op,int number)
     {
         Local.Require(network.Issue==null && network.TapNumbers!=null,network.Issue??"Aggiornare il servizio del bridge.");
-        network=BridgeControl.Query(new(op,network.DeviceId,Revision:network.Revision,Number:number));
+        var action=new BridgeAction(op,network.DeviceId,Revision:network.Revision,Number:number);
+        network=Outside(()=>BridgeControl.Query(action));
+    }
+
+    int ReserveTap(SimulationProject project,Station station,string id,string? revision,int? pin)
+    {
+        for(int attempt=0;;attempt++){
+            RefreshBridge();
+            Local.Require(revision==Revision(id,station,"stopped"),"Stato della AS cambiato. Aggiornare la vista.");
+            var taps=Inventory();
+            if(Reason(project,station,id,taps) is string why)throw new OperatorError(why);
+            string mac=SimulationProject.VmMac(id);
+            Local.Require(!active.Keys.Any(x=>SimulationProject.VmMac(x)==mac),"MAC già in uso.");
+            try { return AcquireTap(taps,pin); }
+            // Il carrier di un'altra AS può cambiare tra status e createTap.
+            // Solo il rifiuto esplicito prima della modifica è ripetibile.
+            catch(OperatorError e) when(attempt<2 && e.Message==BridgeService.RevisionChanged) { }
+        }
     }
 
     int AcquireTap(Tap[] taps,int? pin)
@@ -232,8 +305,10 @@ internal sealed partial class Engine : IDisposable
         return number;
     }
 
+    // Carrier e composizione del pool cambiano anche per l'avvio di un'altra
+    // AS. La disponibilità della TAP si ricontrolla alla prenotazione.
     string Revision(string id, Station s, string state) =>
-        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.Revision}");
+        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.DeviceId}");
 
     string? Reason(SimulationProject project, Station station, string id, Tap[] taps)
     {
@@ -271,22 +346,23 @@ internal sealed partial class Engine : IDisposable
             string id = project!.StationKey(s,slots.ContainsKey);
             var vm = active.GetValueOrDefault(id);
             var slot = slots.GetValueOrDefault(id);
-            string state = vm?.State ?? "stopped";
-            string? reason = Reason(project, s, id, taps);
-            bool editable=!recovery && vm==null && slot?.Lease==null && !project.Version.StartsWith("5.");
+            var operation=operations.GetValueOrDefault(id);
+            string state = operation=="start" ? "stopped" : vm?.State ?? "stopped";
+            string? reason = operation==null ? Reason(project,s,id,taps) : null;
+            bool editable=operation==null && !recovery && vm==null && slot?.Lease==null && !project.Version.StartsWith("5.");
             bool hasDisk=File.Exists(Disk(id));
             bool supported=models.Contains(s.Model,StringComparer.OrdinalIgnoreCase);
             var lamp=bacnet.Read(id,state,slot?.Lease?.Token,
                 vm!=null && taps.Single(t=>t.Number==vm.Tap).Reason==null ? Name(vm.Tap) : null,
                 network.DeviceId,vm?.Station??s);
             return new {
-                s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason,
+                s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason, operation,
                 pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
                 mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=lamp.CurrentIp, serialNumber=lamp.SerialNumber,
                 bacnet=lamp.State, bacnetDetail=lamp.Detail,
                 revision=Revision(id, s, state), forceStop=vm?.ForceStop==true, recovery, npcap=false, mode="tap",
-                canStart=vm == null && reason == null,
-                canReset=!recovery && vm == null && slot?.Firmware != null,
+                canStart=operation==null && vm == null && reason == null,
+                canReset=operation==null && !recovery && vm == null && slot?.Firmware != null,
                 hasDisk,
                 canExport=editable && hasDisk && slot?.Firmware==firmware && supported &&
                     string.Equals(slot?.Model,s.Model,StringComparison.OrdinalIgnoreCase),
@@ -295,10 +371,11 @@ internal sealed partial class Engine : IDisposable
         }).ToArray();
         var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision, issue=keyIssue};
         var installed = models.Select(model => new {model, required=true, configured, bootTested=false}).ToArray();
-        var storage = new {path=Local.Root, defaultPath=Local.Profile, revision=storageRevision, busy=active.Count != 0};
+        var storage = new {path=Local.Root, defaultPath=Local.Profile, revision=storageRevision, busy=active.Count != 0 || operations.Count!=0};
+        var snapshot=network with{Busy=network.Busy || storage.busy || bridgeBusy};
         if (remote) shared.Publish(project);
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
-            stations=rows, taps, models=installed, image, storage, network, remoteProject=remote ? null : shared.Description()};
+            stations=rows, taps, models=installed, image, storage, network=snapshot, remoteProject=remote ? null : shared.Description()};
     }
 
     internal Answer Execute(Request req, bool remote = false) => Execute(req,remote,null);
@@ -319,9 +396,11 @@ internal sealed partial class Engine : IDisposable
         if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
         try {
             Local.Require(!closed, "Helper in chiusura.");
-            Reap();
+            if(req.Op=="status")Reap(concurrent:true);
+            Local.Require(!closed, "Helper in chiusura.");
             return new(true, Dispatch(req, remote, transferPath));
         }
+        catch (OperationBusy) { return new(false,null,"Operazione già in corso su questa AS.",409); }
         catch (OperatorError e) { return new(false,null,e.Message,400); }
         catch (Exception e) { return new(false,null,Local.Error(e),500); }
         finally { Monitor.Exit(gate); }
@@ -343,26 +422,26 @@ internal sealed partial class Engine : IDisposable
                 string? address=req.Value?.Split('/')[0];
                 Local.Require(!active.Values.Any(vm=>vm.Station.Ip==address),"Questo IPv4 appartiene a una AS attiva.");
             }
-            network=BridgeControl.Query(new(req.Mode!,req.DeviceId,req.Value,req.Revision));
-            foreach(var session in active.Keys)bacnet.Forget(session);
+            Local.Require(!bridgeBusy && !operations.ContainsValue("start"),"Attendere la prenotazione delle TAP.");
+            WithBridge(()=>network=Outside(()=>BridgeControl.Query(new(req.Mode!,req.DeviceId,req.Value,req.Revision))));
+            foreach(var session in active.Keys)bacnet.Suspend(session);
             return new {network.Revision};
         }
         if(req.Op is "createTap" or "removeTap"){
-            network=BridgeControl.Query();
-            var pool=Inventory();
-            if(req.Op=="createTap")ChangeTap(req.Op,NextTap(pool));
-            else {
-                var tap=pool.SingleOrDefault(t=>t.Number==req.Number);
-                Local.Require(tap?.Status=="free","TAP in uso, riservata o non gestita.");
-                Local.Require(tap!.Revision==req.Revision,"La TAP è cambiata. Aggiornare l’elenco.");
-                ChangeTap(req.Op,tap.Number);
-            }
+            WithBridge(()=>{
+                RefreshBridge();
+                var pool=Inventory();
+                if(req.Op=="createTap")ChangeTap(req.Op,NextTap(pool));
+                else {
+                    var tap=pool.SingleOrDefault(t=>t.Number==req.Number);
+                    Local.Require(tap?.Status=="free","TAP in uso, riservata o non gestita.");
+                    Local.Require(tap!.Revision==req.Revision,"La TAP è cambiata. Aggiornare l’elenco.");
+                    ChangeTap(req.Op,tap.Number);
+                }
+            });
             return null;
         }
-        if(req.Op is "status" or "start" or "pin" or "reset"){
-            network=BridgeControl.Query();
-            if(active.Count!=0)network=network with{Busy=true};
-        }
+        if(req.Op=="status" && (!bridgeBusy || network.Revision.Length==0))WithBridge(RefreshBridge);
         string? viewId = null;
         if (SimulationProject.IsRemote(req.ProjectId)) {
             Local.Require(!remote && req.Snapshot == null, "Questa vista è disponibile solo nella GUI locale.");
@@ -375,6 +454,8 @@ internal sealed partial class Engine : IDisposable
             req = req with {ProjectId=view.Project.Id, Snapshot=view.Project};
         }
         if (req.Op is "keySet" or "keyClear") {
+            Local.Require(!operations.ContainsValue("start") && !operations.ContainsValue("import"),
+                "La chiave è in uso per l’avvio o l’importazione di una AS.");
             Local.Require(models.Length != 0 && req.ImageId == imageId && req.Revision == keyRevision,
                 "Base o configurazione cambiata. Aggiornare la vista.");
             string value = req.Op == "keyClear" ? "" : req.Value ?? throw new OperatorError("Valore assente.");
@@ -408,6 +489,21 @@ internal sealed partial class Engine : IDisposable
         if (req.Op == "status") return Status(project, Inventory(), remote, viewId);
         var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
         string id = project.StationKey(station,slots.ContainsKey);
+        // Per un archivio Windows precedente, Importa può concludersi con la
+        // chiave storica. Prenotarla insieme alla chiave corrente prima dell'I/O.
+        var ids = project.LegacyArchiveId==null ? new[]{id} :
+            new[]{project.StationKey(station),Local.Hash(project.LegacyArchiveId+"/"+station.Id)}.Distinct().ToArray();
+        if(ids.Any(operations.ContainsKey))throw new OperationBusy();
+        foreach(var item in ids)operations.Add(item,req.Op);
+        try { return StationCommand(req,transferPath,project,station,id); }
+        finally {
+            foreach(var item in ids)operations.Remove(item);
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    object? StationCommand(Request req,string? transferPath,SimulationProject project,Station station,string id)
+    {
         var vm = active.GetValueOrDefault(id);
         string state = vm?.State ?? "stopped";
         Local.Require(req.Revision == Revision(id, station, state), "Stato della AS cambiato. Aggiornare la vista.");
@@ -416,13 +512,9 @@ internal sealed partial class Engine : IDisposable
                 "pause"=>state=="running", "resume"=>state=="paused",
                 "restart"=>state is "running" or "paused", "stop"=>true, _=>false
             },"Comando non disponibile con la AS attiva.");
-            try{
-                bool force=req.Op=="stop" && req.Force;
-                if(force)Local.Require(vm.ForceStop,"La chiusura forzata richiede un precedente tentativo di arresto.");
-                vm.Act(force?"forceStop":req.Op);
-                bacnet.Forget(id);
-                if(vm.State=="stopped")Release(id,vm);
-            }finally{changes[id]=NewRevision();}
+            bool force=req.Op=="stop" && req.Force;
+            if(force)Local.Require(vm.ForceStop,"La chiusura forzata richiede un precedente tentativo di arresto.");
+            RunController(id,force?"forceStop":req.Op);
             return null;
         }
 
@@ -433,44 +525,57 @@ internal sealed partial class Engine : IDisposable
                 break;
             case "pin":
                 Local.Require(req.Mode is null or "tap", "Associazione non valida.");
-                if (req.Number is int n && slot.Pin != n)
-                    Local.Require(Inventory().Any(t=>t.Number==n && t.Status=="free"), "TAP non disponibile.");
-                Save(id, slot with {Pin=req.Number});
+                WithBridge(()=>{
+                    RefreshBridge();
+                    if (req.Number is int n && slot.Pin != n)
+                        Local.Require(Inventory().Any(t=>t.Number==n && t.Status=="free"), "TAP non disponibile.");
+                    Save(id, slot with {Pin=req.Number});
+                });
                 break;
             case "reset":
                 Local.Require(slot.Firmware != null, "Nessun disco da ripristinare.");
-                File.Delete(Disk(id));
+                var path=Disk(id);
+                Outside(()=>File.Delete(path));
                 Save(id, slot with {Firmware=null,DiskRoot=null});
                 break;
             case "start":
-                var taps = Inventory();
-                if (Reason(project, station, id, taps) is string why) throw new OperatorError(why);
                 string model = station.Model.ToUpperInvariant();
-                string mac = SimulationProject.VmMac(id);
-                Local.Require(!active.Keys.Any(x => SimulationProject.VmMac(x) == mac), "MAC già in uso.");
-                int tap = AcquireTap(taps,slot.Pin);
-                var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null);
-                Save(id,new Slot(station.Code, project.Name, model, slot.Pin, firmware,lease,slot.DiskRoot));
-                var control=new VmControl(id,lease);
-                active.Add(id,control);
-                try {
-                    control.Act("start",model,key);
-                }
-                catch {
-                    control.Refresh();
-                    if(control.State=="stopped")Release(id,control);
-                    throw;
-                }
+                WithBridge(()=>{
+                    int tap=ReserveTap(project,station,id,req.Revision,slot.Pin);
+                    var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null);
+                    Save(id,new Slot(station.Code,project.Name,model,slot.Pin,firmware,lease,slot.DiskRoot));
+                    active.Add(id,new VmControl(id,lease));
+                });
+                RunController(id,"start",model,key);
                 break;
             default: throw new OperatorError("Comando non disponibile.");
         }
         return null;
     }
 
+    void RunController(string id,string action,string? model=null,string? secret=null)
+    {
+        var result=new VmControl(id,slots[id].Lease!);
+        try {
+            Outside(()=>{
+                try { result.Act(action,model,secret); }
+                catch { result.Refresh(); throw; }
+            });
+        } finally {
+            active[id]=result;
+            changes[id]=NewRevision();
+            if(result.State=="stopped")Release(id,result);
+            else if(action is "restart" or "start")bacnet.Forget(id);
+            else bacnet.Suspend(id);
+        }
+    }
+
     public void Dispose()
     {
         lock (gate) {
             closed = true;
+            Monitor.PulseAll(gate);
+            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy)Monitor.Wait(gate);
             bacnet.Dispose();
             key = "";
             // Il solo comando Ferma termina una AS. I controllori mantengono

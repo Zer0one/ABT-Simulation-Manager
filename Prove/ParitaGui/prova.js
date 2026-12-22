@@ -29,7 +29,15 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       {number:8,name:'ABTSimTAP08',revision:'tap-8',status:'reserved',fixed:true,owner:'Altra AS'}],
     storage:{ path:'/srv/abt-sim/source', defaultPath:'/var/lib/abt-sim', revision:'dir-1',busy:false },
     models:[],image:{ available:true, configured:true, revision:'img-1' } };
+  station.mac = '02:aa:4b:05:6c:ed';
+  const inferredSerial = '204B056CED', bacnetSerial = '2012345678';
   const file = Buffer.from('archive-test');
+  const pending = new Map();
+  function hold(id) {
+    let release;
+    pending.set(id, new Promise(resolve => { release = resolve; }));
+    return error => { pending.delete(id); release(error); };
+  }
   let rejectExport = false;
   await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
   await page.route('**/*', async route => {
@@ -38,8 +46,8 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     const res = data => route.fulfill({ json:{ ok:true, data } });
     if (req.method() === 'GET') {
       const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-      if (!['index.html','app.js','transfer.js','drop.js','app.css'].includes(file)) return route.fulfill({status:404});
-      const src = file === 'transfer.js' ? path.join(dir,'../../src/Web/transfer.js') : path.join(dir,file);
+      if (!['index.html','app.js','transfer.js','stationOps.js','drop.js','app.css'].includes(file)) return route.fulfill({status:404});
+      const src = ['transfer.js','stationOps.js'].includes(file) ? path.join(dir,'../../src/Web',file) : path.join(dir,file);
       let body = await fs.readFile(src,'utf8');
       if (lan && file === 'index.html') body = body.replace('<html ', '<html data-lan="true" ');
       return route.fulfill({body,contentType:file.endsWith('.html')?'text/html':file.endsWith('.css')?'text/css':'text/javascript'});
@@ -48,8 +56,17 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     const meta = headers['x-request'];
     const cmd = meta ? JSON.parse(decodeURIComponent(meta)) : req.postDataJSON();
     if (cmd.op === 'connectionInfo') return res(endpoint);
-    if (cmd.op === 'status') return res(gui === 'Linux' ? {inventory, projects:[project], version:'test'} : inventory);
+    if (cmd.op === 'status') {
+      if (cmd.projectId && inventory.projects.some(p => p.id === cmd.projectId)) inventory.projectId = cmd.projectId;
+      return res(gui === 'Linux' ? {inventory, projects:inventory.projects, version:'test'} : inventory);
+    }
     sent.push({path:url.pathname,cmd,headers});
+    if (pending.has(cmd.stationId)) {
+      const error = await pending.get(cmd.stationId);
+      if (error) return route.fulfill({status:409,json:{ok:false,error}});
+    }
+    if (cmd.stationId === 'a' && cmd.op === 'stop')
+      Object.assign(station, { state:'stopped', canStart:true, bacnet:'off', serialNumber:null });
     if (url.pathname === '/station-export') {
       if (rejectExport) return route.fulfill({status:409,json:{ok:false,error:'Disco occupato'}});
       return route.fulfill({contentType:'application/octet-stream',body:file});
@@ -59,10 +76,17 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const get = css => page.locator(css);
   const op = (name, id='a') => get('[data-station="'+id+'"] [data-op="'+name+'"]');
   const confirm = get('#confirm');
+  const serial = get('[data-station=a] .station-serial b');
+  const checkInferredSerial = async () => {
+    await get('[data-station=a] .station-code').hover();
+    await serial.waitFor({state:'visible'});
+    assert.equal(await serial.textContent(), inferredSerial);
+  };
   const ready = async () => {
     await get('#asm-helper[data-mode="up"]').waitFor();
     await get('#station-list [data-station="a"]').waitFor({state:'attached'});
     await get('#refresh:enabled').waitFor({state:'attached'});
+    await get('[data-station][aria-busy=true]').first().waitFor({state:'detached'});
   };
   const verify = async (name, api='/api') => {
     await ready();
@@ -85,6 +109,91 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     assert.equal(await op('import').isEnabled(), !legacy);
     assert.equal(await op('export','c').isDisabled(), true);
     assert.equal(await get('[data-op=createTap]').evaluate(n => n.hidden), legacy);
+    await checkInferredSerial();
+    if (!legacy) {
+      const first = hold('a'), second = hold('b');
+      await op('start').click();
+      await get('[data-station=a][aria-busy=true][data-operation=start]').waitFor();
+      assert.match(await get('[data-station=a] .station-status').textContent(), /avvio/i);
+      await checkInferredSerial();
+      assert.equal(await get('[data-station=a] :enabled:is([data-op],[data-pin])').count(),0);
+      await op('start').evaluate(node => node.click());
+      assert.ok(await op('start','b').isEnabled());
+      assert.ok(await get('#helper-connect').isDisabled());
+      assert.ok(await get('#refresh').isEnabled());
+      await get('#station-filter').fill('alt');
+      assert.equal(await get('[data-station]').count(),1);
+      await op('start','b').click();
+      await get('[data-view=interfaces]').click();
+      await get('[data-view=stations]').click();
+      await get('#station-filter').fill('');
+      await get('[data-station=b][data-operation=start]').waitFor();
+      inventory.stations[2].bacnet = 'online';
+      // Nessun refresh manuale. Le spie si aggiornano anche con due risposte sospese.
+      await get('[data-station=c] [data-bacnet=online]').waitFor({ timeout:8500 });
+      assert.deepEqual(sent.map(r => [r.cmd.stationId,r.cmd.op]),[['a','start'],['b','start']]);
+      assert.ok(await op('pause','c').isEnabled());
+      second('Errore di prova');
+      await get('[data-station=b] .reason').filter({ hasText:'Errore di prova' }).waitFor();
+      assert.ok(await op('start','b').isEnabled());
+      assert.ok(await op('start').isDisabled());
+      await get('[data-pin=b]').selectOption('3');
+      await get('[data-station=b][aria-busy=true]').waitFor({state:'detached'});
+      assert.equal(sent.at(-1).cmd.op,'pin');
+      inventory.stations[2].operation = 'restart';
+      await get('#asm-helper').click();
+      await get('#refresh').click();
+      await get('[data-station=c][data-operation=restart]').waitFor();
+      if (await get('#refresh').isVisible()) await get('#asm-helper').click();
+      assert.ok(await op('pause','c').isDisabled());
+      assert.ok(await op('start','b').isEnabled());
+      delete inventory.stations[2].operation;
+      Object.assign(station, { state:'running', canStart:false, bacnet:'starting' });
+      first();
+      await ready();
+      assert.ok(await get('#helper-connect').isEnabled());
+      assert.ok(await op('pause','c').isEnabled());
+      await checkInferredSerial();
+      // Il seriale letto prende il posto di quello calcolato anche a tooltip aperto.
+      const openSerial = await serial.elementHandle();
+      Object.assign(station, { bacnet:'online', serialNumber:bacnetSerial });
+      await serial.filter({hasText:bacnetSerial}).waitFor({state:'visible',timeout:8500});
+      assert.equal(await openSerial.textContent(), bacnetSerial);
+      assert.ok(await openSerial.isVisible());
+      await op('stop').click();
+      await confirm.click();
+      assert.equal((await verify('stop')).cmd.stationId,'a');
+      assert.ok(await op('start').isEnabled());
+      await checkInferredSerial();
+      sent.length = 0;
+      if (local) {
+        // A saturazione resta spazio per leggere status, eseguire un comando in
+        // attesa e annullare il successivo se si passa a un altro progetto.
+        inventory.projects.push({...project, id:'other', name:'Secondo progetto'});
+        for (const id of ['d','e','f','g']) inventory.stations.push({...station,id,code:'AS-'+id});
+        await get('[data-station=g]').waitFor({timeout:8500});
+        const ids = ['a','b','d','e','f','g'];
+        const release = ids.map(hold);
+        for (const id of ids) await op('start',id).click();
+        await get('[data-station=g] .station-status').filter({hasText:'In attesa'}).waitFor();
+        assert.deepEqual(sent.map(r => r.cmd.stationId),ids.slice(0,4));
+        release[0]();
+        await get('[data-station=f] .station-status').filter({hasText:'In avvio'}).waitFor();
+        assert.ok(await get('#asm-project').isEnabled());
+        await get('#asm-project').selectOption('other');
+        await ready();
+        assert.equal(await get('#asm-project').inputValue(),'other');
+        assert.ok(await get('#helper-connect').isDisabled());
+        for (const done of release.slice(1)) done();
+        await get('#helper-connect:enabled').waitFor({state:'attached'});
+        assert.deepEqual(sent.map(r => r.cmd.stationId),ids.slice(0,5));
+        inventory.stations.splice(3);
+        await get('#asm-project').selectOption(project.id);
+        await ready();
+        assert.equal(await get('#asm-project').inputValue(),project.id);
+        sent.length = 0;
+      }
+    }
     if (legacy) {
       assert.equal(await get('[data-op=removeTap]').count(),0);
     } else if (linux) {

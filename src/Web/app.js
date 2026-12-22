@@ -138,6 +138,17 @@
     }
   }
 
+  const jobs = createStationOperations({
+    connection: () => endpoint?.connectionId,
+    project: () => data.projectId,
+    ready: () => canAct() && selectable(currentProject()),
+    stationById, confirmationSignature, send, refresh, announce, failed, state,
+    changed() {
+      renderStations();
+      synchronizeControls();
+    }
+  });
+
   const transfers = createArchiveTransfers({
     connection: () => endpoint?.connectionId,
     source: stationById,
@@ -146,7 +157,7 @@
     validate(command) {
       const station = stationById(command.stationId);
       return canAct() && stationFiles() && data.projectId === command.projectId && selectable(currentProject()) &&
-        station?.state === 'stopped' && station.canImport && station.revision === command.revision;
+        station?.state === 'stopped' && !jobs.blocked(station) && station.canImport && station.revision === command.revision;
     },
     onImport(command) {
       const station = stationById(command.stationId);
@@ -228,6 +239,7 @@
 
   function connection(newMode, reason = '', validCatalog = false) {
     const previous = mode;
+    if (previous === 'up' && newMode !== 'up') jobs.cancelQueued();
     mode = newMode;
     // Solo una risposta status valida autorizza l'uso del catalogo della GUI.
     catalogReady = validCatalog;
@@ -284,7 +296,7 @@
 
   // Il modulo propone una destinazione. L'intestazione indica sempre quella effettiva.
   function helperControls() {
-    const locked = !authorized || !endpoint || !catalogReady || busy || keyState === 'saving';
+    const locked = !authorized || !endpoint || !catalogReady || busy || jobs.active() || keyState === 'saving';
     const showRemote = helperMode.value === 'remote';
     const paired = endpoint?.paired && endpoint.ip === helperIp.value.trim() &&
       endpoint.port === helperPort.valueAsNumber;
@@ -303,7 +315,7 @@
   }
 
   function canEditStorage() {
-    return canAct() && local() && helperMode.value === 'local' && !data.storage?.busy &&
+    return canAct() && !jobs.active() && local() && helperMode.value === 'local' && !data.storage?.busy &&
       Boolean(data.storage?.path && data.storage.revision);
   }
 
@@ -346,6 +358,7 @@
       throw new RequestError(500, 'Configurazione della connessione non disponibile.');
     if (endpoint?.connectionId === info.connectionId) return;
     const changed = Boolean(endpoint);
+    jobs.cancelQueued();
     endpoint = info;
     const address = get('helper-address');
     address.hidden = !remote();
@@ -688,7 +701,7 @@
   get('connection-settings').addEventListener('submit', async event => {
     event.preventDefault();
     // Il server GUI è locale anche quando l'Helper scelto non risponde.
-    if (!authorized || !endpoint || busy || keyState === 'saving') return;
+    if (!authorized || !endpoint || busy || jobs.active() || keyState === 'saving') return;
     const mode = helperMode.value;
     const ip = helperIp.value.trim();
     const port = helperPort.valueAsNumber;
@@ -729,6 +742,7 @@
   async function refresh(remember = false) {
     if (busy || !authorized) return;
     clearTimeout(timer);
+    const mark = jobs.version;
     const current = ++revision;
     const command = { op: 'status' };
     try {
@@ -745,6 +759,7 @@
       }
       if (command.remember) rememberChoice = null;
       if (data.projectId !== updated.projectId) {
+        jobs.cancelQueued();
         stationFilter.value = '';
         viewPositions.delete('stations');
         if (view === 'stations') scrollArea().scrollTop = 0;
@@ -760,6 +775,7 @@
       selected = data.projectId || null;
       lastCheck = helperError ? '' : new Date().toLocaleTimeString('it-IT');
       connection(helperError ? 'down' : 'up', helperError, true);
+      if (!helperError) jobs.accept(mark);
       renderData();
       if (accessVisible()) readAccess();
       if (view === 'keys') await displayKeys();
@@ -791,9 +807,8 @@
         announce('Ricerca dei progetti ABT Site…');
       }
       const runtime = runtimeOps.has(command.op);
-      const transfer = runtime || command.op === 'helperFolder' || command.op === 'export' || command.op === 'import';
-      // Avvia include la lettura del progetto e fino a due aperture della base QEMU.
-      const result = await send(command, transfer ? 900000 : command.op === 'start' ? 540000 : 220000);
+      const transfer = runtime || command.op === 'helperFolder';
+      const result = await send(command, transfer ? 900000 : 220000);
       if (transfer && result?.cancelled) {
         announce('Operazione annullata.');
         return false;
@@ -1298,8 +1313,7 @@
 
   function serialText(station) {
     if (station.serialNumber) return station.serialNumber;
-    if (linux()) return 'Non verificato';
-    // Prima dell’Assign il simulatore usa gli ultimi quattro byte del MAC iniziale.
+    // Stima dal MAC iniziale, verificata su PXC7.E400L. Un disco importato può avere un altro seriale.
     const mac = station.mac?.toUpperCase();
     return /^02(:[0-9A-F]{2}){5}$/.test(mac) ? '20' + mac.slice(6).replaceAll(':', '') : 'Non disponibile';
   }
@@ -1490,6 +1504,7 @@
     const description = el('div', 'station-description', station.description?.trim() || '—');
     status.className = 'station-status';
     item.append(identity, description, status, association(station), effectiveLink(station), actions);
+    jobs.decorate(item, station);
     return item;
   }
 
@@ -1611,7 +1626,7 @@
     const query = stationFilter.value.trim().toLowerCase();
     get('clear-filter').hidden = !stationFilter.value;
     const nextStations = JSON.stringify([data.projectId, data.stations.map(stationSnapshot), data.taps,
-      data.network?.revision, data.network?.issue, deviceName(), query, managesTaps(), stationFiles()]);
+      data.network?.revision, data.network?.issue, deviceName(), query, managesTaps(), stationFiles(), jobs.version]);
     if (stationSignature !== nextStations) {
       const position = keepPosition && view === 'stations' ? readPosition() : null;
       const hadSelection = get('station-list').contains(document.activeElement);
@@ -1948,7 +1963,7 @@
     }
     const target = stationById(command.stationId);
     return data.projectId === command.projectId && selectable(currentProject()) &&
-      target && signature === confirmationSignature(target, command.op);
+      target && !jobs.blocked(target) && signature === confirmationSignature(target, command.op);
   }
 
   function ask(command, target, title, description, confirmLabel, signature) {
@@ -2001,11 +2016,12 @@
         'Seleziona l’archivio .abtsim di ' + code + ' nella finestra di Windows' + where + '…', 'Disco di ' + code + ' importato. La VM è ferma.']
     };
     const messages = labels[command.op];
-    if (messages) perform(command, messages[0], messages[1]);
+    if (messages && command.stationId != null) jobs.run(command, ...messages);
+    else if (messages) perform(command, ...messages);
   }
 
   function stationCommand(op, station) {
-    if (!station || !selectable(currentProject()) || !canAct()) return;
+    if (!station || jobs.blocked(station) || !selectable(currentProject()) || !canAct()) return;
     if (station.state === 'fault' && op !== 'stop') return;
     if (station.recovery && ['start', 'reset', 'export', 'import'].includes(op)) return;
     const command = { op, projectId: data.projectId, stationId: station.id, revision: station.revision };
@@ -2058,7 +2074,7 @@
     const menu = event.target.closest('[data-pin]');
     if (!menu || !selectable(currentProject()) || !canAct()) return;
     const station = stationById(menu.dataset.pin);
-    if (!station || station.state !== 'stopped') return;
+    if (!station || jobs.blocked(station) || station.state !== 'stopped') return;
     const choice = menu.value;
     menu.value = associationValue(station);
     if (choice === menu.value || (station.recovery && choice)) return;
@@ -2127,6 +2143,7 @@
     if (event.key === 'Escape') hideTips();
   });
   window.addEventListener('pagehide', () => {
+    jobs.cancelQueued();
     lanPassword.value = '';
     ++revision;
     clearTimeout(timer);

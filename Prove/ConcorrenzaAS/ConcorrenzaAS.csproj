@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UseAppHost>false</UseAppHost>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestoreConfigFile>$(MSBuildThisFileDirectory)..\..\src\NuGet.Config</RestoreConfigFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\src\Manager.cs;..\..\src\State.cs;..\..\src\SimulationProject.cs;..\..\src\RemoteProjectCache.cs" />
+  </ItemGroup>
+</Project>

@@ -154,6 +154,9 @@ internal sealed class GuiProjects
             if(source.MissingSelection){source.Notice=null;source.MissingSelection=false;}
         }
 
+        // Durante l'attesa un altro browser può cambiare il catalogo della GUI.
+        var list=JsonSerializer.SerializeToNode(source.Items.Select(p=>new{p.Id,p.Name,p.Folder,p.Kind,p.Version}),Local.Json)!.AsArray();
+        var catalog=JsonSerializer.SerializeToNode(source.Description(notice),Local.Json)!.AsObject();
         // Anche senza Helper si possono aprire e consultare progetti. I comandi VM
         // restano disabilitati finché mancano stato e revisione del destinatario.
         Answer result;
@@ -180,12 +183,11 @@ internal sealed class GuiProjects
                 taps=Array.Empty<object>(),models=Array.Empty<object>(),image=(object?)null,network=(object?)null
             },Local.Json)!.AsObject();
         }
-        var list=JsonSerializer.SerializeToNode(source.Items.Select(p=>new{p.Id,p.Name,p.Folder,p.Kind,p.Version}),Local.Json)!.AsArray();
         var remote=state["remoteProject"] as JsonObject;
         state.Remove("remoteProject");
         if(local){
             bool expired=state["projectId"]?.GetValue<string>()==SimulationProject.Unavailable;
-            if(expired)notice="Il progetto remoto è cambiato o non è più disponibile. Seleziona un progetto.";
+            if(expired)catalog["notice"]="Il progetto remoto è cambiato o non è più disponibile. Seleziona un progetto.";
             if(remote==null)
                 list.Add(new JsonObject{["id"]=SimulationProject.Unavailable,["name"]="Progetto remoto non disponibile",
                     ["folder"]="",["kind"]="remote",["version"]="",["available"]=false});
@@ -198,7 +200,7 @@ internal sealed class GuiProjects
             list.Add(new JsonObject{["id"]=SimulationProject.Sessions,["name"]="Sessioni e riserve · tutti i progetti",
                 ["folder"]="",["kind"]="recovery",["version"]=""});
         state["projects"]=list;
-        state["catalog"]=JsonSerializer.SerializeToNode(source.Description(notice),Local.Json);
+        state["catalog"]=catalog;
         return new(true,state);
     }
 }

@@ -50,8 +50,8 @@ internal sealed class HelperStorage
         return DiskStorage.CheckFolder(folder);
     }
 
-    internal object Info(ManagerState store)=>new{
-        path=Current,defaultPath=profile,revision,busy=store.Slots.Values.Any(x=>x.Active!=null)
+    internal object Info(ManagerState store,bool working=false)=>new{
+        path=Current,defaultPath=profile,revision,busy=working||store.Slots.Values.Any(x=>x.Active!=null)
     };
 
     static bool Inside(string path,string parent)=>path.StartsWith(

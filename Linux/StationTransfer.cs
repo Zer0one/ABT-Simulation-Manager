@@ -2,30 +2,32 @@ namespace AbtSim;
 
 internal sealed partial class Engine
 {
-    // Serializzato da Execute insieme a start, pin, reset, trasferimenti,
-    // aggiornamento del runtime e riapertura di una sessione esistente.
+    // Execute riserva le chiavi della AS e protegge le impostazioni del
+    // simulatore fino al commit. Le altre stazioni restano utilizzabili.
     void TransferDisk(Request req,string file,string id,Slot slot,Station station,SimulationProject project)
     {
         Local.Require(slot.Lease==null && project.Id!=SimulationProject.Sessions && !project.Version.StartsWith("5."),
             "Selezionare una AS ferma nel progetto originale.");
         string model=station.Model.ToUpperInvariant();
-        Local.Require(models.Contains(model,StringComparer.Ordinal) &&
-            RuntimeStore.Models().Contains(model,StringComparer.Ordinal),
-            "Il modello non è disponibile nel simulatore installato.");
-        string kernel=Local.FileHash(RuntimeStore.Kernel);
-        Local.Require(Local.FileHash(RuntimeStore.BaseDisk)==imageId && Local.Hash(imageId+"/"+kernel)==firmware,
-            "La base o il kernel sono cambiati. Verificare il simulatore.");
-        // Windows calcola l'impronta per modello. Il registro Linux esistente
-        // conserva invece base/kernel e modello separati.
-        string archiveId=Local.Hash(imageId+"|"+kernel+"|"+model);
-        long size;
-        using(var basis=File.OpenRead(RuntimeStore.BaseDisk))size=ModelCatalog.ArchiveBaseSize(basis);
-        Local.Require(size>0,"Base del simulatore non valida.");
+        var (archiveId,size)=Outside(()=>{
+            Local.Require(models.Contains(model,StringComparer.Ordinal) &&
+                RuntimeStore.Models().Contains(model,StringComparer.Ordinal),
+                "Il modello non è disponibile nel simulatore installato.");
+            string kernel=Local.FileHash(RuntimeStore.Kernel);
+            Local.Require(Local.FileHash(RuntimeStore.BaseDisk)==imageId && Local.Hash(imageId+"/"+kernel)==firmware,
+                "La base o il kernel sono cambiati. Verificare il simulatore.");
+            // Windows calcola l'impronta per modello. Il registro Linux esistente
+            // conserva invece base/kernel e modello separati.
+            using var basis=File.OpenRead(RuntimeStore.BaseDisk);
+            long length=ModelCatalog.ArchiveBaseSize(basis);
+            Local.Require(length>0,"Base del simulatore non valida.");
+            return (Local.Hash(imageId+"|"+kernel+"|"+model),length);
+        });
         if(req.Op=="import"){
             Local.Require(new FileInfo(file).LinkTarget==null,"Scegliere un archivio AS valido.");
             if(!slots.ContainsKey(id) && !File.Exists(Disk(id))){
-                id=StationArchive.ImportKey(file,project,station,id,size);
-                Local.Require(!slots.ContainsKey(id) && !active.ContainsKey(id),
+                id=Outside(()=>StationArchive.ImportKey(file,project,station,id,size));
+                Local.Require(operations.ContainsKey(id) && !slots.ContainsKey(id) && !active.ContainsKey(id),
                     "L’identità della AS precedente è già in uso.");
             }
         }
@@ -41,9 +43,11 @@ internal sealed partial class Engine
         if(req.Op=="export"){
             Local.Require(exists && slot.Firmware==firmware && string.Equals(model,slot.Model,StringComparison.OrdinalIgnoreCase),
                 "Disco o modello non compatibile con il simulatore installato.");
-            using var disk=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None);
-            var header=ModelCatalog.ExportHeader(disk,size,diskBase);
-            StationArchive.SaveLayer(file,project.Name,station.Code,id,model,archiveId,disk,size,header,overwrite:false);
+            Outside(()=>{
+                using var disk=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.None);
+                var header=ModelCatalog.ExportHeader(disk,size,diskBase);
+                StationArchive.SaveLayer(file,project.Name,station.Code,id,model,archiveId,disk,size,header,overwrite:false);
+            });
             return;
         }
 
@@ -52,8 +56,10 @@ internal sealed partial class Engine
         Local.Require(!exists || req.Force,"Confermare la sostituzione del disco esistente della AS.");
         string copy=path+"."+NewRevision()+".import";
         try {
-            StationArchive.RestoreLayer(file,id,model,copy,size,archiveId,disk=>ModelCatalog.ImportHeader(disk,diskBase));
-            Vm.CheckArchive(copy,model,SimulationProject.VmMac(id),key);
+            Outside(()=>{
+                StationArchive.RestoreLayer(file,id,model,copy,size,archiveId,disk=>ModelCatalog.ImportHeader(disk,diskBase));
+                Vm.CheckArchive(copy,model,SimulationProject.VmMac(id),key);
+            });
             // Il file temporaneo è accanto al disco finale, anche se l'archivio
             // ricevuto si trova su un altro volume. Il pin della TAP è invariato.
             CommitLayer(copy,path,exists,()=>Save(id,slot with {

@@ -45,7 +45,7 @@ internal static class LocalWeb
         var token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         var expected=Encoding.ASCII.GetBytes("Bearer "+token);
         var assets=new Dictionary<string,(byte[] Bytes,string Type)>();
-        foreach(var (file,type) in new Dictionary<string,string>{{"index.html","text/html; charset=utf-8"},{"app.css","text/css; charset=utf-8"},{"app.js","text/javascript; charset=utf-8"},{"transfer.js","text/javascript; charset=utf-8"},{"drop.js","text/javascript; charset=utf-8"},{"icon.ico","image/x-icon"}}){
+        foreach(var (file,type) in new Dictionary<string,string>{{"index.html","text/html; charset=utf-8"},{"app.css","text/css; charset=utf-8"},{"app.js","text/javascript; charset=utf-8"},{"transfer.js","text/javascript; charset=utf-8"},{"stationOps.js","text/javascript; charset=utf-8"},{"drop.js","text/javascript; charset=utf-8"},{"icon.ico","image/x-icon"}}){
             using var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(file)??throw new InvalidOperationException();
             using var mem=new MemoryStream();stream.CopyTo(mem);
             assets["/"+file]=(mem.ToArray(),type);

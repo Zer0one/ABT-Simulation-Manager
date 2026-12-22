@@ -10,7 +10,7 @@ namespace AbtSim;
 internal sealed class Gui : IDisposable
 {
     static readonly string Version=typeof(Gui).Assembly.GetName().Version!.ToString(3);
-    readonly SemaphoreSlim serial=new(1,1);
+    readonly GuiRequests requests=new();
     readonly HttpClient helper;
     readonly RemoteClient link=new();
     static readonly string ProjectFile=Path.Combine(Local.Profile,"gui-project.json");
@@ -41,6 +41,7 @@ internal sealed class Gui : IDisposable
             "/app.css"=>("app.css","text/css; charset=utf-8"),
             "/app.js"=>("app.js","text/javascript; charset=utf-8"),
             "/transfer.js"=>("transfer.js","text/javascript; charset=utf-8"),
+            "/stationOps.js"=>("stationOps.js","text/javascript; charset=utf-8"),
             "/icon.ico"=>("icon.ico","image/x-icon"),
             _=>("","")
         };
@@ -71,59 +72,70 @@ internal sealed class Gui : IDisposable
         var cmd=transfer?await StationHttp.Read(req,cancel):
             upload ? new Request("upload",ConnectionId:req.Headers["X-Connection"].ToString()) : await Program.Read(req,cancel);
         Local.Require(cmd.Snapshot==null&&cmd.Protocol==0,"Dati di progetto non ammessi dal browser.");
-        if(!await serial.WaitAsync(1000,cancel))return new(false,null,"GUI occupata. Attendi il termine del comando.",409);
-        try{
-            if(cmd.Op=="connectionInfo")return link.Info();
-            if(cmd.ConnectionId!=link.Id && !(cmd.ConnectionId==null && cmd.Op=="status" && link.IsLocal))
-                return new(false,null,"Connessione modificata. Aggiorna la pagina.",409);
-            if(cmd.Op=="setConnection")return await link.Select(cmd,cancel);
-            if(cmd.Op is "lanInfo" or "lanSet")return access.Execute(cmd);
-            if(upload){
-                if(req.Path=="/runtime"&&!link.IsLocal)return LocalOnly();
-                return await Upload(ctx,req.Path=="/project");
-            }
-            if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear" or "helperFolder")
-                return link.IsLocal ? await Send(cmd with {ConnectionId=null}) : LocalOnly();
-            if(cmd.Op is "network" or "createTap" or "removeTap"){
-                var change=new Request(cmd.Op,Number:cmd.Number,Revision:cmd.Revision,Mode:cmd.Mode,DeviceId:cmd.DeviceId,
-                    Value:cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null);
-                if(!link.IsLocal)return await link.Send(change,cancel);
-                return await Send(change);
-            }
-            Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin" or "export" or "import",
-                "Comando non disponibile.");
-            return await Dispatch(cmd,cancel,transfer?new StationHttp(ctx):null);
-        }finally{serial.Release();}
+        using var lease=await requests.Enter(cancel);
+        if(lease==null)return new(false,null,"GUI occupata. Attendi il termine del comando.",409);
+        if(cmd.Op=="connectionInfo")return link.Info();
+        if(cmd.ConnectionId!=link.Id && !(cmd.ConnectionId==null && cmd.Op=="status" && link.IsLocal))
+            return new(false,null,"Connessione modificata. Aggiorna la pagina.",409);
+        if(cmd.Op=="setConnection")return lease.CanSwitch ? await link.Select(cmd,cancel)
+            : new(false,null,"Attendere la fine dei comandi AS prima di cambiare Helper.",409);
+        if(cmd.Op is "lanInfo" or "lanSet")return access.Execute(cmd);
+        if(upload){
+            if(req.Path=="/runtime"&&!link.IsLocal)return LocalOnly();
+            return await Upload(ctx,req.Path=="/project");
+        }
+        if(cmd.Op is "accessInfo" or "accessSet" or "accessCode" or "keySet" or "keyClear" or "helperFolder")
+            return link.IsLocal ? await Send(cmd with {ConnectionId=null}) : LocalOnly();
+        if(cmd.Op is "network" or "createTap" or "removeTap"){
+            var change=new Request(cmd.Op,Number:cmd.Number,Revision:cmd.Revision,Mode:cmd.Mode,DeviceId:cmd.DeviceId,
+                Value:cmd.Op=="network" && cmd.Mode is "addressAdd" or "addressRemove" ? cmd.Value : null);
+            if(!link.IsLocal)return await link.Send(change,cancel);
+            return await Send(change);
+        }
+        Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin" or "export" or "import",
+            "Comando non disponibile.");
+        return await Dispatch(cmd,cancel,transfer?new StationHttp(ctx):null,lease);
     }
 
     static Answer LocalOnly()=>new(false,null,"Seleziona l’Helper locale su questa macchina.",403);
 
-    async Task<Answer> Dispatch(Request cmd,CancellationToken cancel,StationHttp? transfer)
+    async Task<Answer> Dispatch(Request cmd,CancellationToken cancel,StationHttp? transfer,GuiRequests.Lease lease)
     {
         bool status=cmd.Op=="status",mirrored=SimulationProject.IsRemote(cmd.ProjectId);
         bool view=mirrored||cmd.ProjectId==SimulationProject.Sessions;
         if(mirrored&&!link.IsLocal)return LocalOnly();
         if(!status)Local.Require(cmd.ProjectId!=null,"Seleziona il progetto.");
-        var project=view?null:selected;
+        var connection=link.Id;
+        var catalog=selected;
+        var project=view?null:catalog;
         string? id=view?cmd.ProjectId:project?.Id;
         if(!status)Local.Require(id==cmd.ProjectId,"Progetto cambiato. Aggiorna la vista.");
         // Né il codice di abbinamento né le credenziali della GUI devono
         // essere inoltrati come parte del comando. Nessun fallback locale.
         var request=new Request(cmd.Op,id,cmd.StationId,cmd.Number,Revision:cmd.Revision,Force:cmd.Force,
             Mode:cmd.Mode,Snapshot:project);
+        // Il cambio di Helper resta protetto fino al termine delle scritture.
+        // Le letture verificano il destinatario anche al rientro.
+        var local=link.IsLocal;
         if(transfer!=null){
-            if(!link.IsLocal)return await link.Send(request,cancel,transfer);
+            lease.Forward(true);
+            if(!local)return await link.Send(request,cancel,transfer);
             var json=JsonSerializer.SerializeToUtf8Bytes(request,Local.Json);
             Local.Require(json.Length<=Program.ApiLimit,"Progetto troppo grande per l’Helper.");
             using var message=new HttpRequestMessage(HttpMethod.Post,"http://localhost/api");
             return await transfer.Relay(helper,message,json,cancel);
         }
         Answer reply;
-        try{reply=link.IsLocal ? await Send(request) : await link.Send(request,cancel);}
+        try{
+            var pending=local ? Send(request) : link.Send(request,cancel);
+            lease.Forward(!status);
+            reply=await pending;
+        }
         catch(Exception e) when(status && e is HttpRequestException or IOException or OperationCanceledException or JsonException){
             reply=new(false,null,"Helper non raggiungibile.",503);
         }
         if(!status)return reply;
+        if(connection!=link.Id)return new(false,null,"Connessione modificata. Aggiorna la pagina.",409);
         object inventory;
         if(reply.Ok){
             if(reply.Data is not JsonElement obj || obj.ValueKind!=JsonValueKind.Object ||
@@ -144,8 +156,8 @@ internal sealed class Gui : IDisposable
             };
         }
         return new(true,new {
-            project=selected==null?null:new {selected.Id,selected.Name},
-            projects=selected==null?Array.Empty<object>():[new {selected.Id,selected.Name,selected.Version,kind="archive"}],
+            project=catalog==null?null:new {catalog.Id,catalog.Name},
+            projects=catalog==null?Array.Empty<object>():[new {catalog.Id,catalog.Name,catalog.Version,kind="archive"}],
             inventory,version=Version
         });
     }
@@ -173,5 +185,5 @@ internal sealed class Gui : IDisposable
         }finally{File.Delete(path);}
     }
 
-    public void Dispose(){helper.Dispose();serial.Dispose();}
+    public void Dispose(){helper.Dispose();requests.Dispose();}
 }

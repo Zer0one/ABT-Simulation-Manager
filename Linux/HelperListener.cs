@@ -35,7 +35,9 @@ internal sealed class HelperListener : IAsyncDisposable
     readonly string configDirectory;
     static string file => Path.Combine(Local.Root, "helper-access.json");
     readonly SemaphoreSlim settings = new(1,1);
-    readonly SemaphoreSlim dispatch = new(1,1);
+    // Più richieste della GUI autorizzata possono operare in parallelo.
+    // Solo la rotazione/revoca del client richiede accesso esclusivo.
+    readonly ReaderWriterLockSlim dispatch = new();
     volatile Binding? current;
     Access access;
     string revision = Guid.NewGuid().ToString("N");
@@ -167,7 +169,8 @@ internal sealed class HelperListener : IAsyncDisposable
                 var server = reuse ? previous!.Server : (opening = await Listen(local,next.Port));
                 candidate = new(server, local, peer, Encoding.ASCII.GetBytes("Bearer " + next.Token));
             }
-            await dispatch.WaitAsync();
+            if(!dispatch.TryEnterWriteLock(500))
+                throw new OperatorError("Attendere la fine dei comandi remoti prima di modificare l’accesso.");
             try {
                 if (persist) {
                     if (!next.Enabled || next.Client != access.Client || next.Token != access.Token) clearRemote();
@@ -178,7 +181,7 @@ internal sealed class HelperListener : IAsyncDisposable
                 issue = null;
                 revision = Guid.NewGuid().ToString("N");
             }
-            finally { dispatch.Release(); }
+            finally { dispatch.ExitWriteLock(); }
         }
         catch {
             if (opening != null) await Stop(opening);
@@ -244,14 +247,15 @@ internal sealed class HelperListener : IAsyncDisposable
                 Encoding.ASCII.GetBytes(req.Headers.Authorization.ToString()))) { res.StatusCode=403; return; }
         if(req.Path.Value==StationHttp.Route){
             try{
-                await StationEndpoint.Receive(ctx,async (cmd,path)=>{
-                    await dispatch.WaitAsync(ctx.RequestAborted);
+                await StationEndpoint.Receive(ctx,(cmd,path)=>{
+                    ctx.RequestAborted.ThrowIfCancellationRequested();
+                    dispatch.EnterReadLock();
                     try{
                         if(!ReferenceEquals(current,binding)||!Active()||cmd.Protocol!=Protocol||
                            SimulationProject.IsRemote(cmd.ProjectId))
-                            return new Answer(false,null,"Collegamento non autorizzato o cambiato.",403);
-                        return transfer(cmd,path);
-                    }finally{dispatch.Release();}
+                            return Task.FromResult(new Answer(false,null,"Collegamento non autorizzato o cambiato.",403));
+                        return Task.FromResult(transfer(cmd,path));
+                    }finally{dispatch.ExitReadLock();}
                 });
             }catch(Exception) when(!res.HasStarted){res.StatusCode=400;}
             return;
@@ -265,7 +269,8 @@ internal sealed class HelperListener : IAsyncDisposable
             var cmd = await JsonSerializer.DeserializeAsync<Request>(req.Body,Local.Json,timeout.Token);
             if (string.IsNullOrWhiteSpace(cmd?.Op)) { res.StatusCode=400; return; }
             Answer result;
-            await dispatch.WaitAsync(ctx.RequestAborted);
+            ctx.RequestAborted.ThrowIfCancellationRequested();
+            dispatch.EnterReadLock();
             try {
                 // Dopo la lettura del corpo potrebbe essere stato revocato il
                 // client. Nessun comando precedente può ripopolare la cache.
@@ -277,7 +282,7 @@ internal sealed class HelperListener : IAsyncDisposable
                     result = execute(cmd);
                 else result = new(false,null,"Operazione disponibile solo sul PC locale.",403);
             }
-            finally { dispatch.Release(); }
+            finally { dispatch.ExitReadLock(); }
             // Il client Windows legge Answer.Status dal JSON anche per i rifiuti applicativi.
             byte[] data = JsonSerializer.SerializeToUtf8Bytes(result,Local.Json);
             if (data.Length > ReplyLimit) { res.StatusCode=500; return; }
@@ -304,10 +309,10 @@ internal sealed class HelperListener : IAsyncDisposable
         try {
             if (closed) return;
             closed = true;
-            await dispatch.WaitAsync();
+            dispatch.EnterWriteLock();
             var previous = current;
             current = null;
-            dispatch.Release();
+            dispatch.ExitWriteLock();
             if (previous != null) await Stop(previous.Server);
         }
         finally { settings.Release(); }

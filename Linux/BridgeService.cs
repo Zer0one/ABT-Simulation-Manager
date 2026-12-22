@@ -10,6 +10,7 @@ namespace AbtSim;
 // possono ricevere le TAP. Schede, routing e gateway del PC non sono modificabili.
 internal sealed partial class BridgeService
 {
+    internal const string RevisionChanged="Configurazione di rete cambiata. Aggiornare la vista.";
     const string Home="br-abt", FileName="/var/lib/abt-bridge/bridges.json";
     sealed record Config(string Bridge, Dictionary<string,string[]> Profiles);
     sealed record Address(string Cidr, string Label, bool Secondary);
@@ -247,7 +248,7 @@ internal sealed partial class BridgeService
         var view=Inspect();
         var before=Snapshot(view);
         if(action.Mode=="status")return before;
-        Check(startup || before.Revision==action.Revision,"Configurazione di rete cambiata. Aggiornare la vista.");
+        Check(startup || before.Revision==action.Revision,RevisionChanged);
         string dest=action.DeviceId??"";
         Check(Valid(dest),"Selezionare un bridge valido.");
         if(Problem(view,dest) is string issue)throw new OperatorError(issue);

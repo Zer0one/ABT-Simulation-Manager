@@ -44,7 +44,7 @@ internal sealed class GuiLink
     GuiProjects? projects;
     readonly bool test;
     readonly bool isolated;
-    readonly SemaphoreSlim serial=new(1,1);
+    readonly GuiRequests requests=new();
     Settings settings=new(false,null);
     string id=Guid.NewGuid().ToString("N");
     bool changed,broken;
@@ -99,12 +99,14 @@ internal sealed class GuiLink
     internal async Task<Answer> Call(Request command,int timeoutMs,int connectMs,CancellationToken cancel,StationHttp? transfer=null)
     {
         if(command.Op=="connectionInfo")return Info();
-        if(!await serial.WaitAsync(750,cancel))return new(false,null,"GUI occupata. Riprovare al termine del comando.",409);
+        using var lease=await requests.Enter(cancel);
+        if(lease==null)return new(false,null,"GUI occupata. Riprovare al termine del comando.",409);
         try{
             // Rifiuta conferme inviate da una scheda aperta prima del cambio di PC.
             if(command.ConnectionId!=id && (changed||settings.Remote||broken||command.ConnectionId!=null))
                 return new(false,null,"Connessione modificata. Aggiornare la pagina.",409);
-            if(command.Op=="setConnection")return await Select(command,cancel);
+            if(command.Op=="setConnection")return lease.CanSwitch ? await Select(command,cancel)
+                : new(false,null,"Attendere la fine dei comandi AS prima di cambiare Helper.",409);
             if(transfer!=null)
                 Local.Require(!test&&!broken&&settings.Remote&&command.Op is "export" or "import",
                     "Per il trasferimento via browser seleziona l’Helper Linux.");
@@ -125,7 +127,14 @@ internal sealed class GuiLink
             if(GuiProjects.Handles(req.Op)){
                 Local.Require(!test||req.Op is "status" or "folder" or "dropFolder","GUI di prova in sola lettura.");
                 projects??=new GuiProjects(root,transient:test&&!isolated);
-                return await projects.Dispatch(req,Forward,local:LocalStart);
+                var connection=id;
+                Task<Answer> SendStation(Request request){
+                    var reply=Forward(request);
+                    lease.Forward(request.Op!="status");
+                    return reply;
+                }
+                var answer=await projects.Dispatch(req,SendStation,local:LocalStart);
+                return connection==id ? answer : new(false,null,"Connessione modificata. Aggiornare la pagina.",409);
             }
             if(req.Op=="helperFolder"){
                 Local.Require(!test&&LocalStart,"La cartella dati si modifica dalla GUI locale dell’Helper.");
@@ -159,6 +168,6 @@ internal sealed class GuiLink
         catch(InvalidDataException e){return new(false,null,e.Message,400);}
         catch(Exception e) when(command.Op=="setConnection"||settings.Remote||GuiProjects.Handles(command.Op)){
             return new(false,null,Local.Error(e),command.Op=="status"?503:400);
-        }finally{serial.Release();}
+        }
     }
 }

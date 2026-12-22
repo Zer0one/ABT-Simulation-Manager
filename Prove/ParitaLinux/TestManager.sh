@@ -8,6 +8,7 @@ app=$(realpath "$1")
 unshare --pid --fork --mount-proc --net --mount --propagation private /usr/bin/python3 - "$app" <<'PY'
 import io,zipfile,os,sys,struct,secrets,base64,socket,ssl,json,time,pwd,hashlib,subprocess as sp,signal,urllib.parse,http.client
 from pathlib import Path
+import select,traceback
 assert os.getpid()==1
 app=sys.argv[1]
 def sh(*args,**kw): return sp.run(args,check=True,**kw)
@@ -49,7 +50,7 @@ def ready(f):
   except OSError:pass
   time.sleep(.1)
  raise AssertionError('servizio non pronto')
-client=sp.Popen(['unshare','--net','sleep','150'])
+client=sp.Popen(['unshare','--net','sleep','240'])
 ready(lambda:os.readlink('/proc/'+str(client.pid)+'/ns/net')!=os.readlink('/proc/self/ns/net'))
 sh('ip','link','set','client0','netns',str(client.pid))
 enter=['nsenter','-t',str(client.pid),'-n','--']
@@ -74,16 +75,29 @@ with zipfile.ZipFile(package,'w') as archive:
 proj=dict(id='A'*64,name='QA',version='6.1',stations=[dict(id='Dev_'+str(i),code='QA'+str(i),model=model,ip='192.0.2.'+str(i+10),instance=100+i,udpPort=47808) for i in [1,2]])
 write(root/'gui-project.json',json.dumps(proj))
 # PID 1 del namespace crea il canale d'attivazione, come systemd.
-path='/run/abt-vm/01.sock'
-listener=socket.socket(socket.AF_UNIX)
-listener.bind(path);listener.listen(5);grant(path)
-def worker():
+def listen(number):
+ path='/run/abt-vm/'+number+'.sock'
+ listener=socket.socket(socket.AF_UNIX)
+ listener.bind(path);listener.listen(5);grant(path)
+ return listener
+listeners={n:listen(n) for n in ('01','02')}
+def begin(call):
+ pid=os.fork()
+ if pid==0:
+  try:call()
+  except BaseException:traceback.print_exc();os._exit(1)
+  os._exit(0)
+ return pid
+def finish(pid):
+ assert os.waitpid(pid,0)[1]==0
+def worker(number='01'):
+ listener=listeners[number]
  pid=os.fork()
  if pid==0:
   os.setgroups([]);os.setgid(g);os.setuid(u.pw_uid)
   os.dup2(listener.fileno(),3);os.set_inheritable(3,True)
   os.environ.update(LISTEN_PID=str(os.getpid()),LISTEN_FDS='1')
-  os.execv(app,[app,'vm','01'])
+  os.execv(app,[app,'vm',number])
  return pid
 def service(name):
  env=os.environ.copy()
@@ -137,13 +151,36 @@ assert image['available'] and not image.get('canExport'),image.get('issue')
 post('keySet',imageId=image['id'],revision=image['revision'],value=key)
 assert inv()['image']['configured']
 assert len(inv()['taps'])==0
+# Teniamo in attesa il primo avvio lasciando il socket in ascolto senza worker.
+first,second=command('start'),command('start',1)
+pending=begin(lambda:post(**first))
+assert select.select([listeners['01']],[],[],15)[0]
+t=time.monotonic()
+snapshot=inv()
+assert snapshot['stations'][0]['operation']=='start' and time.monotonic()-t<4
+assert not snapshot['stations'][1].get('operation')
+post(**first,ok=False)
+post('setConnection',mode='local',ok=False)
+folder('/srv/abt-sim/data',False)
+two=worker('02')
+post(**second)
+assert row(1)['state']=='running' and len(inv()['taps'])==2
+action('pause',1)
+assert row(1)['state']=='paused'
+action('resume',1)
+action('stop',1)
+finish(two)
+action('reset',1)
+assert os.waitpid(pending,os.WNOHANG)==(0,0)
 one=worker()
-action('start')
-assert len(inv()['taps'])==1 and row()['state']=='running'
+finish(pending)
+assert len(inv()['taps'])==2 and row()['state']=='running'
+print('OK GUI locale, stato e comandi sulla seconda AS mentre la prima attende QEMU, TAP distinte',flush=True)
 assert not download()['ok']
 folder('/srv/abt-sim/data',False)
 action('stop',force=True,ok=False)
 action('stop')
+finish(one)
 assert row()['canExport']
 disk=list((root/'Disks').glob('*.qcow2'))[0]
 def digest():return hashlib.sha256(disk.read_bytes()).digest()
@@ -168,22 +205,41 @@ token=post('accessCode',revision=settings['revision'])['code'].split('.')[-1]
 def remote(op,data=b'',**kw):
  header=json.dumps(dict(protocol=3,snapshot=proj,**command(op,**kw))).encode()
  body=struct.pack('!I',len(header))+header+data
+ return wire(body,'/v1/archive','application/octet-stream')
+def request(cmd):
+ body=json.dumps(dict(protocol=3,snapshot=proj,**cmd)).encode()
+ answer=json.loads(wire(body,'/v1/request','application/json'))
+ assert answer['ok'],answer.get('error')
+ return answer.get('data')
+def wire(body,path,mime):
  code="""import http.client,ssl,sys
 token=sys.stdin.buffer.readline().decode().strip()
 c=http.client.HTTPSConnection('192.0.2.2',47890,timeout=60,context=ssl._create_unverified_context())
-c.request('POST','/v1/archive',sys.stdin.buffer.read(),{'Authorization':'Bearer '+token,'Content-Type':'application/octet-stream'})
+c.request('POST',sys.argv[1],sys.stdin.buffer.read(),{'Authorization':'Bearer '+token,'Content-Type':sys.argv[2]})
 r=c.getresponse()
 assert r.status==200,r.status
 sys.stdout.buffer.write(r.read())"""
- return sh(*enter,'setpriv','--reuid=abt-sim','--regid=abt-sim','--clear-groups','python3','-c',code,
+ return sh(*enter,'setpriv','--reuid=abt-sim','--regid=abt-sim','--clear-groups','python3','-c',code,path,mime,
    input=token.encode()+b'\n'+body,stdout=sp.PIPE).stdout
 assert json.loads(remote('import',remote('export'),force=True))['ok']
 assert digest()==saved
+first=command('start')
+pending=begin(lambda:request(first))
+assert select.select([listeners['01']],[],[],15)[0]
+assert row()['operation']=='start'
+post(**first,ok=False)
+remote_rows=request(dict(op='status',projectId=proj['id']))['stations']
+assert remote_rows[0]['operation']=='start' and not remote_rows[1].get('operation')
+assert os.waitpid(pending,os.WNOHANG)==(0,0)
+one=worker()
+finish(pending)
+action('stop')
+finish(one)
+print('OK comando da Helper remoto, status simultaneo via HTTPS e blocco duplicato dalla GUI locale',flush=True)
 post('accessSet',mode='disabled',revision=settings['revision'])
 # Conservare il peer fino alla fine per mantenere l’indirizzo della GUI sulla veth.
 print('OK trasferimento .abtsim tra client remoto e Helper HTTPS in due reti virtuali isolate',flush=True)
 print('OK nuova TAP automatica, export e import via HTTPS, identità, conferma, file troncato e revisione',flush=True)
-os.waitpid(one,0)
 target=Path('/srv/abt-sim/data')
 folder('/srv/abt-sim/../bad',False)
 folder(str(target))

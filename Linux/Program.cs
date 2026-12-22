@@ -91,17 +91,24 @@ internal static class Program
         await using var app=builder.Build();
         using var engine=gui?null:new Engine();
         using var client=gui?new Gui(SocketPath,auth!):null;
-        var gate=new object();
+        // Solo il passaggio ad una nuova versione richiede di escludere
+        // ogni altra richiesta. Le singole VM sono protette dall'Engine.
+        using var update=new ReaderWriterLockSlim();
         bool preparing=false;
-        Answer Execute(Request cmd,bool remote)
+        Answer Execute(Request cmd,bool remote,string? file=null)
         {
-            lock(gate){
+            bool exclusive=!remote && cmd.Op=="prepareUpdate";
+            if(exclusive){
+                if(!update.TryEnterWriteLock(1000))return new(false,null,"Operazioni ancora in corso. Riprovare.",409);
+            }else update.EnterReadLock();
+            try{
                 if(preparing)return new(false,null,"Aggiornamento in corso.",503);
-                if(!remote && cmd.Op=="prepareUpdate"){
+                if(exclusive){
                     engine!.PrepareUpdate(cmd.Number);
                     preparing=true;
                     return new(true);
                 }
+                if(file!=null)return engine!.TransferStation(cmd,file,remote);
                 if(!remote && cmd.Op=="runtime"){
                     Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");
                     engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime"));
@@ -110,19 +117,16 @@ internal static class Program
                 if(!remote && cmd.Op=="health")
                     return new(true,engine!.Health());
                 return engine!.Execute(cmd,remote);
-            }
-        }
-        Answer Transfer(Request cmd,string file,bool remote){
-            lock(gate){
-                if(preparing)return new(false,null,"Aggiornamento in corso.",503);
-                return engine!.TransferStation(cmd,file,remote);
+            }finally{
+                if(exclusive)update.ExitWriteLock();
+                else update.ExitReadLock();
             }
         }
         await using var listener=gui?null:new HelperListener(ip,cert,cmd=>Execute(cmd,true),engine!.ClearRemote,Config,
-            (cmd,path)=>Transfer(cmd,path,true));
+            (cmd,path)=>Execute(cmd,true,path));
         if(listener!=null)await listener.StartAsync();
         Task<Answer> LocalTransfer(Request cmd,string path) => Task.FromResult(
-            cmd.Protocol==0?Transfer(cmd,path,false):new Answer(false,null,"Protocollo non valido.",400));
+            cmd.Protocol==0?Execute(cmd,false,path):new Answer(false,null,"Protocollo non valido.",400));
         async Task Handle(HttpContext context){
             var req=context.Request;
             var res=context.Response;

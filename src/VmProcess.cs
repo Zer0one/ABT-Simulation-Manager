@@ -98,7 +98,10 @@ internal static class VmProcess
             try{
                 File.Copy(Environment.ProcessPath!,tmp);
                 Local.Require(Local.FileHash(tmp)==digest,Invalid);
-                File.Move(tmp,path);
+                // Due AS possono essere le prime ad avviare questa build.
+                // Verifichiamo comunque sotto l'hash della copia pubblicata.
+                try{File.Move(tmp,path);}
+                catch(IOException) when(File.Exists(path)){}
             }finally{if(File.Exists(tmp))File.Delete(tmp);}
         }
         Local.Require((File.GetAttributes(path)&FileAttributes.ReparsePoint)==0,Invalid);
