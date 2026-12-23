@@ -7,7 +7,7 @@ namespace AbtSim;
 internal static class DataPaths
 {
     internal sealed record Location(string Path,Dictionary<string,string> Previous);
-    sealed record Row(string? DiskRoot,VmLease? Lease);
+    sealed record Row(string? DiskRoot,VmLease? Lease,string? Firmware);
     internal static string Pointer=>Path.Combine(Local.Profile,"helper-root.json");
     internal static Location Read()=>PrivateSettings.Load<Location>(Pointer)??new(Local.Profile,new());
     internal static string Current=>Read().Path;
@@ -54,12 +54,14 @@ internal static class DataPaths
         return Path.Combine(root,"Disks",id+".qcow2");
     }
 
-    internal static string RegisteredDisk(string id,string token,int tap,out bool creating)
+    internal static string RegisteredDisk(string id,string token,int tap,string model,out bool creating,out string? firmware)
     {
         var reg=PrivateSettings.Load<Dictionary<string,Row>>(Path.Combine(Current,"stations.json"));
         var row=reg?.GetValueOrDefault(id);
-        Local.Require(row?.Lease is { } lease&&lease.Token==token&&lease.Tap==tap,"Prenotazione del disco non confermata.");
+        Local.Require(row?.Lease is { } lease&&lease.Token==token&&lease.Tap==tap &&
+            string.Equals(model,lease.Station.Model,StringComparison.OrdinalIgnoreCase),"Prenotazione del disco non confermata.");
         creating=row!.Lease!.Creating;
+        firmware=row.Firmware;
         var file=Disk(id,row!.DiskRoot);
         CheckDirectory(row.DiskRoot??Current,false);
         CheckDirectory(Path.GetDirectoryName(file)!,false);

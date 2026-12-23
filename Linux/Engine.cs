@@ -24,6 +24,9 @@ internal sealed partial class Engine : IDisposable
     readonly Dictionary<string,string> operations = new();
     readonly HashSet<string> refreshing = new();
     bool bridgeBusy;
+    bool packBusy;
+    int startingExtra;
+    string packRevision=NewRevision();
     sealed class OperationBusy : Exception { }
     static string registry => Path.Combine(Local.Root, "stations.json");
     readonly RemoteProjectCache shared;
@@ -201,7 +204,7 @@ internal sealed partial class Engine : IDisposable
 
     void RequireIdleOperations()
     {
-        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0 && !qemuBusy && !autoBusy,
+        Local.Require(operations.Count==0 && !bridgeBusy && refreshing.Count==0 && !qemuBusy && !autoBusy && !packBusy,
             "Attendere il completamento delle operazioni in corso.");
     }
 
@@ -219,9 +222,37 @@ internal sealed partial class Engine : IDisposable
     {
         lock (gate) {
             CheckIdle();
-            RuntimeStore.Import(path,slots.Values.Any(s=>s.Firmware!=null));
+            var extraDisks=slots.Where(x=>x.Value.Firmware!=null && UnofficialPack.IsCustom(x.Value.Model))
+                .Select(x=>Disk(x.Key)).ToHashSet(StringComparer.Ordinal);
+            RuntimeStore.Import(path,slots.Values.Any(s=>s.Firmware!=null && !UnofficialPack.IsCustom(s.Model)),extraDisks);
             ReloadRuntime();
             return new {qemu=QemuInfo()};
+        }
+    }
+
+    bool ExtraInUse => startingExtra!=0 || active.Values.Any(vm=>UnofficialPack.IsCustom(vm.Station.Model));
+
+    internal object ManageUnofficial(string op,string? path)
+    {
+        lock(gate){
+            Local.Require(!closed && !packBusy,"Operazione sull’Unofficial Pack in corso.");
+            // Una VM in pausa, in avvio o senza risposta mantiene il suo disco aperto.
+            if(op!="exportUnofficial")Local.Require(!ExtraInUse,"Fermare prima le VM dell’Unofficial Pack.");
+            packBusy=true;
+            try{
+                switch(op){
+                    case "deployUnofficial": Outside(()=>UnofficialPack.Import(path!)); break;
+                    case "exportUnofficial": Outside(()=>UnofficialPack.Export(path!)); break;
+                    case "removeUnofficial": Outside(UnofficialPack.Remove); break;
+                    default: throw new OperatorError("Comando non disponibile.");
+                }
+                if(op!="exportUnofficial")packRevision=NewRevision();
+                return new {message=op switch {
+                    "deployUnofficial"=>"Unofficial Pack importato.",
+                    "removeUnofficial"=>"Unofficial Pack rimosso. I dischi delle stazioni sono stati conservati.",
+                    _=>"Unofficial Pack esportato."
+                }};
+            }finally{packBusy=false;Monitor.PulseAll(gate);}
         }
     }
 
@@ -316,23 +347,34 @@ internal sealed partial class Engine : IDisposable
     // Carrier e composizione del pool cambiano anche per l'avvio di un'altra
     // AS. La disponibilità della TAP si ricontrolla alla prenotazione.
     string Revision(string id, Station s, string state) =>
-        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{keyRevision}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
+        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{(UnofficialPack.IsCustom(s.Model)?packRevision:keyRevision)}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
 
     string? Reason(SimulationProject? project, Station station, string id, Tap[] taps)
     {
         if (active.TryGetValue(id, out var vm)) return taps.Single(t=>t.Number==vm.Tap).Reason;
         if (project?.Id == SimulationProject.Sessions) return "Solo rimozione della riserva";
         if (project?.Version.StartsWith("5.")==true) return "Convertire il progetto in ABT Site.";
-        if (models.Length == 0) return "Importare il simulatore Siemens.";
-        if (!models.Contains(station.Model, StringComparer.OrdinalIgnoreCase)) return "Modello non disponibile.";
+        bool extra=UnofficialPack.IsCustom(station.Model);
+        string identity=firmware;
+        if(extra){
+            if(packBusy)return "Operazione sull’Unofficial Pack in corso.";
+            if(!UnofficialPack.Installed)return "Importare l’Unofficial Pack.";
+            identity=Vm.Fingerprint(UnofficialPack.Get(station.Model.ToUpperInvariant()));
+            if(!File.Exists(Vm.Arm64))return "QEMU ARM64 assente. Installare qemu-system-arm.";
+        }else{
+            if (models.Length == 0) return "Importare il simulatore Siemens.";
+            if (!models.Contains(station.Model, StringComparer.OrdinalIgnoreCase)) return "Modello non disponibile.";
+        }
         var slot = slots.GetValueOrDefault(id);
-        if (slot?.Firmware != null && (slot.Firmware != firmware ||
+        if (extra && slot?.Firmware == null && !File.Exists("/usr/bin/qemu-io"))
+            return "Per creare il disco PXG3 occorre qemu-io. Installare qemu-utils.";
+        if (slot?.Firmware != null && (slot.Firmware != identity ||
             !string.Equals(slot.Model, station.Model, StringComparison.OrdinalIgnoreCase)))
             return "Base, kernel o modello incompatibili con il disco della AS.";
         bool exists = File.Exists(Disk(id));
         if (slot?.Firmware == null && exists) return "Disco privo di associazione verificabile.";
         if (slot?.Firmware != null && !exists) return "Disco AS assente. Recuperarlo o usare Ripristina.";
-        if (key.Length == 0) return keyIssue ?? "Chiave della base mancante.";
+        if (!extra && key.Length == 0) return keyIssue ?? "Chiave della base mancante.";
         if (QemuIssue() is string qemuIssue) return qemuIssue;
         if (network.Issue != null) return network.Issue;
         if (network.Owns(station.Ip)) return "IP di progetto già assegnato al bridge.";
@@ -352,7 +394,9 @@ internal sealed partial class Engine : IDisposable
         bool qemuReady=QemuIssue()==null;
         bool recovery = project?.Id == SimulationProject.Sessions;
         List<Station> stations = project?.Stations ?? [];
-        var rows = stations.Select(s => {
+        var unofficialModels=UnofficialPack.Models();
+        var rows = stations.Where(s=>recovery || !UnofficialPack.IsCustom(s.Model) ||
+            unofficialModels.Contains(s.Model,StringComparer.OrdinalIgnoreCase)).Select(s => {
             string id = project!.StationKey(s,slots.ContainsKey);
             var vm = active.GetValueOrDefault(id);
             var slot = slots.GetValueOrDefault(id);
@@ -361,12 +405,13 @@ internal sealed partial class Engine : IDisposable
             string? reason = operation==null ? Reason(project,s,id,taps) : null;
             bool editable=operation==null && !recovery && vm==null && slot?.Lease==null && !project.Version.StartsWith("5.");
             bool hasDisk=File.Exists(Disk(id));
-            bool supported=models.Contains(s.Model,StringComparer.OrdinalIgnoreCase);
+            bool unofficial=UnofficialPack.IsCustom(s.Model);
+            bool supported=!unofficial && models.Contains(s.Model,StringComparer.OrdinalIgnoreCase);
             var lamp=bacnet.Read(id,state,slot?.Lease?.Token,
                 vm!=null && taps.Single(t=>t.Number==vm.Tap).Reason==null ? Name(vm.Tap) : null,
                 network.DeviceId,vm?.Station??s);
             return new {
-                s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason, operation,
+                s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason, operation, unofficial,
                 pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
                 mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=lamp.CurrentIp, serialNumber=lamp.SerialNumber,
                 bacnet=lamp.State, bacnetDetail=lamp.Detail,
@@ -381,11 +426,12 @@ internal sealed partial class Engine : IDisposable
         }).ToArray();
         var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision, issue=keyIssue};
         var installed = models.Select(model => new {model, required=true, configured, bootTested=false}).ToArray();
-        var storage = new {path=Local.Root, defaultPath=Local.Profile, revision=storageRevision, busy=active.Count != 0 || operations.Count!=0};
+        var storage = new {path=Local.Root, defaultPath=Local.Profile, revision=storageRevision, busy=active.Count != 0 || operations.Count!=0 || packBusy};
         var snapshot=network with{Busy=network.Busy || storage.busy || bridgeBusy};
         if (remote) shared.Publish(project);
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
             stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(),
+            unofficialModels, unofficialInstalled=UnofficialPack.Installed, unofficialBusy=packBusy || ExtraInUse,
             autoStart=AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
     }
 
@@ -540,6 +586,10 @@ internal sealed partial class Engine : IDisposable
             return null;
         }
 
+        if(UnofficialPack.IsCustom(station.Model)){
+            Local.Require(req.Op is not ("export" or "import"),"Archivio AS non disponibile per questo profilo sperimentale.");
+            if(project.Id!=SimulationProject.Sessions)Local.Require(!packBusy && UnofficialPack.Installed,"Unofficial Pack non disponibile.");
+        }
         var slot = slots.GetValueOrDefault(id) ?? new Slot(station.Code, project.Name, station.Model, null, null);
         switch (req.Op) {
             case "import" or "export" when transferPath!=null:
@@ -571,17 +621,23 @@ internal sealed partial class Engine : IDisposable
     void StartStation(SimulationProject? project,Station station,string id,string? revision,Slot slot)
     {
         string model=station.Model.ToUpperInvariant();
-        WithBridge(()=>{
+        bool extra=UnofficialPack.IsCustom(model);
+        if(extra){
+            Local.Require(!packBusy,"Operazione sull’Unofficial Pack in corso.");
+            startingExtra++;
+        }
+        try { WithBridge(()=>{
             int tap=ReserveTap(project,station,id,revision,slot.Pin);
             if(project==null){
                 Local.Require(autoEnabled && !closed,"Avvio automatico disattivato.");
                 Local.Require(slot.Restore?.Bridge==network.DeviceId,"Bridge cambiato. Avviare la AS manualmente.");
             }
             var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId);
-            Save(id,new Slot(station.Code,project?.Name??slot.Project,model,slot.Pin,firmware,lease,slot.DiskRoot,slot.Restore));
+            string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
+            Save(id,new Slot(station.Code,project?.Name??slot.Project,model,slot.Pin,identity,lease,slot.DiskRoot,slot.Restore));
             active.Add(id,new VmControl(id,lease));
-        });
-        RunController(id,"start",model,key);
+        }); } finally { if(extra)startingExtra--; }
+        RunController(id,"start",model,extra?"":key);
     }
 
     void RunController(string id,string action,string? model=null,string? secret=null)
@@ -610,7 +666,7 @@ internal sealed partial class Engine : IDisposable
         lock (gate) {
             closed = true;
             Monitor.PulseAll(gate);
-            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy || autoBusy)Monitor.Wait(gate);
+            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy || autoBusy || packBusy)Monitor.Wait(gate);
             bacnet.Dispose();
             key = "";
             // Il solo comando Ferma termina una AS. I controllori mantengono

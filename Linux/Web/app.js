@@ -156,7 +156,7 @@
 
   async function send(command, timeout = 48000) {
     const isKey = command.op === 'keyClear' || command.op === 'keySet';
-    if ((isKey || command.op === 'runtime' || qemuCommand(command.op) ||
+    if ((isKey || command.op === 'runtime' || unofficialPack.ops.has(command.op) || qemuCommand(command.op) ||
         command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
       throw new RequestError(409, 'Operazione disponibile solo con l’Helper locale.');
     if (command.op !== 'connectionInfo' && !endpoint)
@@ -164,20 +164,25 @@
     const connectionId = endpoint?.connectionId;
     if (stationFiles() && (command.op === 'import' || command.op === 'export'))
       return transfers.send({ ...command, connectionId }, { 'X-ABT': '1' }, 'same-origin', timeout);
-    const upload = command.op === 'project' || command.op === 'runtime';
+    const deploy = command.op === 'deployUnofficial';
+    const download = command.op === 'exportUnofficial';
+    const upload = command.op === 'project' || command.op === 'runtime' || deploy;
+    const path = deploy || download ? '/api/' + command.op : upload ? '/' + command.op : '/api';
     const headers = { 'X-ABT': '1', 'Content-Type': upload ? 'application/octet-stream' : 'application/json' };
-    if (upload) {
-      headers['X-Connection'] = connectionId;
-      headers['X-Filename'] = encodeURIComponent(command.file.name);
-    }
+    if (upload || download) headers['X-Connection'] = connectionId;
+    if (upload) headers['X-Filename'] = encodeURIComponent(command.file.name);
     const guard = new AbortController();
     const expiry = setTimeout(() => guard.abort(), timeout);
     try {
-      const response = await fetch(upload ? '/' + command.op : '/api', {
+      const response = await fetch(path, {
         method: 'POST', mode: 'same-origin', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-        signal: guard.signal, headers, body: upload ? command.file : JSON.stringify({ ...command, connectionId })
+        signal: guard.signal, headers, body: upload ? command.file : download ? null : JSON.stringify({ ...command, connectionId })
       });
       if (response.status === 413) throw new RequestError(413, 'Archivio troppo grande.');
+      if (download && response.ok) {
+        await transfers.save(response, 'Unofficial_Pack.abtruntime');
+        return { message: 'Download dell’Unofficial Pack avviato.' };
+      }
       const reply = await response.json().catch(() => null);
       if (!response.ok || !reply?.ok) {
         const error = !isKey && typeof reply?.error === 'string' ? reply.error :
@@ -198,6 +203,7 @@
     get('refresh').disabled = busy || !authorized;
     lanControls();
     helperControls();
+    unofficialPack.controls(get, data, local());
     document.querySelectorAll('main [data-op], [data-pin]').forEach(item => {
       const op = item.dataset.op;
       item.disabled = !canRun(op) || item.dataset.blocked === 'true' ||
@@ -763,6 +769,7 @@
       const updated = result?.inventory;
       if (!updated || !['stations', 'taps', 'models'].every(k => Array.isArray(updated[k])))
         throw new RequestError(500, 'Inventario non disponibile.');
+      unofficialPack.filter(updated);
       const projects = [...(result.projects || (result.project ? [result.project] : []))];
       if (local() && updated.remoteProject)
         projects.push({ ...updated.remoteProject, kind: 'remote', available: true });
@@ -810,7 +817,7 @@
     synchronizeControls();
     announce(progress);
     try {
-      const transfer = ['project', 'runtime', 'helperFolder'].includes(command.op);
+      const transfer = ['project', 'runtime', 'helperFolder'].includes(command.op) || unofficialPack.ops.has(command.op);
       const result = await send(command, transfer ? 900000 : 220000);
       if (revision !== requestId) return;
       if (result?.cancelled) return announce('Operazione annullata.');
@@ -822,6 +829,7 @@
         clearKeys();
         importedQemu = result?.qemu;
       }
+      if (unofficialPack.ops.has(command.op) && result?.message) completed = result.message;
       if (command.op === 'network' && command.mode === 'addressAdd') bridgeIp.value = '';
       announce(completed, 'ok');
     } catch (error) {
@@ -1130,7 +1138,7 @@
     }
   }
 
-  for (const id of ['archive', 'runtime-file']) {
+  for (const id of ['archive', 'runtime-file', 'unofficial-file']) {
     const field = get(id);
     field.addEventListener('change', () => {
       try {
@@ -1138,6 +1146,13 @@
         // La scelta del file può durare più di un ciclo di aggiornamento.
         if (!fileContext || fileContext.field !== field || fileContext.id !== endpoint?.connectionId)
           return announce('Helper cambiato. Seleziona di nuovo il file.', 'error');
+        if (id === 'unofficial-file') {
+          if (!local() || data.unofficialInstalled || data.unofficialModels?.length !== 0)
+            return announce('Importazione non disponibile. Verifica l’Helper e il pacchetto installato.', 'error');
+          const file = field.files[0];
+          if (!/\.abtruntime$/i.test(file.name)) return announce('Seleziona un file .abtruntime.', 'error');
+          return execute({ op: 'deployUnofficial', file });
+        }
         upload(field.files[0], id === 'runtime-file');
       } catch (error) {
         announce(error.message, 'error');
@@ -1238,7 +1253,8 @@
     const icon = el('span', 'info', 'i');
     icon.setAttribute('aria-hidden', 'true');
     name.append(icon);
-    trigger.append(name, el('span', 'sub', station.model || 'Modello non indicato'));
+    const model = station.model || 'Modello non indicato';
+    trigger.append(name, el('span', 'sub', station.unofficial ? model + ' · Sperimentale' : model));
     const tip = el('div', 'net-tip');
     tip.id = 'network-' + index;
     for (const [label, value, css] of [
@@ -1892,6 +1908,8 @@
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
+    if (command.op === 'removeUnofficial')
+      return local() && !data.unofficialBusy && signature === unofficialPack.signature(data, endpoint);
     if (qemuCommand(command.op)) return signature === qemuSignature && canApplyQemu(command);
     if (command.op === 'helperFolder')
       return canEditStorage() && endpoint.connectionId === signature && command.revision === data.storage.revision;
@@ -1937,6 +1955,7 @@
   });
 
   function execute(command) {
+    if (unofficialPack.ops.has(command.op)) return unofficialPack.run(command, perform);
     if (command.op === 'helperFolder')
       return perform(command, 'Cambio della cartella dati dell’Helper…', 'Cartella dati dell’Helper aggiornata.');
     if (command.op === 'network') {
@@ -2048,6 +2067,12 @@
     const trigger = event.target.closest('[data-op]');
     if (!trigger || trigger.disabled || !canRun(trigger.dataset.op)) return;
     const op = trigger.dataset.op;
+    if (unofficialPack.ops.has(op)) {
+      if (!local()) return;
+      if (keyEntry.value) return announce('Concludi prima la modifica alla chiave.', 'error');
+      if (op === 'deployUnofficial') return chooseFile(get('unofficial-file'));
+      return unofficialPack.request(op, data, endpoint, ask, execute);
+    }
     if (op === 'deployRuntime') {
       if (!local() || data.storage?.busy || keyEntry.value) {
         announce('Ferma le VM e concludi la modifica alla chiave prima di importare.', 'error');

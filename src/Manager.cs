@@ -90,7 +90,7 @@ internal sealed partial class Manager:IDisposable
             Monitor.TryEnter(gate,500,ref entered);
             if(!entered)return new(false,null,"Helper occupato. Riprovare dopo l’aggiornamento.",409);
             Local.Require(!disposed,"Helper in chiusura.");
-            if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime")
+            if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime" or "deployUnofficial" or "removeUnofficial")
                 return new(false,null,"Attendere la fine delle operazioni sulle AS e sulle TAP.",409);
             var output=Dispatch(input,remote);
             return new(true,output);
@@ -194,10 +194,13 @@ internal sealed partial class Manager:IDisposable
     }
     string? Reason(string model,Slot? slot,List<TapRow> taps,bool supported,bool keyReady){
         if(slot?.Active!=null)return null;
-        if(!Firmware.Installed)return "Immagine o QEMU assente";
-        if(!Firmware.Current)return "Base o kernel cambiati. Riavvia l’Helper.";
+        bool extra=UnofficialPack.IsCustom(model);
+        if(extra&&!Firmware.Arm64)return "QEMU ARM64 o qemu-img assente";
+        if(extra&&slot?.Generation==null&&!Firmware.HasQemuIo)return "Per creare il disco PXG3 occorre qemu-io.";
+        if(!extra&&!Firmware.Installed)return "Immagine o QEMU assente";
+        if(!extra&&!Firmware.Current)return "Base o kernel cambiati. Riavvia l’Helper.";
         if(!supported)return "Modello assente o base diversa";
-        if(!keyReady)return "Chiave della base mancante";
+        if(!extra&&!keyReady)return "Chiave della base mancante";
         if(slot?.Generation!=null){
             if(slot.Model!=model)return "Modello cambiato. Verificare il disco della AS.";
             if(slot.FirmwareId!=Firmware.Fingerprint(model))return "Base o kernel cambiati";
@@ -219,17 +222,19 @@ internal sealed partial class Manager:IDisposable
         bool available=installed.Count!=0;
         bool ready=available&&Vault.Present;
         var image=new{id=available?Firmware.BaseHash:"",name=Path.GetFileName(Local.BaseDisk),available,configured=ready,revision=keyRevision};
-        var models=installed.Concat(stations.Select(a=>a.Model.ToUpperInvariant())).Where(m=>!string.IsNullOrWhiteSpace(m))
+        var unofficialModels=UnofficialPack.Models();
+        bool unofficialBusy=ExtraInUse();
+        var models=installed.Concat(stations.Select(a=>a.Model.ToUpperInvariant())).Where(m=>!string.IsNullOrWhiteSpace(m)&&!UnofficialPack.IsCustom(m))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
             .Select(model=>new{model,required=installed.Contains(model),configured=installed.Contains(model)&&ready,
                 bootTested=installed.Contains(model)&&Firmware.BootTested(model)}).ToArray();
-        var rows=stations.Select(a=>{
+        var rows=stations.Where(a=>p==Recovery||!UnofficialPack.IsCustom(a.Model)||unofficialModels.Contains(a.Model,StringComparer.OrdinalIgnoreCase)).Select(a=>{
             var id=Key(p!,a);
             store.Slots.TryGetValue(id,out var slot);
             var operation=pending.GetValueOrDefault(id);
             var state=current.GetValueOrDefault(id,"stopped");
             var model=a.Model.ToUpperInvariant();
-            bool supported=installed.Contains(model);
+            bool supported=installed.Contains(model)||unofficialModels.Contains(model);
             string? reason=state=="unknown"?"Processo da verificare":Reason(model,slot,taps,supported,ready);
             bool npc=NetworkOptions.UsesNpcap(store,slot);
             string? link=null;
@@ -266,8 +271,8 @@ internal sealed partial class Manager:IDisposable
                 npcap=slot?.Npcap==true,mode=npc?"npcap":"tap",link,
                 canStart=operation==null&&!recovery&&state=="stopped"&&reason==null,
                 hasDisk,canReset=editable&&slot?.Generation!=null,
-                canExport=editable&&hasDisk&&slot?.FirmwareId!=null,
-                canImport=editable&&supported&&ready};
+                canExport=editable&&hasDisk&&slot?.FirmwareId!=null&&!UnofficialPack.IsCustom(model),
+                canImport=editable&&supported&&ready&&!UnofficialPack.IsCustom(model)};
         }).ToArray();
         bool hasSessions=p==Recovery||store.Slots.Values.Any(s=>s.Active!=null||s.Pin!=null||s.Npcap);
         network=network with { Users=store.Slots.Where(kv=>kv.Value.Npcap||kv.Value.Active?.Npcap==true)
@@ -275,7 +280,7 @@ internal sealed partial class Manager:IDisposable
                 state=current.GetValueOrDefault(kv.Key,"stopped"),@fixed=kv.Value.Npcap,active=kv.Value.Active!=null}).ToArray() };
         var info=storage.Info(store,Busy);
         if(remote)shared.Publish(p);
-        return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,
+        return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,unofficialModels,unofficialBusy,unofficialInstalled=UnofficialPack.Installed,
             autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
@@ -296,6 +301,8 @@ internal sealed partial class Manager:IDisposable
         catch{(store.DefaultNpcap,store.NetworkDevice,store.NetworkName)=before;throw;}
         return null;
     }
+    bool ExtraInUse()=>store.Slots.Values.Any(x=>x.Active!=null&&UnofficialPack.IsCustom(x.Model??""))||
+        pending.Values.Any(op=>UnofficialPack.IsCustom(op.Station.Model));
     object? Dispatch(Request req,bool remote){
         string? viewId=null;
         if(SimulationProject.IsRemote(req.ProjectId)){
@@ -308,6 +315,23 @@ internal sealed partial class Manager:IDisposable
             viewId=view.Id;
             // Risolvere l'alias prima di calcolare revisione, disco e riserva.
             req=req with{ProjectId=view.Project.Id,Snapshot=view.Project};
+        }
+        if(req.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial"){
+            Local.Require(!remote,"Operazione disponibile solo nella GUI locale.");
+            if(req.Op=="exportUnofficial"){
+                Local.Require(req.Value!=null,"Selezionare un file.");
+                UnofficialPack.Export(req.Value!);
+                return new{message="Unofficial Pack esportato."};
+            }
+            Reconcile();
+            Local.Require(!ExtraInUse(),"Fermare prima i dispositivi dell’Unofficial Pack.");
+            if(req.Op=="removeUnofficial"){
+                UnofficialPack.Remove();
+                return new{message="Unofficial Pack rimosso. Dischi conservati."};
+            }
+            Local.Require(req.Value!=null,"Selezionare un file.");
+            UnofficialPack.Import(req.Value!);
+            return new{message="Unofficial Pack importato."};
         }
         if(req.Op is "exportRuntime" or "deployRuntime"){
             Local.Require(req.Value!=null,"Operazione disponibile solo nella GUI locale.");
@@ -382,6 +406,8 @@ internal sealed partial class Manager:IDisposable
         store.Slots.TryGetValue(id,out var slot);
         var state=current.GetValueOrDefault(id,"stopped");
         string model=station.Model.ToUpperInvariant();
+        if(project!=Recovery&&UnofficialPack.IsCustom(model))
+            Local.Require(UnofficialPack.Models().Contains(model),"Unofficial Pack non disponibile.");
         var network=readNetwork(store);
         Local.Require(req.Revision==Revision(id,slot,state,model,network),"Stato della AS cambiato. Aggiornare e verificare prima di riprovare.");
         if(slot==null){
@@ -442,6 +468,7 @@ internal sealed partial class Manager:IDisposable
             return null;
         }
         if(req.Op is "export" or "import"){
+            Local.Require(!UnofficialPack.IsCustom(model),"Archivi .abtsim non disponibili per questo modello.");
             var dialogs=archives??throw new OperatorError("Selezione dei file non disponibile.");
             bool export=req.Op=="export";
             if(export)Local.Require(slot.Generation!=null&&slot.FirmwareId!=null&&File.Exists(Firmware.Layer(id,slot.Generation,slot.DiskRoot)),
@@ -472,7 +499,7 @@ internal sealed partial class Manager:IDisposable
     void Launch(string id,string model,List<TapRow> taps,NetworkOptions network,Operation op,bool confirmed,AutoStartPlan? restore=null){
         var slot=op.Slot;
         var station=op.Station;
-        Local.Require(Vault.Present,"Chiave della base mancante.");
+        Local.Require(UnofficialPack.IsCustom(model)||Vault.Present,"Chiave della base mancante.");
         var why=Reason(model,slot,taps,true,true);if(why!=null)throw new OperatorError(why);
         LanDevice? lan=null;
         TapRow? desired=null;

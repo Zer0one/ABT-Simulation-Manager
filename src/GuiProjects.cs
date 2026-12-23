@@ -170,14 +170,17 @@ internal sealed class GuiProjects
             string? returned=state["projectId"]?.GetValue<string>();
             Local.Require(returned==request.ProjectId||mirrored&&returned==SimulationProject.Unavailable,
                 "Inventario di un altro progetto.");
-            if(snapshot!=null)
+            if(snapshot!=null){
+                var extra=state["unofficialModels"]?.AsArray().Select(n=>n!.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var visible=stations.Where(s=>!UnofficialPack.IsCustom(s.Model)||extra?.Contains(s.Model)==true);
                 Local.Require(state["stations"]!.AsArray().Select(row=>row!["id"]!.GetValue<string>())
-                    .SequenceEqual(stations.Select(s=>s.Id)),"Elenco AS diverso dal progetto selezionato.");
+                    .SequenceEqual(visible.Select(s=>s.Id)),"Elenco AS diverso dal progetto selezionato.");
+            }
         }else{
             state=JsonSerializer.SerializeToNode(new{
                 helperError=string.IsNullOrWhiteSpace(result.Error)?"Helper non raggiungibile.":result.Error,
                 projectId=mirrored?SimulationProject.Unavailable:request.ProjectId,hasSessions=sessions,
-                stations=stations.Select(s=>new{s.Id,s.Code,s.Description,s.Model,s.Instance,s.Ip,
+                stations=stations.Where(s=>!UnofficialPack.IsCustom(s.Model)).Select(s=>new{s.Id,s.Code,s.Description,s.Model,s.Instance,s.Ip,
                     mac=SimulationProject.VmMac(snapshot!.StationKey(s)).ToUpperInvariant(),
                     state="unknown",reason="Helper non raggiungibile",bacnet="off",mode="unknown"}),
                 taps=Array.Empty<object>(),models=Array.Empty<object>(),image=(object?)null,network=(object?)null

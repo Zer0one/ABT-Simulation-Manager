@@ -96,7 +96,7 @@ internal static class Channels
                     VmProcess.CheckHelper(helper);
                 }else Check(stream,true,peer);
                 var request=await Read<T>(stream,io.Token);
-                if (request is Request { Op: "export" or "import" or "exportRuntime" or "deployRuntime" or "helperFolder" })
+                if (request is Request { Op: "export" or "import" or "exportRuntime" or "deployRuntime" or "exportUnofficial" or "deployUnofficial" or "helperFolder" })
                     io.CancelAfter(TimeSpan.FromMinutes(15));
                 else if (request is Request { Op: "start" })
                     io.CancelAfter(TimeSpan.FromSeconds(StartupTimeouts.HelperSeconds));
@@ -129,7 +129,7 @@ internal sealed class MonitorWorker(bool isolated=false):IDisposable
                 Local.Require(guest==null && req.Id!=null && req.Generation!=null,"Sessione già avviata o non valida.");
                 string model=req.Model??throw new OperatorError("Modello mancante.");
                 Firmware.CheckSource(model);
-                Local.Require(req.FirmwareId==Firmware.Fingerprint(model) && Vault.Present,"Verificare modello, base e chiave.");
+                Local.Require(req.FirmwareId==Firmware.Fingerprint(model) && (UnofficialPack.IsCustom(model)||Vault.Present),"Verificare modello, base e chiave.");
                 string? tapName=null;
                 if(isolated){
                     Local.Require(!req.Npcap&&req.Tap==null && req.DeviceId==null && req.Id==Local.Hash("probe/"+req.Generation),"Prova non valida.");

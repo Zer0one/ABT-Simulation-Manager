@@ -32,6 +32,10 @@ internal static class ProfileFiles
         ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser),Local.Json);
 }
 internal static class Vault {internal const bool Present=true;}
+internal static class UnofficialPack
+{
+    internal static bool IsCustom(string model)=>model.Equals("PXG3.W100-2",StringComparison.OrdinalIgnoreCase);
+}
 internal static class Firmware
 {
     internal static string Mac(string id)=>"02:"+string.Join(":",Convert.FromHexString(id).Take(5).Select(o=>o.ToString("x2")));

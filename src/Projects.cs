@@ -211,8 +211,9 @@ public static class Projects
             var model = Attr(cfg, "ModelNam");
             var ba = cfg.Elements().SingleOrDefault(e => e.Name.LocalName == "BaDev");
             var code = Attr(ba, "ObjNam");
-            if (model.StartsWith("PXG", StringComparison.OrdinalIgnoreCase)) continue;
-            if (!model.StartsWith("PXC", StringComparison.OrdinalIgnoreCase) &&
+            bool extra = model.Equals("PXG3.W100-2", StringComparison.OrdinalIgnoreCase);
+            if (!extra && model.StartsWith("PXG", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!extra && !model.StartsWith("PXC", StringComparison.OrdinalIgnoreCase) &&
                 !code.StartsWith("AS", StringComparison.OrdinalIgnoreCase)) continue;
             int? instance = int.TryParse(Attr(ba, "InstID"), NumberStyles.None, CultureInfo.InvariantCulture, out var n)
                 && n is >= 0 and < 4194303 ? n : null;

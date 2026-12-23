@@ -129,7 +129,8 @@ internal sealed class HelperStorage
         var old=new List<string>();
         var installed=new List<string>();
         RegistryStore? opened=null;
-        bool committed=false,complete=false,copied=false,publishedRuntime=false;
+        bool committed=false,complete=false;
+        var published=new List<string>();
         Directory.CreateDirectory(stage);
         try{
             using(var fresh=new RegistryStore(stage))fresh.Save(next);
@@ -143,7 +144,13 @@ internal sealed class HelperStorage
                     "Il simulatore nella destinazione è diverso o incompleto. Nessun file sostituito.");
             }else if(Path.Exists(from)){
                 RuntimePackage.CopyDeployment(from,Runtime(stage));
-                copied=true;
+            }
+            static string Extra(string folder)=>Path.Combine(folder,"Runtime","UnofficialPack");
+            if(Path.Exists(Extra(target))){
+                Local.Require(Directory.Exists(Extra(Current))&&UnofficialPack.SameDeployment(Extra(Current),Extra(target)),
+                    "Unofficial Pack nella destinazione diverso o incompleto.");
+            }else if(Path.Exists(Extra(Current))){
+                UnofficialPack.CopyDeployment(Extra(Current),Extra(stage));
             }
 
             // I file di un precedente passaggio possono essere riutilizzati solo
@@ -160,9 +167,12 @@ internal sealed class HelperStorage
                     installed.Add(name);
                 }
             }
-            if(copied){
-                Directory.Move(Path.Combine(stage,"Runtime"),Path.Combine(target,"Runtime"));
-                publishedRuntime=true;
+            foreach(var name in new[]{"VirtualDevice","UnofficialPack"}){
+                var prepared=Path.Combine(stage,"Runtime",name);
+                if(!Directory.Exists(prepared))continue;
+                Directory.CreateDirectory(Path.Combine(target,"Runtime"));
+                Directory.Move(prepared,Path.Combine(target,"Runtime",name));
+                published.Add(name);
             }
             opened=new RegistryStore(target);
             var verified=opened.Read();
@@ -182,8 +192,8 @@ internal sealed class HelperStorage
             if(!committed){
                 opened?.Dispose();
                 try{
-                    if(publishedRuntime)
-                        Directory.Move(Path.Combine(target,"Runtime"),Path.Combine(stage,"Runtime"));
+                    foreach(var name in published)
+                        Directory.Move(Path.Combine(target,"Runtime",name),Path.Combine(stage,"Runtime",name));
                     foreach(var name in installed)File.Move(Path.Combine(target,name),Path.Combine(stage,name));
                     foreach(var name in old)File.Move(Path.Combine(stage,name+".old"),Path.Combine(target,name));
                     complete=true;

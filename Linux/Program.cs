@@ -114,6 +114,14 @@ internal static class Program
                     return new(true);
                 }
                 if(file!=null)return engine!.TransferStation(cmd,file,remote);
+                if(!remote && cmd.Protocol==0 && cmd.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial"){
+                    string? path=null;
+                    if(cmd.Op!="removeUnofficial"){
+                        Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Trasferimento non valido.");
+                        path=Path.Combine(Inbox,cmd.Value+".abtruntime");
+                    }
+                    return new(true,engine!.ManageUnofficial(cmd.Op,path));
+                }
                 if(!remote && cmd.Op=="runtime"){
                     Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");
                     return new(true,engine!.ImportRuntime(Path.Combine(Inbox,cmd.Value+".abtruntime")));

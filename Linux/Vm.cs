@@ -14,6 +14,8 @@ namespace AbtSim;
 internal sealed class Vm : IDisposable
 {
     const string Arm = "/usr/bin/qemu-system-arm", Img = "/usr/bin/qemu-img";
+    internal const string Arm64 = "/usr/bin/qemu-system-aarch64";
+    internal static string Fingerprint(ExtraProfile p) => Local.Hash(p.BaseHash+"|"+p.KernelHash+"|"+p.Model);
     const string ObjectSpec = "secret,id=sec0,file=/dev/stdin";
     readonly object gate = new();
     readonly Process process;
@@ -82,9 +84,10 @@ internal sealed class Vm : IDisposable
         return size;
     }
 
-    static void Prepare(string baseDisk, string disk, bool creating)
+    static void Prepare(string baseDisk, string disk, bool creating, ExtraProfile? extra, string mac)
     {
-        var size = DiskSize(baseDisk, true);
+        bool raw = extra != null;
+        var size = raw ? ExtraGuest.Size : DiskSize(baseDisk, true);
         if (!File.Exists(disk)) {
             Check(creating,"Disco AS assente. Recuperarlo o usare Ripristina.");
             Directory.CreateDirectory(Path.GetDirectoryName(disk)!);
@@ -92,8 +95,9 @@ internal sealed class Vm : IDisposable
             try {
                 // -u registra il riferimento senza aprire la base. Il nodo
                 // di backing effettivo viene imposto in sola lettura all'avvio.
-                Create(null,"create","-q","-f","qcow2","-u","-F","qcow2","-b",baseDisk,tmp,
+                Create(null,"create","-q","-f","qcow2","-u","-F",raw?"raw":"qcow2","-b",baseDisk,tmp,
                     size.ToString(CultureInfo.InvariantCulture));
+                if (extra != null) ExtraGuest.InitializeSerial(extra, tmp, mac);
                 File.Move(tmp,disk);
             }
             finally { File.Delete(tmp); }
@@ -102,22 +106,31 @@ internal sealed class Vm : IDisposable
     }
 
     public static Vm Start(string baseDisk, string kernel, string disk, string model,
-                           string mac, string? tap, string key, bool creating=true)
+                           string mac, string? tap, string key, bool creating=true, string? firmware=null)
     {
-        Check(model is { Length: >0 and <=48 } &&
-              Regex.IsMatch(model,@"\APXC[0-9]{1,3}\.[A-Z][0-9][A-Z0-9]*(?:[-.][A-Z0-9]+)*\z"),
-              "Modello PXC non valido.");
+        ExtraProfile? extra=null;
+        if(UnofficialPack.IsCustom(model)){
+            Check(key=="","Il profilo aggiuntivo non usa la chiave Siemens.");
+            extra=UnofficialPack.Verify(model);
+            Check(Fingerprint(extra)==firmware,"Unofficial Pack incompatibile con il disco della stazione.");
+            baseDisk=extra.BaseDisk;
+            kernel=extra.Kernel;
+        }else{
+            Check(model is { Length: >0 and <=48 } &&
+                  Regex.IsMatch(model,@"\APXC[0-9]{1,3}\.[A-Z][0-9][A-Z0-9]*(?:[-.][A-Z0-9]+)*\z"),
+                  "Modello PXC non valido.");
+            Check(!string.IsNullOrWhiteSpace(key) && !key.Any(char.IsControl) &&
+                  Encoding.UTF8.GetByteCount(key)<=2560,"Inserire la chiave del simulatore.");
+        }
         Check(mac!=null && Regex.IsMatch(mac,@"\A02(?::[0-9A-Fa-f]{2}){5}\z"),"MAC non valido.");
         Check(tap==null || TapPool.Number(tap)>0,"TAP non valida.");
-        Check(!string.IsNullOrWhiteSpace(key) && !key.Any(char.IsControl) &&
-              Encoding.UTF8.GetByteCount(key)<=2560,"Inserire la chiave del simulatore.");
-        Check(File.Exists(Arm) && File.Exists(Img),"Installare qemu-system-arm e qemu-utils.");
+        Check(File.Exists(extra==null?Arm:Arm64) && File.Exists(Img),"Installare qemu-system-arm e qemu-utils.");
         Check(File.Exists(baseDisk) && File.Exists(kernel),"Base o kernel Siemens assenti.");
         Check(new[]{baseDisk,kernel,disk}.All(Path.IsPathFullyQualified) &&
               Path.GetFullPath(disk)!=Path.GetFullPath(baseDisk),"Percorso disco non valido.");
         try {
-            Prepare(baseDisk,disk,creating);
-            return new Vm(baseDisk,kernel,disk,model,mac!,tap,key);
+            Prepare(baseDisk,disk,creating,extra,mac!);
+            return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra);
         }
         catch (OperatorError) { throw; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SocketException
@@ -141,7 +154,8 @@ internal sealed class Vm : IDisposable
         using var vm=new Vm(basis,kernel,disk,model,mac,null,key,prelaunch:true);
     }
 
-    Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key,bool prelaunch=false)
+    Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key,bool prelaunch=false,
+        ExtraProfile? extra=null)
     {
         static string Escape(string value) => value.Replace(",",",,");
         var temp = Directory.CreateTempSubdirectory("abt-qmp-");
@@ -150,10 +164,11 @@ internal sealed class Vm : IDisposable
             using var server = new Socket(AddressFamily.Unix,SocketType.Stream,ProtocolType.Unspecified);
             server.Bind(new UnixDomainSocketEndPoint(endpoint));
             server.Listen(1);
-            List<string> args = [
+            string qmp="unix:"+Escape(endpoint)+",server=off";
+            List<string> args = extra!=null ? new(ExtraGuest.Arguments(extra,disk,qmp)) : [
                 "-S","-machine","virt-2.8","-cpu","cortex-a15","-m","512M","-accel","tcg",
                 "-nodefaults","-no-user-config","-display","none","-monitor","none","-serial","null",
-                "-qmp","unix:"+Escape(endpoint)+",server=off",
+                "-qmp",qmp,
                 "-kernel",kernel,"-append","root=/dev/vda console=ttyAMA0,115200 vd_mode=standalone vd_id="+model+" vd_orderinfo="+model,
                 "-object",ObjectSpec,
                 "-blockdev","driver=file,node-name=parentfile,filename="+Escape(baseDisk)+",read-only=on",
@@ -165,7 +180,7 @@ internal sealed class Vm : IDisposable
             if (tap==null) args.AddRange(["-nic","none"]);
             else args.AddRange(["-netdev","tap,id=net0,ifname="+tap+",script=no,downscript=no",
                                 "-device","virtio-net-device,netdev=net0,mac="+mac]);
-            process = Run(Arm,key,args.ToArray());
+            process = Run(extra==null?Arm:Arm64,extra==null?key:null,args.ToArray());
             Pid = process.Id;
             using var timer = new CancellationTokenSource(TimeSpan.FromSeconds(90));
             while (!server.Poll(50000,SelectMode.SelectRead)) {

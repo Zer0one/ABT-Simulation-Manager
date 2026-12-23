@@ -20,6 +20,23 @@ static string? Text(JsonElement row,string field)=>row.GetProperty(field).GetStr
 static int Tap(JsonElement row)=>row.GetProperty("tap").GetInt32();
 static int? Pid(JsonElement row)=>row.GetProperty("pid").Deserialize<int?>();
 
+var candidate=new Station("Dev_GW","WS900001","PXG3.W100-2",990001,"192.0.2.3");
+var catalog=project with {Stations=[..project.Stations,candidate]};
+JsonElement Catalog()=>Success(manager.Accept(status with{Snapshot=catalog})).GetProperty("stations");
+var importPack=new Request("deployUnofficial",Value:"test.abtruntime");
+Check(Catalog().GetArrayLength()==2,"Device visible before import");
+Check(!manager.AcceptRemote(importPack).Ok,"Remote pack installation allowed");
+Success(manager.Accept(importPack));
+var extra=Catalog()[2];
+Check(Text(extra,"id")==candidate.Id&&!extra.GetProperty("canStart").GetBoolean(),"Missing ARM64 guard");
+Check(!extra.GetProperty("canExport").GetBoolean()&&!extra.GetProperty("canImport").GetBoolean(),"Wrong archive format");
+Check(Rows().GetArrayLength()==2,"Unrelated project changed");
+Success(manager.Accept(new("exportUnofficial",Value:"test.abtruntime")));
+Check(!manager.AcceptRemote(new("removeUnofficial")).Ok,"Remote pack removal allowed");
+Success(manager.Accept(new("removeUnofficial")));
+Check(Catalog().GetArrayLength()==2,"Removed device still visible");
+Console.WriteLine("OK - Windows custom device visibility, ARM64, local pack operations and archive guards.");
+
 void During(Request command,string step,Action inspect,bool fail=false){
     using var entered=new ManualResetEventSlim();
     using var resume=new ManualResetEventSlim();

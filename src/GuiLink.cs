@@ -162,6 +162,11 @@ internal sealed class GuiLink
                 if(chosen==null)return new(true,new{cancelled=true});
                 return await Forward(req with{Value=req.Mode=="pick"?chosen:null});
             }
+            if(req.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial"){
+                Local.Require(!test&&LocalStart&&!settings.Remote,"Operazione disponibile solo nella GUI locale.");
+                if(req.Op=="removeUnofficial")return await Forward(new(req.Op));
+                return await GuiRuntime.Run(req.Op=="exportUnofficial",Forward,true);
+            }
             if(req.Op is "exportRuntime" or "deployRuntime"){
                 Local.Require(!test&&LocalStart,"Operazione disponibile solo nella GUI locale.");
                 return await GuiRuntime.Run(req.Op=="exportRuntime",Forward);

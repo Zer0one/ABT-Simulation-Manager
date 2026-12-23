@@ -14,6 +14,8 @@ internal static class Firmware
 {
     internal static string[] Models()=>[];
     internal static bool Installed=>false;
+    internal static bool Arm64=>false;
+    internal static bool HasQemuIo=>false;
     internal static bool Current=>false;
     internal static string BaseHash=>throw new NotSupportedException();
     internal static bool BootTested(string model)=>throw new NotSupportedException();

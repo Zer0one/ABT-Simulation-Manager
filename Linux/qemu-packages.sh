@@ -66,8 +66,10 @@ idle(){
         fail "Stato dei controllori VM non verificabile."
     [[ -z $units ]] || fail "Attendere l'arresto di tutte le AS prima di modificare QEMU."
     for path in /proc/[0-9]*/comm; do
-        if [[ ${path%/comm}/exe -ef /usr/bin/qemu-system-arm ]] ||
-            { IFS= read -r name 2>/dev/null <"$path" && [[ $name == qemu-system-arm ]]; }; then
+        # /proc/PID/comm può limitare il nome a 15 caratteri.
+        if [[ ${path%/comm}/exe -ef /usr/bin/qemu-system-arm ||
+              ${path%/comm}/exe -ef /usr/bin/qemu-system-aarch64 ]] ||
+            { IFS= read -r name 2>/dev/null <"$path" && [[ $name == qemu-system-arm || $name == qemu-system-aar* ]]; }; then
             fail "QEMU ARM è ancora in esecuzione."
         fi
     done

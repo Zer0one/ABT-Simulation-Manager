@@ -160,7 +160,7 @@ internal static class RuntimeStore
     [DllImport("libc", EntryPoint = "renameat2", SetLastError = true)]
     static extern int Exchange(int oldDir, string oldPath, int newDir, string newPath, uint flags);
 
-    internal static void Import(string path,bool registeredDisks=false)
+    internal static void Import(string path,bool registeredDisks=false,IReadOnlySet<string>? extraDisks=null)
     {
         Local.Require(Path.GetExtension(path).Equals(".abtruntime", StringComparison.OrdinalIgnoreCase),
             "Scegli un file .abtruntime.");
@@ -177,7 +177,8 @@ internal static class RuntimeStore
                 RuntimePackage.ExtractLinux(path, staging);
                 var next = Validate(staging);
                 string disks = Path.Combine(Local.Root, "Disks");
-                if (registeredDisks || Directory.Exists(disks) && Directory.EnumerateFiles(disks, "*.qcow2").Any())
+                if (registeredDisks || Directory.Exists(disks) && Directory.EnumerateFiles(disks, "*.qcow2")
+                    .Any(file=>extraDisks?.Contains(file)!=true))
                 {
                     var current = Current();
                     Local.Require(current != null && current.BaseHash == next.BaseHash &&

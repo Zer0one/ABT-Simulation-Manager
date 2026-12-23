@@ -95,7 +95,7 @@ internal static class LocalWeb
                 int connectMs=command.Op=="status" && Interlocked.Exchange(ref firstConnection,0)==1 && launchError==null?6000:420;
                 int timeoutMs=command.Op switch {
                     "status"=>45000, "start"=>StartupTimeouts.ClientSeconds*1000,
-                    "import" or "export" or "deployRuntime" or "exportRuntime" or "helperFolder"=>890000,
+                    "import" or "export" or "deployRuntime" or "exportRuntime" or "deployUnofficial" or "exportUnofficial" or "helperFolder"=>890000,
                     _=>215000};
                 var reply=command.Op is "lanInfo" or "lanSet"
                     ?await access.Execute(command)

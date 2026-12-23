@@ -293,6 +293,20 @@
             <button type="button" data-op="deployRuntime" aria-describedby="runtime-note" disabled>Importa simulatore</button>
           </div>
         </section>
+        <section class="bar" id="unofficial" aria-labelledby="unofficial-title" hidden>
+          <div>
+            <h2 id="unofficial-title">Unofficial Pack</h2>
+            <p class="sub" id="unofficial-note">Il file .abtruntime contiene solo immagini e profili dei modelli aggiuntivi.
+              QEMU eseguirà il firmware del pacchetto. Importa solo file di provenienza attendibile.</p>
+            <p id="unofficial-status" role="status"></p>
+          </div>
+          <div class="actions" role="group" aria-labelledby="unofficial-title" aria-describedby="unofficial-note unofficial-status">
+            <input type="file" id="unofficial-file" accept=".abtruntime" hidden>
+            <button type="button" data-op="deployUnofficial" disabled>Importa</button>
+            <button type="button" data-op="exportUnofficial" disabled>Esporta</button>
+            <button type="button" data-op="removeUnofficial" class="danger" disabled>Rimuovi</button>
+          </div>
+        </section>
       </section>
       <section id="qemu" aria-labelledby="qemu-tab" hidden>
         <div class="bar" id="qemu-settings">

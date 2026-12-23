@@ -500,14 +500,16 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   align-items:center; gap:10px 16px; padding:16px var(--pad); border-bottom:1px solid var(--edge)
 }
 #key-note { grid-column:1/-1 }
-#runtime { margin-top:14px; border-top:1px solid var(--edge) }
-#runtime>div:first-child { flex:1 1 390px }
-#runtime-note { max-width:76ch; margin-top:3px }
-#runtime button { color:var(--hi) }
-#runtime button:disabled { color:var(--dim) }
+:is(#runtime,#unofficial) { margin-top:14px; border-top:1px solid var(--edge) }
+:is(#runtime,#unofficial)>div:first-child { flex:1 1 390px }
+#runtime-note,#unofficial-note { max-width:76ch; margin-top:3px }
+#unofficial-status { margin-top:5px; font-size:13px; overflow-wrap:anywhere }
+#runtime button,#unofficial button:not(.danger) { color:var(--hi) }
+#runtime button:disabled,#unofficial button:disabled:not(.danger) { color:var(--dim) }
 @container (max-width:730px) {
-  #runtime .actions { width:100% }
-  #runtime button { flex:1 1 145px }
+  :is(#runtime,#unofficial) .actions { width:100% }
+  :is(#runtime,#unofficial) button { flex:1 1 100px }
+  #runtime button { flex-basis:145px }
 }
 .key-edit { align-items:flex-end; min-width:0 }
 .key-field { flex:1; color:var(--dim); font-size:12px }

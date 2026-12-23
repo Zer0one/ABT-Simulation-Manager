@@ -1,6 +1,6 @@
 # Verifica del seriale in isolamento
 
-La prova legge la proprietà BACnet `Serial_Number` di una PXC7.E400L senza Assign. Registra il MAC impostato in QEMU e il seriale restituito dalla VM. Non presuppone un formato o una corrispondenza tra i due valori.
+La prova legge la proprietà BACnet `Serial_Number` (372) prima di Assign. Registra il MAC impostato in QEMU e il seriale restituito dalla VM. Confronta la lettura con il comportamento osservato sulla PXC7.E400L virtuale. Al primo avvio ci si aspetta `20` seguito dagli ultimi quattro byte del MAC in esadecimale maiuscolo. Il disco già inizializzato deve mantenere il suo seriale.
 
 ## Esecuzione
 
@@ -25,7 +25,26 @@ Per il controllo finale, partire con il secondo MAC su un nuovo disco.
 dotnet run --project .\Prove\SerialeIsolato\SerialeIsolato.csproj -c Release --no-build -- --isolated-b
 ```
 
-Senza una delle tre opzioni la prova termina prima di avviare QEMU.
+## Confronto con il profilo PXG3
+
+Per la PXC di riferimento usare `--reference`. Per il PXG3 usare `--custom` con il percorso della cartella dati di prova che contiene `Runtime\UnofficialPack`. Il percorso riguarda solo il processo del test. Servono un profilo compatibile con il segnaposto per il seriale, QEMU ARM64 e qemu-io. Eseguire i comandi separatamente.
+
+```powershell
+dotnet run --project .\Prove\SerialeIsolato\SerialeIsolato.csproj -c Release --no-build -- --reference
+dotnet run --project .\Prove\SerialeIsolato\SerialeIsolato.csproj -c Release --no-build -- --custom "$cartellaProva"
+dotnet run --project .\Prove\SerialeIsolato\SerialeIsolato.csproj -c Release --no-build -- --custom-b "$cartellaProva"
+dotnet run --project .\Prove\SerialeIsolato\SerialeIsolato.csproj -c Release --no-build -- --custom-clock "$cartellaProva"
+```
+
+Con `--custom-clock` si usa un nuovo disco e il secondo MAC. Dopo il seriale, il test legge `Local_Time` (57) ogni cinque secondi. Confronta la prima risposta con UTC e ora locale del PC, sceglie il riferimento più vicino e lo mantiene fisso. Richiede almeno 12 campioni entro tre secondi di scarto, con l’ultima risposta ad almeno otto minuti dall’avvio. Il timeout di questa prova è 600 secondi. Il test rileva salti dell’ora ma non certifica il fuso impostato né la sincronizzazione con un Time Manager esterno.
+
+| Prova | MAC iniziale | Seriale atteso |
+|---|---|---|
+| PXC di riferimento e PXG3 nuovo | `02:50:8A:7D:41:3B` | `208A7D413B` |
+| Secondo avvio dello stesso PXG3 con MAC diverso | `02:62:AF:37:49:BD` al riavvio | `208A7D413B` |
+| PXG3 su altro disco nuovo con `--custom-b` | `02:62:AF:37:49:BD` | `20AF3749BD` |
+
+Il test usa solo MAC locali di prova. Il formato osservato sulle PXC virtuali non descrive i numeri di serie dei dispositivi fisici.
 
 ## Perimetro e ripristino
 
@@ -36,6 +55,6 @@ Senza una delle tre opzioni la prova termina prima di avviare QEMU.
 
 | Codice di uscita | Esito |
 |---|---|
-| 0 | Seriali letti per tutti gli avvii richiesti e pulizia conclusa |
+| 0 | Seriali conformi per tutti gli avvii richiesti e pulizia conclusa |
 | 1 | Prova incompleta, timeout o errore di pulizia |
 | 2 | Argomento di avvio mancante o diverso |

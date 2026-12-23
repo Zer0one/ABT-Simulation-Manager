@@ -67,7 +67,8 @@ internal sealed class Gui : IDisposable
     {
         var req=ctx.Request;
         var cancel=ctx.RequestAborted;
-        bool upload=req.Path=="/project"||req.Path=="/runtime";
+        bool pack=req.Path=="/api/deployUnofficial"||req.Path=="/api/exportUnofficial";
+        bool upload=req.Path=="/project"||req.Path=="/runtime"||pack;
         bool transfer=StationHttp.Matches(req.Path.Value);
         if(!transfer&&!upload&&req.Path!="/api")return new(false,null,"Percorso non disponibile.",404);
         var cmd=transfer?await StationHttp.Read(req,cancel):
@@ -82,8 +83,17 @@ internal sealed class Gui : IDisposable
             : new(false,null,"Attendere la fine dei comandi AS prima di cambiare Helper.",409);
         if(cmd.Op is "lanInfo" or "lanSet")return access.Execute(cmd);
         if(upload){
-            if(req.Path=="/runtime"&&!link.IsLocal)return LocalOnly();
+            if(req.Path!="/project"&&!link.IsLocal)return LocalOnly();
+            if(pack){
+                lease.Forward(true);
+                if(req.Path=="/api/exportUnofficial")return await ExportUnofficial(ctx);
+            }
             return await Upload(ctx,req.Path=="/project");
+        }
+        if(cmd.Op=="removeUnofficial"){
+            if(!link.IsLocal)return LocalOnly();
+            lease.Forward(true);
+            return await Send(new(cmd.Op));
         }
         if(cmd.Op is "qemuInstall" or "qemuRemove"){
             if(!link.IsLocal)return LocalOnly();
@@ -153,14 +163,20 @@ internal sealed class Gui : IDisposable
                !obj.TryGetProperty("projectId",out var field))throw new OperatorError("Inventario dell’Helper non valido.");
             string? returned=field.GetString();
             Local.Require(returned==id||mirrored&&returned==SimulationProject.Unavailable,"Inventario di un altro progetto.");
-            if(project!=null)Local.Require(obj.GetProperty("stations").EnumerateArray().Select(s=>s.GetProperty("id").GetString())
-                .SequenceEqual(project.Stations.Select(s=>s.Id)),"Elenco AS diverso dal progetto selezionato.");
+            if(project!=null){
+                var extra=obj.TryGetProperty("unofficialModels",out var list)
+                    ? list.EnumerateArray().Select(x=>x.GetString()).ToArray() : [];
+                var visible=project.Stations.Where(s=>!UnofficialPack.IsCustom(s.Model) ||
+                    extra.Contains(s.Model,StringComparer.OrdinalIgnoreCase));
+                Local.Require(obj.GetProperty("stations").EnumerateArray().Select(s=>s.GetProperty("id").GetString())
+                    .SequenceEqual(visible.Select(s=>s.Id)),"Elenco AS diverso dal progetto selezionato.");
+            }
             inventory=obj;
         }else{
             inventory=new {
                 projectId=mirrored?SimulationProject.Unavailable:id,helperError=reply.Error??"Helper non raggiungibile.",
                 hasSessions=id==SimulationProject.Sessions,remoteProject=(object?)null,
-                stations=project?.Stations.Select(s=>new {s.Id,s.Code,s.Model,s.Ip,s.Instance,s.Description,
+                stations=project?.Stations.Where(s=>!UnofficialPack.IsCustom(s.Model)).Select(s=>new {s.Id,s.Code,s.Model,s.Ip,s.Instance,s.Description,
                     mac=SimulationProject.VmMac(project.StationKey(s)).ToUpperInvariant(),state="unknown",
                     reason="Helper non raggiungibile",bacnet="off",mode="unknown"}).ToArray()??[],
                 taps=Array.Empty<object>(),models=Array.Empty<object>(),storage=(object?)null,network=(object?)null,image=(object?)null
@@ -187,12 +203,28 @@ internal sealed class Gui : IDisposable
                 "Spazio insufficiente per l’importazione.");
             await using(var temp=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,true))
                 await req.Body.CopyToAsync(temp,ctx.RequestAborted);
-            if(!project)return await Send(new("runtime",Value:id));
+            if(!project)return await Send(new(req.Path=="/api/deployUnofficial"?"deployUnofficial":"runtime",Value:id));
             var next=ProjectStore.Read(path,name);
             Local.Require(JsonSerializer.SerializeToUtf8Bytes(next,Local.Json).Length<Program.ApiLimit-4096,"Progetto troppo grande per l’Helper.");
             PrivateSettings.Save(ProjectFile,next);
             selected=next;
             return new(true,new {next.Id,next.Name});
+        }finally{File.Delete(path);}
+    }
+
+    async Task<Answer> ExportUnofficial(HttpContext ctx)
+    {
+        var id=Guid.NewGuid().ToString("N");
+        var path=Path.Combine(Program.Inbox,id+".abtruntime");
+        try {
+            var answer=await Send(new("exportUnofficial",Value:id));
+            if(!answer.Ok)return answer;
+            await using var zip=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
+            ctx.Response.ContentType="application/octet-stream";
+            ctx.Response.ContentLength=zip.Length;
+            ctx.Response.Headers.ContentDisposition="attachment; filename=\"Unofficial.abtruntime\"";
+            await zip.CopyToAsync(ctx.Response.Body,ctx.RequestAborted);
+            return answer;
         }finally{File.Delete(path);}
     }
 

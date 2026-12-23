@@ -24,7 +24,7 @@
   const accessClient = get('access-client');
   const manualCode = get('access-code');
   const localKeyNote = get('key-scope').textContent;
-  const runtimeOps = new Set(['exportRuntime', 'deployRuntime']);
+  const runtimeOps = new Set(['exportRuntime', 'deployRuntime', ...unofficialPack.ops]);
   const defaultPort = 47890;
   const feedback = get('message');
   const dialog = get('confirmation');
@@ -218,6 +218,7 @@
     get('refresh').disabled = busy || !authorized;
     lanControls();
     helperControls();
+    unofficialPack.controls(get, data, local());
     document.querySelectorAll('main [data-op], [data-pin], #key-list input').forEach(item => {
       // Un inventario temporaneamente occupato non cancella la modifica in corso.
       if (item.id === 'asm-key-entry') {
@@ -761,6 +762,7 @@
       if (!updated || !['projects', 'stations', 'taps', 'models'].every(k => Array.isArray(updated[k]))) {
         throw new RequestError(500, 'Inventario non disponibile.');
       }
+      unofficialPack.filter(updated);
       if (command.remember) rememberChoice = null;
       if (data.projectId !== updated.projectId) {
         jobs.cancelQueued();
@@ -1347,7 +1349,8 @@
     const icon = el('span', 'info', 'i');
     icon.setAttribute('aria-hidden', 'true');
     name.append(icon);
-    trigger.append(name, el('span', 'sub', station.model || 'Modello non indicato'));
+    const model = station.model || 'Modello non indicato';
+    trigger.append(name, el('span', 'sub', station.unofficial ? model + ' · Sperimentale' : model));
     const tip = el('div', 'net-tip');
     tip.id = 'network-' + index;
     for (const [label, value, css] of [
@@ -1984,6 +1987,8 @@
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
+    if (command.op === 'removeUnofficial')
+      return local() && !data.unofficialBusy && signature === unofficialPack.signature(data, endpoint);
     if (command.op === 'network') {
       const net = data.network;
       if (!bridgeConfig() || signature !== endpoint.connectionId || command.revision !== net.revision) return false;
@@ -2022,6 +2027,7 @@
   });
 
   function execute(command) {
+    if (unofficialPack.ops.has(command.op)) return unofficialPack.run(command, perform);
     if (command.op === 'network') {
       const change = command.mode === 'bridge';
       return perform(command, change ? 'Cambio del bridge…' : 'Rimozione dell’indirizzo…',
@@ -2136,6 +2142,7 @@
         announce('Salva prima le modifiche alla chiave o riapri la scheda.', 'error');
         return;
       }
+      if (unofficialPack.ops.has(op)) return unofficialPack.request(op, data, endpoint, ask, execute);
       const action = op === 'exportRuntime' ? 'Scegli dove salvare il pacchetto del simulatore…' :
         'Scegli il pacchetto del simulatore da importare…';
       perform({ op }, action);

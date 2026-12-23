@@ -79,7 +79,18 @@ internal static class TapDevices {
     }
     public static void Remove(int n,string guid)=>Devices.TryRemove(n,out _);
 }
+internal static class UnofficialPack {
+    public static bool IsCustom(string model)=>model.Equals("PXG3.W100-2",StringComparison.OrdinalIgnoreCase);
+    static bool installed;
+    public static bool Installed=>installed;
+    public static string[] Models()=>installed?["PXG3.W100-2"]:[];
+    public static void Import(string path){Local.Require(!installed,"Already installed");installed=true;}
+    public static void Export(string path)=>Local.Require(installed,"Missing pack");
+    public static void Remove(){Local.Require(installed,"Missing pack");installed=false;}
+}
 internal static class Firmware {
+    public static bool Arm64=>false;
+    public static bool HasQemuIo=>false;
     public const string BaseHash="test";
     public static string[] Models()=>["PXC7.E400L"];
     public static bool Installed=>true;

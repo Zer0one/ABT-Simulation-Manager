@@ -145,6 +145,14 @@ Su una LAN di simulazione autorizzata puoi usare un solo bridge Linux anche per 
 
 Il servizio `abt-bridge` usa CAP_NET_ADMIN per la gestione del bridge. Le impostazioni persistenti sono in `/var/lib/abt-bridge`. Il servizio `abt-observer` usa CAP_NET_RAW per rilevare gli indirizzi dalle intestazioni sulle TAP delle AS attive. I campioni temporanei sono in `/run/abt-observer`. GUI, Helper e QEMU non ricevono queste capability.
 
+## Unofficial Pack per PXG3.W100-2
+
+Nella GUI del computer che esegue l’Helper, apri **Chiavi Siemens → Unofficial Pack → Importa**. Puoi usare la GUI Linux anche da un browser remoto, mantenendola collegata al suo Helper locale. Scegli il file `.abtruntime` dei modelli aggiuntivi. Servono circa 2,1 GiB liberi nella cartella dati, oltre allo spazio per il caricamento e i dischi personali.
+
+Il profilo sperimentale usa QEMU AArch64 da `qemu-system-arm` e gli strumenti `qemu-img` e `qemu-io` da `qemu-utils`. Il seriale si inizializza sul disco di ogni VM. L’RTC virtuale usa l’ora dell’host all’avvio. La porta Ethernet utilizza la TAP sul bridge scelto nel Manager. Assign e Load restano in ABT Site. Il comportamento di Clear Device dopo operazioni ripetute è ancora in verifica.
+
+**Esporta** nella sezione Unofficial Pack salva solo il pacchetto aggiuntivo. **Rimuovi** richiede le relative VM ferme e conserva i loro dischi. Per riutilizzarli importa la stessa base. Il trasferimento dei singoli PXG3 tramite `.abtsim` non è disponibile. Il simulatore ufficiale resta di sola importazione e i binari QEMU non vengono esportati.
+
 ## Manutenzione
 
 ```bash

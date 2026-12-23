@@ -25,7 +25,13 @@ internal static class Firmware
     static readonly Lazy<Image> Kernel=new(()=>Image.Capture(Local.Kernel));
     public static string BaseHash=>Basis.Value.Hash;
     // Come nella 0.2.1, l'identità di un disco privato include il modello.
-    public static string Fingerprint(string model)=>Local.Hash(BaseHash+"|"+Kernel.Value.Hash+"|"+model);
+    public static string Fingerprint(string model){
+        if(!UnofficialPack.IsCustom(model))return Local.Hash(BaseHash+"|"+Kernel.Value.Hash+"|"+model);
+        var profile=UnofficialPack.Get(model);
+        return Local.Hash(profile.BaseHash+"|"+profile.KernelHash+"|"+profile.Model);
+    }
+    internal static bool Arm64=>File.Exists(Local.Binary("qemu-system-aarch64"))&&File.Exists(Local.Binary("qemu-img"));
+    internal static bool HasQemuIo=>File.Exists(Local.Binary("qemu-io"));
     public static bool Installed=>new[]{Local.BaseDisk,Local.Kernel,Local.Binary("qemu-system-arm"),Local.Binary("qemu-img")}.All(File.Exists);
     public static bool Current=>Installed&&Basis.Value.Matches(Local.BaseDisk)&&Kernel.Value.Matches(Local.Kernel);
     public static string[] Models()=>Current?ModelCatalog.Discover(Local.Siemens,Local.BaseDisk):[];
@@ -50,6 +56,11 @@ internal static class Firmware
         return n;
     }
     public static void CheckSource(string model){
+        if(UnofficialPack.IsCustom(model)){
+            Local.Require(Arm64,"QEMU ARM64 o qemu-img assente.");
+            UnofficialPack.Verify(model);
+            return;
+        }
         Local.Require(Installed,"Immagine o QEMU assente.");
         Local.Require(Current&&Local.FileHash(Local.BaseDisk)==BaseHash&&Local.FileHash(Local.Kernel)==Kernel.Value.Hash,
             "Base o kernel Siemens cambiati. Riavviare l’Helper e verificare la versione.");
@@ -66,10 +77,21 @@ internal static class Firmware
         // Do not open it via qemu-img, which would need a separate credential.
         // Riferimento canonico anche sul PC senza ABT. -u non apre la base.
         // Il guest riceve sempre il vero file in sola lettura tramite backing=parentdisk.
-        foreach(var v in new[]{"create","-q","-f","qcow2","-u","-F","qcow2","-b",Local.LayerReference,layer,VirtualSize().ToString(System.Globalization.CultureInfo.InvariantCulture)})info.ArgumentList.Add(v);
-        using var p=Process.Start(info)??throw new OperatorError("QEMU non ha creato il disco.");
-        if(!p.WaitForExit(15000)){p.Kill();p.WaitForExit();throw new TimeoutException();}
-        Local.Require(p.ExitCode==0&&File.Exists(layer),"Creazione del disco differenziale non riuscita.");
+        var profile=UnofficialPack.IsCustom(model)?UnofficialPack.Get(model):null;
+        var size=profile==null?VirtualSize():ExtraGuest.Size;
+        var target=profile==null?layer:layer+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try {
+            foreach(var v in new[]{"create","-q","-f","qcow2","-u","-F",profile==null?"qcow2":"raw","-b",profile?.BaseDisk??Local.LayerReference,target,size.ToString(System.Globalization.CultureInfo.InvariantCulture)})info.ArgumentList.Add(v);
+            using var p=Process.Start(info)??throw new OperatorError("QEMU non ha creato il disco.");
+            if(!p.WaitForExit(15000)){p.Kill();p.WaitForExit();throw new TimeoutException();}
+            Local.Require(p.ExitCode==0&&File.Exists(target),"Creazione del disco differenziale non riuscita.");
+            if(profile!=null){
+                ExtraGuest.InitializeSerial(profile,target,Mac(id));
+                File.Move(target,layer);
+            }
+        } finally {
+            if(profile!=null)File.Delete(target);
+        }
     }
     // Controllo strutturale del solo differenziale. Escludere esplicitamente la
     // base evita di seguire il percorso interno e non richiede la chiave Siemens.
@@ -111,15 +133,18 @@ internal sealed partial class Guest:IDisposable
     public long Started=>process.StartTime.ToUniversalTime().Ticks;
     public Guest(string layer,string mac,string? tap,string model,bool observeBoot=false,int? networkPort=null){
         Local.Require(!observeBoot||tap==null&&networkPort==null,"La prova di avvio richiede una VM senza rete.");
-        Local.Require(Firmware.Current&&ModelCatalog.Matches(Local.Siemens,Local.BaseDisk,model)&&model==model.ToUpperInvariant(),
+        var profile=UnofficialPack.IsCustom(model)?UnofficialPack.Get(model):null;
+        Local.Require(profile!=null||Firmware.Current&&ModelCatalog.Matches(Local.Siemens,Local.BaseDisk,model)&&model==model.ToUpperInvariant(),
             "Il modello non appartiene alla base selezionata.");
         var pipeName="asm-boot-"+Guid.NewGuid().ToString("N");
         using var pipe=new NamedPipeServerStream(pipeName,PipeDirection.Out,1,PipeTransmissionMode.Byte,
             PipeOptions.Asynchronous|PipeOptions.CurrentUserOnly,4096,4096);
-        var start=new ProcessStartInfo(Local.Binary("qemu-system-arm")){
+        var start=new ProcessStartInfo(Local.Binary(profile==null?"qemu-system-arm":"qemu-system-aarch64")){
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Local.Siemens,
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
         void Args(params string[] args){foreach(var s in args)start.ArgumentList.Add(s);}
+        if(profile!=null)Args(ExtraGuest.Arguments(profile,layer,"stdio"));
+        else{
         Args("-S","-machine","virt-2.8","-cpu","cortex-a15","-m","512M","-nodefaults","-no-user-config",
              "-display","none","-monitor","none","-qmp","stdio");
         if(observeBoot)Args("-chardev","ringbuf,id=bootserial,size=1048576","-serial","chardev:bootserial");
@@ -131,6 +156,7 @@ internal sealed partial class Guest:IDisposable
              "-blockdev","driver=file,node-name=asfile,filename="+Escape(layer),
              "-blockdev","driver=qcow2,node-name=disk0,file=asfile,backing=parentdisk",
              "-device","virtio-blk-device,drive=disk0");
+        }
         if(networkPort is int port){
             Local.Require(tap==null&&port is >0 and <=65535,"Porta dello switch non valida.");
             Args("-netdev","socket,id=net0,connect=127.0.0.1:"+port,"-device","virtio-net-device,netdev=net0,mac="+mac);
@@ -160,6 +186,7 @@ internal sealed partial class Guest:IDisposable
             };
             process.BeginErrorReadLine();
             stdout=process.StandardOutput;stdin=process.StandardInput;stdin.AutoFlush=true;
+            if(profile==null){
             using var timeout=new CancellationTokenSource(20000);
             var connection=pipe.WaitForConnectionAsync(timeout.Token);
             while(!connection.IsCompleted){
@@ -175,6 +202,7 @@ internal sealed partial class Guest:IDisposable
                 Local.Require(key.Length!=0,"Inserire la chiave del simulatore.");
                 pipe.Write(key);pipe.Flush();pipe.WaitForPipeDrain();
             }finally{CryptographicOperations.ZeroMemory(key);pipe.Dispose();}
+            }
             // Il canale si apre subito. La preparazione del disco precede il
             // saluto QMP e deve avere un limite indipendente dalla connessione.
             using var greeting=new CancellationTokenSource(TimeSpan.FromSeconds(StartupTimeouts.QmpSeconds));

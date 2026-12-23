@@ -63,8 +63,9 @@ internal sealed record SimulationProject(string Id,string Name,string Version,Li
             Check(s!=null&&Text(s.Code)&&Text(s.Model,128,true)&&Text(s.Id,68)&&
                 (s.Description==null||Text(s.Description,Projects.MaxDescription))&&
                 Regex.IsMatch(s.Id,@"\ADev_[a-zA-Z0-9_-]{1,64}\z",RegexOptions.IgnoreCase)&&nodes.Add(s.Id)&&
-                !s.Model.StartsWith("PXG",StringComparison.OrdinalIgnoreCase)&&
-                (s.Model.StartsWith("PXC",StringComparison.OrdinalIgnoreCase)||s.Code.StartsWith("AS",StringComparison.OrdinalIgnoreCase))&&
+                (s.Model.Equals("PXG3.W100-2",StringComparison.OrdinalIgnoreCase)||
+                    !s.Model.StartsWith("PXG",StringComparison.OrdinalIgnoreCase)&&
+                    (s.Model.StartsWith("PXC",StringComparison.OrdinalIgnoreCase)||s.Code.StartsWith("AS",StringComparison.OrdinalIgnoreCase)))&&
                 s.Instance is null or (>=0 and <4194303)&&
                 s.UdpPort is null or (>0 and <=65535)&&
                 (s.Ip==null||IPAddress.TryParse(s.Ip,out var ip)&&ip.AddressFamily==System.Net.Sockets.AddressFamily.InterNetwork&&ip.ToString()==s.Ip));

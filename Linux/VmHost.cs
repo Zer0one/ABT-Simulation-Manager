@@ -211,9 +211,9 @@ internal static class VmHost
             if (!Running) {
                 if (cmd.Op is "status" or "stop" or "forceStop") return Stopped;
                 Local.Require(cmd.Op == "start","VM non in esecuzione.");
-                var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap,out var creating);
+                var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap,cmd.Model!,out var creating,out var firmware);
                 machine = Vm.Start(Local.BaseDisk,RuntimeStore.Kernel,disk,cmd.Model!,
-                    SimulationProject.VmMac(cmd.Id!),"ABTSimTAP" + Number(tap),cmd.Key!,creating);
+                    SimulationProject.VmMac(cmd.Id!),"ABTSimTAP" + Number(tap),cmd.Key!,creating,firmware);
                 token = cmd.Token;
                 id = cmd.Id;
             } else {

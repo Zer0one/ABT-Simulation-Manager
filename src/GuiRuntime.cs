@@ -21,9 +21,9 @@ internal static class GuiRuntime
         return result;
     }
 
-    internal static async Task<Answer> Run(bool export,Func<Request,Task<Answer>> local)
+    internal static async Task<Answer> Run(bool export,Func<Request,Task<Answer>> local,bool unofficial=false)
     {
-        if(!export){
+        if(!export&&!unofficial){
             Local.Require(!File.Exists(Path.Combine(Local.OriginalSiemens,"virtualdevice-image.qcow2")),
                 "Sul PC è già presente la base Siemens. L’installazione originale resta invariata.");
         }
@@ -32,16 +32,22 @@ internal static class GuiRuntime
                 ?new SaveFileDialog{FileName=$"Simulatore_ABT_{DateTime.Now:yyyyMMdd_HHmmss}.abtruntime",OverwritePrompt=false}
                 :new OpenFileDialog{CheckFileExists=true,Multiselect=false};
             dlg.Title=export?"Esporta il simulatore in un nuovo file":"Importa il simulatore su questo PC";
+            if(unofficial){
+                dlg.Title=export?"Esporta Unofficial Pack":"Importa Unofficial Pack";
+                if(export)dlg.FileName=$"Unofficial_Pack_{DateTime.Now:yyyyMMdd_HHmmss}.abtruntime";
+            }
             dlg.DefaultExt="abtruntime";dlg.Filter="Simulatore ABT (*.abtruntime)|*.abtruntime";
             dlg.RestoreDirectory=true;dlg.AddExtension=true;
             if(dlg.ShowDialog(owner)!=DialogResult.OK)return null;
-            if(!export && MessageBox.Show(owner,
+            if(!export && MessageBox.Show(owner,unofficial?
+                $"Importare il firmware sperimentale da «{dlg.FileName}»? Procedi solo se conosci la provenienza del pacchetto.":
                 $"Il pacchetto contiene eseguibili. Procedi solo se conosci e ritieni attendibile la provenienza del file.\n\nImportare «{dlg.FileName}» per questo utente?",
                 "Importa simulatore",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,
                 MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return null;
             return dlg.FileName;
         });
         if(file==null)return new(true,new{message="Operazione annullata."});
+        if(unofficial)return await local(new(export?"exportUnofficial":"deployUnofficial",Value:file));
         if(export){
             var result=await local(new("exportRuntime",Value:file));
             return result.Ok?new(true,new{message="Pacchetto esportato."}):result;
