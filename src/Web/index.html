@@ -175,8 +175,20 @@
         <output id="station-count" class="sub" for="station-filter" aria-label="AS visibili su totali"></output>
         <div id="project-controls" role="group" aria-label="Comandi per l’intero progetto" hidden>
           <span id="project-progress" role="status">Progetto</span>
-          <button type="button" class="danger" data-project-op="stopProject" disabled
-                  title="Ferma tutte le VM in esecuzione e in pausa, anche quelle nascoste dal filtro.">Ferma</button>
+          <div id="project-power">
+            <button type="button" id="project-primary" class="danger" data-project-op="stopProject" disabled>Ferma</button>
+            <button type="button" id="project-options" aria-label="Altri comandi di avvio e arresto"
+                    aria-expanded="false" aria-controls="project-menu" disabled>
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor"
+                   stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 4l4 4 4-4"/>
+              </svg>
+            </button>
+            <div id="project-menu" role="group" aria-label="Avvio e arresto del progetto" hidden>
+              <button type="button" data-project-op="startAllProject" disabled>Avvia tutte…</button>
+              <button type="button" id="project-stop" class="danger" disabled hidden>Ferma</button>
+            </div>
+          </div>
           <button type="button" id="project-pause" data-project-op="pauseProject" disabled>Pausa</button>
           <button type="button" data-project-op="restartProject" disabled
                   title="Riavvia tutte le VM in esecuzione, anche quelle nascoste dal filtro. Le altre restano ferme o in pausa.">Riavvia</button>
@@ -331,6 +343,7 @@
       <h2 id="confirm-title"></h2>
       <p class="target" id="confirm-target"></p>
       <p id="confirm-body"></p>
+      <div id="project-selection" role="group" aria-label="AS da avviare" hidden></div>
       <div class="actions">
         <button value="cancel" autofocus>Annulla</button>
         <button id="confirm" value="confirm" class="danger">Conferma</button>

@@ -29,9 +29,14 @@ function stationProfile(station, defaultProfile, enabled) {
 }
 
 // L’Helper sceglie le VM dall’intero progetto. Il filtro resta confinato alla tabella.
-function createProjectControls({ get, inventory, connection, ready, projectLabel, ask, send, refresh, announce, failed }) {
+function createProjectControls({ get, el, inventory, connection, ready, device, projectLabel, ask, send, refresh, announce, failed }) {
   const group = get('project-controls'), pause = get('project-pause'), progress = get('project-progress');
+  const power = get('project-power'), primary = get('project-primary'), stop = get('project-stop');
+  const options = get('project-options'), menu = get('project-menu');
+  const stopTitle = 'Ferma tutte le VM in esecuzione e in pausa, anche quelle nascoste dal filtro.';
   const actions = {
+    startProject: ['canStart', 'Avvio'],
+    startAllProject: ['canStartAll', 'Avvio'],
     stopProject: ['canStop', 'Arresto'],
     pauseProject: ['canPause', 'Pausa'],
     resumeProject: ['canResume', 'Ripresa'],
@@ -39,19 +44,55 @@ function createProjectControls({ get, inventory, connection, ready, projectLabel
   };
   const sending = new Set();
   const scope = () => JSON.stringify([connection(), inventory().projectId]);
+  const starts = op => op === 'startProject' || op === 'startAllProject';
+  const revision = (control, op) => starts(op) ? control.startRevision : control.revision;
   let lastScope, lastJob, wasRunning;
 
   function allowed(op) {
     const control = inventory().projectControl;
-    return ready() && !sending.has(scope()) && control?.revision && !control.operation &&
+    return ready() && !sending.has(scope()) && control && revision(control, op) && !control.operation &&
       Object.hasOwn(actions, op) && control[actions[op][0]] === true;
   }
+
+  function showMenu(open) {
+    menu.hidden = !open;
+    options.setAttribute('aria-expanded', String(open));
+  }
+
+  options.addEventListener('click', () => showMenu(menu.hidden));
+  power.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !menu.hidden) {
+      showMenu(false);
+      options.focus();
+    } else if (event.key === 'ArrowDown' && !options.hidden && !options.disabled) {
+      event.preventDefault();
+      showMenu(true);
+      menu.querySelector('button:enabled')?.focus();
+    }
+  });
+  function dismiss(event) {
+    if (!menu.hidden && !power.contains(event.target)) showMenu(false);
+  }
+  document.addEventListener('pointerdown', dismiss);
+  document.addEventListener('focusin', dismiss);
 
   function update() {
     const control = inventory().projectControl;
     group.hidden = !control;
-    if (!control) return;
+    if (!control) return showMenu(false);
     const active = control.operation;
+    const start = active === 'startProject' || (active !== 'stopProject' && control.stopped > 0);
+    primary.dataset.projectOp = start ? 'startProject' : 'stopProject';
+    primary.textContent = start ? 'Avvia' : 'Ferma';
+    primary.className = start ? 'accent' : 'danger';
+    primary.title = start ? 'Avvia solo le AS fermate dal comando di progetto (' +
+      control.rememberedIds.length + ' di ' + control.stopped + ' avviabili).' : stopTitle;
+    stop.title = stopTitle;
+    stop.hidden = !start || !control.canStop;
+    stop.dataset.projectOp = start ? 'stopProject' : '';
+    options.hidden = !control.startRevision;
+    options.disabled = options.hidden || !ready() || !!active || sending.has(scope());
+    if (options.disabled || lastScope !== scope()) showMenu(false);
     const resume = active === 'resumeProject' || (active !== 'pauseProject' && control.remembered > 0);
     pause.dataset.projectOp = resume ? 'resumeProject' : 'pauseProject';
     pause.textContent = resume ? 'Riprendi' : 'Pausa';
@@ -59,7 +100,8 @@ function createProjectControls({ get, inventory, connection, ready, projectLabel
     pause.title = resume ?
       'Riprende solo le VM ancora sospese dalla pausa di progetto (' + control.remembered + ' memorizzate).' :
       'Sospende tutte le VM in esecuzione, anche quelle nascoste dal filtro. Le VM già in pausa restano escluse.';
-    for (const button of group.querySelectorAll('button')) button.disabled = !allowed(button.dataset.projectOp);
+    for (const button of group.querySelectorAll('[data-project-op]'))
+      button.disabled = button.hidden || !allowed(button.dataset.projectOp);
 
     const text = active ? (actions[active]?.[1] || 'Progetto') + ' ' + control.completed + '/' + control.total : 'Progetto';
     if (progress.textContent !== text) progress.textContent = text;
@@ -73,12 +115,12 @@ function createProjectControls({ get, inventory, connection, ready, projectLabel
 
   function valid(command, signature) {
     return signature === scope() && command.projectId === inventory().projectId &&
-      allowed(command.op) && command.revision === inventory().projectControl.revision;
+      allowed(command.op) && command.revision === revision(inventory().projectControl, command.op);
   }
 
   async function run(command) {
     const key = scope();
-    if (!valid(command, key)) return;
+    if (!valid(command, key) || (command.op === 'startAllProject' && !command.stationIds?.length)) return;
     sending.add(key);
     update();
     try {
@@ -92,12 +134,75 @@ function createProjectControls({ get, inventory, connection, ready, projectLabel
     }
   }
 
+  function targets(op) {
+    const { stations, projectControl } = inventory();
+    const ids = op === 'startAllProject' ? projectControl.startableIds : projectControl.rememberedIds;
+    const wanted = new Set(ids);
+    const rows = stations.filter(station => wanted.has(station.id));
+    return rows.length === wanted.size ? rows : [];
+  }
+
+  // La selezione vive solo nella conferma. Un aggiornamento dello stato non deve ripristinare le spunte.
+  function prepareConfirmation(command) {
+    const list = get('project-selection'), confirm = get('confirm'), body = get('confirm-body');
+    list.replaceChildren();
+    list.onchange = null;
+    list.hidden = !starts(command.op);
+    if (list.hidden) return;
+    const all = command.op === 'startAllProject';
+    const description = body.textContent;
+    const rows = targets(command.op).map(station => {
+      const row = el(all ? 'label' : 'div'), text = el('span');
+      const checkbox = all ? el('input') : null;
+      if (checkbox) {
+        checkbox.type = 'checkbox';
+        checkbox.checked = true;
+        checkbox.value = station.id;
+        row.append(checkbox);
+      }
+      text.append(el('strong', '', station.code), station.description ? ' · ' + station.description : '');
+      if (station.mode === 'npcap') text.append(el('span', 'sub', ['Npcap', station.ip && 'IP di progetto ' + station.ip,
+        station.instance != null && 'Device Instance ' + station.instance, station.mac].filter(Boolean).join(' · ')));
+      row.append(text);
+      list.append(row);
+      return { station, checkbox };
+    });
+    function select() {
+      const selected = rows.filter(row => !row.checkbox || row.checkbox.checked).map(row => row.station);
+      if (all) command.stationIds = selected.map(station => station.id);
+      const npcap = selected.some(station => station.mode === 'npcap');
+      if (npcap) command.force = true;
+      else delete command.force;
+      body.textContent = description + (npcap ? ' Npcap userà l’interfaccia «' + device().name +
+        '». Verifica che la rete sia isolata e che IP, MAC e Device Instance siano univoci.' : '');
+      confirm.className = 'accent';
+      confirm.textContent = (npcap ? 'Avvia con Npcap' : 'Avvia') + ' (' + selected.length + ')';
+      confirm.disabled = !ready() || !selected.length;
+    }
+    list.onchange = select;
+    select();
+  }
+
   group.addEventListener('click', event => {
     const op = event.target.closest('button')?.dataset.projectOp;
     if (!allowed(op)) return;
+    if (menu.contains(event.target)) options.focus();
+    showMenu(false);
     const data = inventory();
-    const command = { op, projectId: data.projectId, revision: data.projectControl.revision };
+    const command = { op, projectId: data.projectId, revision: revision(data.projectControl, op) };
     if (op === 'pauseProject' || op === 'resumeProject') return run(command);
+    if (starts(op)) {
+      const rows = targets(op);
+      if (!rows.length) return announce('Elenco delle AS cambiato. Aggiorna il progetto.', 'error');
+      const npcap = rows.some(station => station.mode === 'npcap');
+      if (npcap && (!device()?.up || data.network.issue))
+        return announce(data.network?.issue || 'Verifica l’interfaccia Npcap prima di avviare le AS.', 'error');
+      const all = op === 'startAllProject';
+      if (!all && !npcap) return run(command);
+      return ask(command, projectLabel(), all ? 'Avvia tutte le AS' : 'Avviare le AS fermate dal progetto?',
+        all ? 'L’elenco include tutte le AS avviabili, anche quelle nascoste dal filtro. Deseleziona quelle da lasciare ferme.' :
+          'Verranno avviate solo le AS fermate dal comando di progetto.', 'Avvia', scope());
+    }
     const stop = op === 'stopProject';
     const target = stop ? 'Tutte le VM in esecuzione e in pausa verranno fermate.' :
       'Verranno riavviate solo le VM in esecuzione. Le VM già in pausa resteranno sospese.';
@@ -106,7 +211,7 @@ function createProjectControls({ get, inventory, connection, ready, projectLabel
       stop ? 'Ferma' : 'Riavvia', scope());
   });
 
-  return { update, valid, run, handles: op => Object.hasOwn(actions, op) };
+  return { update, valid, run, prepareConfirmation, handles: op => Object.hasOwn(actions, op) };
 }
 
 // Le impostazioni appartengono all’Helper connesso, indipendentemente dal progetto.

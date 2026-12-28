@@ -2,7 +2,7 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.33** e **Linux 0.1.24**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.34** e **Linux 0.1.25**.
 
 ## Comandi di progetto e profili delle AS
 
@@ -10,7 +10,9 @@ Nella pagina **Stazioni**, i comandi accanto al filtro agiscono sull’intero pr
 
 - **Pausa** sospende le VM in esecuzione e memorizza le sessioni sospese. Le AS che erano già in pausa restano escluse.
 - **Riprendi** invia il comando a tutte le sessioni memorizzate senza una scansione preliminare. L’AS ferma resta ferma e quella già in esecuzione continua senza errori. Se la spegni e la riavvii, la nuova sessione resta esclusa. Se la riprendi e la rimetti in pausa nella stessa sessione, il comando collettivo la riprende. L’Helper svuota l’elenco anche se una AS non risponde e segnala le AS da verificare singolarmente.
-- **Ferma** chiude le VM in esecuzione e in pausa. Non forza la chiusura in caso di errore.
+- **Ferma** chiude le VM in esecuzione e in pausa. L’Helper ricorda per ogni progetto solo le AS che il comando ha effettivamente fermato. L’elenco si perde al riavvio dell’Helper.
+- **Avvia** riaccende le AS dell’ultimo **Ferma** ancora ferme e avviabili. Se una AS era in pausa prima dell’arresto, riparte in esecuzione. Le AS avviate manualmente o in pausa al momento del comando restano come sono. In caso di errore puoi riprovare con **Avvia**.
+- Per includere anche le AS che erano già ferme, apri la freccia accanto al pulsante e scegli **Avvia tutte**. La conferma preseleziona tutte le AS avviabili del progetto. Togli la spunta a quelle da escludere. Entrambe le modalità di avvio rispettano l’intervallo configurato sull’Helper.
 - **Riavvia** esegue il reset delle sole VM in esecuzione, con l’intervallo tra gli avvii dell’Helper. Le AS ferme o in pausa restano come sono.
 
 La pausa mantiene impegnate la RAM e le interfacce di rete. Puoi cambiare progetto o chiudere la GUI. L’elenco resta in memoria fino al riavvio dell’Helper. Dopo il solo riavvio dell’Helper le VM sospese si possono riprendere singolarmente. Dopo il riavvio dell’host le VM in pausa restano spente.

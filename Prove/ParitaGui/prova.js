@@ -34,7 +34,12 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   if (projectTests && !legacy) {
     inventory.pxcProfile = 'siemens';
     inventory.projectControl = {canPause:true,canStop:true,canResume:false,canRestart:true,
+      canStart:false,canStartAll:true,startRevision:'s-1',stopped:0,rememberedIds:[],startableIds:['a','b'],
       revision:'p-1',remembered:0,operation:null,completed:0,total:0,failed:0,skipped:0,jobId:null};
+    if (!linux) {
+      Object.assign(network,{deviceId:'qa',deviceName:'Ethernet QA',devices:[{id:'qa',name:'Ethernet QA',up:true}]});
+      inventory.stations[2].mode = 'npcap';
+    }
     inventory.unofficialModels = ['PXG3.W100-2'];
     Object.assign(station,{model:'PXC7.E400L',description:'Ventilazione',profileMode:'default',profile:'siemens',canChangeProfile:true});
     Object.assign(inventory.stations[1],{model:'PXG3.W100-2',profileMode:'pxg3',profile:'pxg3',canChangeProfile:false});
@@ -104,6 +109,20 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     if (projectTests && cmd.op === 'resumeProject')
       Object.assign(inventory.projectControl,{operation:null,jobId:'resume-2',message:'Ripresa completata.',
         remembered:0,canResume:false,canPause:true,canRestart:true});
+    if (projectTests && cmd.op === 'stopProject') {
+      Object.assign(inventory.stations[2],{state:'stopped',canStart:true});
+      Object.assign(inventory.projectControl,{startRevision:'s-2',stopped:1,rememberedIds:['c'],canStart:true,
+        startableIds:['a','b','c'],canStop:false,canPause:false,canRestart:false});
+    }
+    if (projectTests && cmd.op === 'startProject') {
+      Object.assign(inventory.stations[1],{state:'stopped',canStart:true});
+      if (!linux) inventory.stations[forceRemote ? 0 : 1].mode = 'npcap';
+      Object.assign(inventory.stations[2],{state:'running',canStart:false});
+      Object.assign(inventory.projectControl,{startRevision:'s-4',stopped:0,rememberedIds:[],canStart:false,
+        startableIds:['a','b'],canStop:true,canPause:true,canRestart:true});
+    }
+    if (projectTests && cmd.op === 'startAllProject')
+      Object.assign(inventory.projectControl,{operation:cmd.op,jobId:'start-1',completed:1,total:cmd.stationIds.length});
     if (cmd.op === 'autoStartSet') {
       if (rejectAutoStart) return route.fulfill({status:409,json:{ok:false,error:'Salvataggio non riuscito'}});
       if (cmd.mode === 'delay') {
@@ -305,6 +324,15 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
               'body, main, .view-tools, #station-filter-tools, #project-controls, #station-table .row, .commands button'
             )].filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.id||el.className||el.tagName));
             assert.deepEqual(clipped,[],gui+' overflow '+width+' '+clipped);
+            if (width === 320) {
+              await get('#project-options').click();
+              const popup = await get('#project-menu').boundingBox();
+              assert.ok(popup.x >= 0 && popup.x + popup.width <= width);
+              await get('[data-project-op=startAllProject]').click();
+              assert.equal(await get('#project-selection input:checked').count(),2);
+              assert.ok(await get('#confirmation').evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+              await page.keyboard.press('Escape');
+            }
           }
           await page.setViewportSize(previous);
         }
@@ -343,6 +371,81 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
           const {cmd} = await confirmAndVerify(name);
           assert.deepEqual(cmd,{op:name,projectId:'p',revision:'p-3',connectionId:endpoint.connectionId});
         }
+
+        const primary = get('#project-primary'), options = get('#project-options');
+        const all = get('[data-project-op=startAllProject]'), list = get('#project-selection');
+        const checks = list.locator('input:checked');
+        const before = sent.length;
+        await get('#project-primary:enabled').filter({hasText:'Avvia'}).waitFor();
+        await options.press('ArrowDown');
+        assert.ok(await all.evaluate(button => button === document.activeElement));
+        assert.ok(await get('#project-stop').isHidden());
+        await page.keyboard.press('Escape');
+        assert.equal(await options.getAttribute('aria-expanded'),'false');
+        assert.ok(await options.evaluate(button => button === document.activeElement));
+        await options.click();
+        await all.click();
+        assert.match(await get('#confirm-body').innerText(),/nascoste dal filtro/);
+        assert.match(await get('#confirm-target').innerText(),/Progetto prova/);
+        assert.equal(await get('[data-station]').count(),1);
+        assert.equal(await checks.count(),3);
+        assert.match(await list.innerText(),/AS-QA.*Ventilazione/);
+        assert.match(await list.innerText(),/AS-ALT/);
+        assert.match(await list.innerText(),/AS-QA-VM/);
+        if (!linux) {
+          assert.match(await get('#confirm-body').innerText(),/Npcap.*Ethernet QA.*isolata/);
+          assert.match(await list.innerText(),/192\.0\.2\.20.*71003/);
+        }
+        await list.locator('input[value=c]').uncheck();
+        assert.doesNotMatch(await get('#confirm-body').innerText(),/Npcap/);
+        await list.locator('input[value=b]').uncheck();
+        await list.locator('input[value=a]').uncheck();
+        assert.ok(await confirm.isDisabled());
+        // Cambia solo la revisione di avvio. Il dialogo deve chiudersi senza inviare il comando.
+        await list.locator('input[value=b]').check();
+        ctl.startRevision = 's-3';
+        Object.assign(inventory.stations[1],{state:'running',canStart:false});
+        Object.assign(ctl,{canStop:true,startableIds:['a','c']});
+        await get('#confirmation').waitFor({state:'hidden',timeout:8500});
+        assert.equal(sent.length,before);
+
+        await options.click();
+        await get('#project-stop').click();
+        assert.equal(await confirm.innerText(),'Ferma');
+        assert.ok(await list.isHidden());
+        await page.keyboard.press('Escape');
+        assert.equal(sent.length,before);
+
+        await options.click();
+        await all.click();
+        assert.equal(await checks.count(),2);
+        await list.locator('input[value=c]').uncheck();
+        await page.keyboard.press('Escape');
+        assert.equal(sent.length,before);
+        const expected = {op:'startProject',projectId:'p',revision:'s-3',connectionId:endpoint.connectionId};
+        if (linux) assert.deepEqual(await click(primary,'startProject'),expected);
+        else {
+          await primary.click();
+          assert.match(await get('#confirm-body').innerText(),/Npcap.*Ethernet QA/);
+          assert.match(await list.innerText(),/AS-QA-VM/);
+          assert.doesNotMatch(await list.innerText(),/Ventilazione|AS-ALT/);
+          assert.equal(await checks.count(),0);
+          assert.deepEqual((await confirmAndVerify('startProject')).cmd,{...expected,force:true});
+        }
+
+        await get('#project-primary:enabled').filter({hasText:'Ferma'}).waitFor();
+        await options.click();
+        await all.click();
+        assert.equal(await checks.count(),2);
+        assert.doesNotMatch(await list.innerText(),/AS-QA-VM/);
+        await list.locator('input[value=a]').uncheck();
+        const npcap = !linux && !forceRemote;
+        assert.equal((await get('#confirm-body').innerText()).includes('Npcap'),npcap);
+        assert.deepEqual((await confirmAndVerify('startAllProject')).cmd,
+          {op:'startAllProject',projectId:'p',revision:'s-4',stationIds:['b'],connectionId:endpoint.connectionId,
+            ...(npcap ? {force:true} : {})});
+        await get('#project-progress').filter({hasText:'Avvio 1/1'}).waitFor();
+        assert.equal(await get('#project-controls button:enabled').count(),0);
       }
       assert.deepEqual(errors,[]);
       console.log('OK progetti',gui,helper,legacy ? 'legacy' : forceRemote ? 'remote' : lan ? 'LAN' : 'standard');

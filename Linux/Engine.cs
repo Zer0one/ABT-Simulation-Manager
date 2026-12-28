@@ -370,7 +370,8 @@ internal sealed partial class Engine : IDisposable
             RefreshBridge();
             Local.Require(revision==Revision(id,station,"stopped"),"Stato della AS cambiato. Aggiornare la vista.");
             var taps=Inventory();
-            if(Reason(project,station,id,taps) is string why)throw new OperatorError(why);
+            // StartStation ha già convalidato il profilo PXC prima della prenotazione.
+            if(Reason(project,station,id,taps,pxcAvailable:true) is string why)throw new OperatorError(why);
             string mac=SimulationProject.VmMac(id);
             Local.Require(!active.Keys.Any(x=>SimulationProject.VmMac(x)==mac),"MAC già in uso.");
             try { return AcquireTap(taps,pin); }
@@ -411,7 +412,7 @@ internal sealed partial class Engine : IDisposable
         packWrite!="PXC" && UnofficialPack.Affects("PXC",station.Model) &&
         (slot?.Firmware==null || string.Equals(slot.Model,station.Model,StringComparison.OrdinalIgnoreCase));
 
-    string? Reason(SimulationProject? project, Station station, string id, Tap[] taps)
+    string? Reason(SimulationProject? project, Station station, string id, Tap[] taps, bool pxcAvailable)
     {
         if (active.TryGetValue(id, out var vm)) return taps.Single(t=>t.Number==vm.Tap).Reason;
         if (project?.Id == SimulationProject.Sessions) return "Solo rimozione della riserva";
@@ -428,6 +429,8 @@ internal sealed partial class Engine : IDisposable
             if (!models.Contains(station.Model, StringComparer.OrdinalIgnoreCase)) return "Modello non disponibile.";
         }
         var slot = slots.GetValueOrDefault(id);
+        if(!pxcAvailable && Profile(station.Model,slot)=="pxc")
+            return "Profilo PXC non disponibile. Verificare l’Unofficial Pack.";
         if (extra && slot?.Firmware == null && !File.Exists("/usr/bin/qemu-io"))
             return "Per creare il disco PXG3 occorre qemu-io. Installare qemu-utils.";
         if (slot?.Firmware != null && (slot.Firmware != identity ||
@@ -468,15 +471,12 @@ internal sealed partial class Engine : IDisposable
             var slot = slots.GetValueOrDefault(id);
             var operation=operations.GetValueOrDefault(id);
             string state = operation=="start" ? "stopped" : vm?.State ?? "stopped";
-            string? reason = operation==null ? Reason(project,s,id,taps) : null;
+            string? reason = operation==null ? Reason(project,s,id,taps,pxcAvailable) : null;
             bool editable=operation==null && !recovery && vm==null && slot?.Lease==null && !project.Version.StartsWith("5.") && !ChangingPack(id,s.Model);
             bool hasDisk=File.Exists(Disk(id));
             bool unofficial=UnofficialPack.IsCustom(s.Model);
             string profile=Profile(s.Model,slot);
-            if(profile=="pxc" && !pxcAvailable && vm==null && packWrite!="PXC"){
-                profile="siemens";
-                reason="Profilo PXC non disponibile. Verificare l’Unofficial Pack.";
-            }
+            if(profile=="pxc" && !pxcAvailable && vm==null && packWrite!="PXC")profile="siemens";
             bool supported=!unofficial && models.Contains(s.Model,StringComparer.OrdinalIgnoreCase);
             var lamp=bacnet.Read(id,state,slot?.Lease?.Token,
                 vm!=null && taps.Single(t=>t.Number==vm.Tap).Reason==null ? Name(vm.Tap) : null,
@@ -497,6 +497,7 @@ internal sealed partial class Engine : IDisposable
                 canImport=editable && configured && supported && qemuReady && (!hasDisk || slot?.Firmware!=null)
             };
         }).ToArray();
+        var startRevisions=rows.Where(r=>r.canStart).ToDictionary(r=>r.Id,r=>r.revision);
         var image = new {id=imageId, name=Path.GetFileName(RuntimeStore.BaseDisk), available, configured, revision=keyRevision, issue=keyIssue};
         var installed = models.Select(model => new {model, required=true, configured, bootTested=false}).ToArray();
         var storage = new {path=Local.Root, defaultPath=Local.Profile, revision=storageRevision, busy=active.Count != 0 || operations.Count!=0 || packBusy};
@@ -507,7 +508,7 @@ internal sealed partial class Engine : IDisposable
             unofficialModels, unofficialInstalled=UnofficialPack.Installed, unofficialBusy=packBusy || pxgBusy,
             unofficialPacks, pxcProfile,
             pxcBusy, unofficialTransfer=packBusy,
-            projectControl=projectControl.Status(project,s=>ReadProjectVm(project!,s)),
+            projectControl=projectControl.Status(project,s=>ReadProjectVm(project!,s,startRevisions.GetValueOrDefault(s.Id))),
             autoStart=AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
     }
 
@@ -583,7 +584,8 @@ internal sealed partial class Engine : IDisposable
             });
             return null;
         }
-        if(req.Op=="status" && (!bridgeBusy || network.Revision.Length==0))WithBridge(RefreshBridge);
+        if(req.Op is "status" or "startProject" or "startAllProject" && (!bridgeBusy || network.Revision.Length==0))
+            WithBridge(RefreshBridge);
         string? viewId = null;
         if (SimulationProject.IsRemote(req.ProjectId)) {
             Local.Require(!remote && req.Snapshot == null, "Questa vista è disponibile solo nella GUI locale.");
@@ -629,19 +631,42 @@ internal sealed partial class Engine : IDisposable
         else project.Validate(req.ProjectId);
 
         if (req.Op == "status") return Status(project, Inventory(), remote, viewId);
-        if (ProjectControl.Handles(req.Op))
-            return projectControl.Begin(gate,req,project,autoDelaySeconds,
-                s=>ReadProjectVm(project,s),(target,action)=>DispatchStation(
-                    new(action,project.Id,target.Station.Id),null,project,target.Station,target.Session) is not false);
+        if (ProjectControl.Handles(req.Op)) return BeginProject(req,project);
         var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
         return DispatchStation(req,transferPath,project,station);
     }
 
-    ProjectControl.Vm ReadProjectVm(SimulationProject project,Station station)
+    ProjectControl.Vm ReadProjectVm(SimulationProject project,Station station,string? startRevision=null)
     {
         string id=project.StationKey(station,slots.ContainsKey);
+        bool busy=operations.ContainsKey(id)||operations.ContainsKey(project.StationKey(station));
         return new(station,slots.GetValueOrDefault(id)?.Lease?.Token,active.GetValueOrDefault(id)?.State??"stopped",
-            operations.ContainsKey(id)||operations.ContainsKey(project.StationKey(station)));
+            busy,!busy && startRevision!=null,startRevision);
+    }
+
+    object BeginProject(Request req,SimulationProject project)
+    {
+        bool starting=req.Op is "startProject" or "startAllProject";
+        var taps=starting ? Inventory() : null;
+        var extra=starting ? UnofficialPack.Models() : [];
+        bool pxcAvailable=starting && PxcPack.Valid();
+        ProjectControl.Vm Read(Station station)
+        {
+            var vm=ReadProjectVm(project,station);
+            if(!starting || vm.Busy || vm.Session!=null || vm.State!="stopped")return vm;
+            if(UnofficialPack.IsCustom(station.Model) && !extra.Contains(station.Model,StringComparer.OrdinalIgnoreCase))
+                return vm;
+            string id=project.StationKey(station,slots.ContainsKey);
+            if(Reason(project,station,id,taps??Inventory(),pxcAvailable)!=null)return vm;
+            return vm with {CanStart=true,Revision=Revision(id,station,vm.State)};
+        }
+        var result=projectControl.Begin(gate,req,project,autoDelaySeconds,Read,
+            (target,action)=>DispatchStation(new(action,project.Id,target.Station.Id,Revision:target.Revision),
+                null,project,target.Station,target.Session) is not false);
+        // Inventario condiviso solo per la selezione iniziale. Ogni avvio
+        // rivede le prenotazioni e ReserveTap verifica il bridge in esclusiva.
+        taps=null;
+        return result;
     }
 
     object? DispatchStation(Request req,string? transferPath,SimulationProject project,Station station,string? session=null)

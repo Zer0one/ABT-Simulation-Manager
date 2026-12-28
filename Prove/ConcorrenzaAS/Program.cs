@@ -475,7 +475,9 @@ using(var batch=new Manager(testing:true)){
         new("Dev_A","AS900005","PXC7.E400L",900005,"192.0.2.5")]};
     JsonElement Info(SimulationProject p)=>Success(batch.Accept(new("status",p.Id,Snapshot:p)));
     JsonElement Control()=>Info(groupProject).GetProperty("projectControl");
-    Request GroupCommand(string op)=>new(op,groupProject.Id,Revision:Text(Control(),"revision"),Snapshot:groupProject);
+    Request GroupCommand(string op,string[]? ids=null)=>new(op,groupProject.Id,
+        Revision:Text(Control(),op is "startProject" or "startAllProject"?"startRevision":"revision"),
+        Snapshot:groupProject,StationIds:ids);
     string StateAt(int i)=>Text(Info(groupProject).GetProperty("stations")[i],"state")!;
     Request IndividualCommand(SimulationProject p,int i,string op){
         var row=Info(p).GetProperty("stations")[i];
@@ -587,8 +589,30 @@ using(var batch=new Manager(testing:true)){
     Check(allSkipped.GetProperty("skipped").GetInt32()==2&&allSkipped.GetProperty("failed").GetInt32()==0&&
         allSkipped.GetProperty("remembered").GetInt32()==0&&StateAt(0)=="running"&&StateAt(2)=="paused"&&StateAt(3)=="stopped",
         "Project resume with only no-ops failed or reactivated an unrelated paused VM");
+    var stoppedSet=await Group("stopProject");
+    Check(stoppedSet.GetProperty("stopped").GetInt32()==2 && stoppedSet.GetProperty("canStart").GetBoolean() &&
+        stoppedSet.GetProperty("canStartAll").GetBoolean() && stoppedSet.GetProperty("startableIds").GetArrayLength()==4,
+        "Stop set does not include exactly the running and paused VMs");
+    Check(!Info(other).GetProperty("projectControl").GetProperty("canStart").GetBoolean(),"Stop set leaked to another project");
+    var restored=await Group("startProject");
+    Check(restored.GetProperty("failed").GetInt32()==0 && !restored.GetProperty("canStart").GetBoolean() &&
+        StateAt(0)=="running" && StateAt(1)=="stopped" && StateAt(2)=="running" && StateAt(3)=="stopped",
+        "Did not restore only VMs stopped by the last project stop");
+    var selection=new[]{groupProject.Stations[1].Id};
+    var beforePin=GroupCommand("startAllProject",selection);
+    Success(batch.Accept(IndividualCommand(groupProject,1,"pin") with{Mode="npcap"}));
+    Check(!batch.AcceptRemote(beforePin with{Force=true}).Ok,"Changed network accepted with a stale selection");
+    var unconfirmed=batch.AcceptRemote(GroupCommand("startAllProject",selection));
+    if(unconfirmed.Ok)Check((await WaitForGroup()).GetProperty("failed").GetInt32()==1,"Unconfirmed Npcap start not reported");
+    Check(StateAt(1)=="stopped","Started Npcap without confirmation");
+    Success(batch.AcceptRemote(GroupCommand("startAllProject",selection) with{Force=true}));
+    var started=await WaitForGroup();
+    Check(started.GetProperty("total").GetInt32()==1 && started.GetProperty("failed").GetInt32()==0 &&
+        StateAt(1)=="running" && StateAt(3)=="stopped" &&
+        started.GetProperty("startableIds").Deserialize<string[]>()!.SequenceEqual([groupProject.Stations[3].Id]),
+        "Remote selection did not respect Npcap confirmation or changed unselected VM");
     await Group("stopProject");
     Check(Text(Info(other).GetProperty("stations")[0],"state")=="running","Changed another project");
     Individual(other,0,"stop");
 }
-Console.WriteLine("OK - Project commands, pause membership, session reuse, concurrency, failures and isolation.");
+Console.WriteLine("OK - Project stop/start, Npcap selection, pause membership, session reuse, concurrency, failures and isolation.");

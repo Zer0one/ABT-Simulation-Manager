@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace AbtSim;
 
 internal sealed record Request(string Op,string? ProjectId=null,string? StationId=null,int? Number=null,string? ImageId=null,string? Value=null,string? Revision=null,bool Force=false,bool Remember=false,string? Mode=null,string? DeviceId=null,
-    string? ConnectionId=null,int Protocol=0,SimulationProject? Snapshot=null,string? User=null);
+    string? ConnectionId=null,int Protocol=0,SimulationProject? Snapshot=null,string? User=null,string[]? StationIds=null);
 internal sealed record Answer(bool Ok,object? Data=null,string? Error=null,int Status=200);
 internal sealed record TapRow(int Number,string Name,string Status,string? Reason,string? Owner,string? Project,bool Fixed,string Revision);
 internal sealed partial class Manager:IDisposable
@@ -151,8 +151,8 @@ internal sealed partial class Manager:IDisposable
     }
     static string Alias(int n)=>"ABTSimTAP"+n.ToString("D2");
     bool Held(int n)=>changingTaps.Contains(n)||pending.Values.Any(p=>p.Tap==n)||store.Slots.Values.Any(x=>x.Pin==n||x.Active?.Tap==n);
-    List<TapRow> Inventory(){
-        Reconcile();
+    List<TapRow> Inventory(bool reconcile=true){
+        if(reconcile)Reconcile();
         var taps=TapDevices.Scan().ToDictionary(x=>x.Number);
         var all=taps.Keys.Concat(store.Slots.Values.SelectMany(x=>new[]{x.Pin,x.Active?.Tap}).OfType<int>())
             .Concat(changingTaps).Concat(pending.Values.Select(p=>p.Tap).OfType<int>()).Distinct().Order();
@@ -180,7 +180,7 @@ internal sealed partial class Manager:IDisposable
             result.Add(new(n,device?.Name??Alias(n),state,why,slot?.Code,slot?.Project,slot?.Pin==n,TapRevision(device)));
         }
         Volatile.Write(ref tip,$"AS in esecuzione {current.Values.Count(x=>x=="running")} · In pausa {current.Values.Count(x=>x=="paused")}\nTAP disponibili {result.Count(t=>t.Status=="free")}");
-        Interlocked.Exchange(ref lastScan,Environment.TickCount64);
+        if(reconcile)Interlocked.Exchange(ref lastScan,Environment.TickCount64);
         return result;
     }
     internal void Refresh(){
@@ -219,6 +219,17 @@ internal sealed partial class Manager:IDisposable
             return tap.Reason??"TAP indisponibile";
         return null;
     }
+    // La riga della GUI e l'avvio di progetto usano gli stessi controlli.
+    sealed record StartOptions(HashSet<string> Installed,string[] Extra,bool Ready,bool PxcValid,NetworkOptions Network){
+        internal bool Supports(string model)=>Installed.Contains(model)||Extra.Contains(model);
+    }
+    static bool HasDisk(string id,Slot? slot)=>slot?.Generation is string g && File.Exists(Firmware.Layer(id,g,slot.DiskRoot));
+    string? StartReason(SimulationProject project,string model,Slot? slot,List<TapRow> taps,StartOptions options,bool hasDisk){
+        if(slot?.Generation!=null&&!hasDisk)return "Disco locale assente";
+        if(project.Version.StartsWith("5."))return "Versione precedente. Convertire in ABT Site.";
+        return Reason(model,slot,taps,options.Supports(model),options.Ready,options.PxcValid)
+            ??(NetworkOptions.UsesNpcap(store,slot)?options.Network.Issue:null);
+    }
     // Prima di Assign l'IPv4 può essere diverso da quello di progetto. Npcap
     // lo ricava dai frame della porta QEMU, la TAP dalla cache del relativo MAC.
     internal static string? ObservedIp(string state,Session? vm,TapRow? tap,string mac,Func<string,string,string?> readTap){
@@ -237,6 +248,7 @@ internal sealed partial class Manager:IDisposable
         string pxcProfile=DefaultProfile;
         var unofficialPacks=UnofficialPack.Inventory(PackInUse("PXC",onlyUsers:true),pxgBusy);
         bool pxcValid=unofficialPacks.Any(pack=>pack.Family=="PXC"&&pack.Valid);
+        var startOptions=new StartOptions(installed,unofficialModels,ready,pxcValid,network);
         bool unofficialBusy=pxgBusy||packTransfer;
         var models=installed.Concat(stations.Select(a=>a.Model.ToUpperInvariant())).Where(m=>!string.IsNullOrWhiteSpace(m)&&!UnofficialPack.IsCustom(m))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
@@ -248,8 +260,9 @@ internal sealed partial class Manager:IDisposable
             var operation=pending.GetValueOrDefault(id);
             var state=current.GetValueOrDefault(id,"stopped");
             var model=a.Model.ToUpperInvariant();
-            bool supported=installed.Contains(model)||unofficialModels.Contains(model);
-            string? reason=state=="unknown"?"Processo da verificare":Reason(model,slot,taps,supported,ready,pxcValid);
+            bool supported=startOptions.Supports(model);
+            bool hasDisk=HasDisk(id,slot);
+            string? reason=state=="unknown"?"Processo da verificare":null;
             bool npc=NetworkOptions.UsesNpcap(store,slot);
             string? link=null;
             var tap=slot?.Active?.Tap is int number?taps.FirstOrDefault(t=>t.Number==number):null;
@@ -259,10 +272,8 @@ internal sealed partial class Manager:IDisposable
                     link=nic?.Name??active.NetworkName;
                     reason??=active.LinkIssue??(nic?.Up==true?null:"Interfaccia Npcap non disponibile.");
                 }else if(active.Tap is int n)link=tap?.Name??Alias(n);
-            }else if(npc)reason??=network.Issue;
-            if(slot?.Active==null&&p?.Version.StartsWith("5.")==true)reason="Versione precedente. Convertire in ABT Site.";
-            bool hasDisk=slot?.Generation is string g && File.Exists(Firmware.Layer(id,g,slot.DiskRoot));
-            if(slot?.Generation!=null&&!hasDisk)reason="Disco locale assente";
+                if(slot.Generation!=null&&!hasDisk)reason="Disco locale assente";
+            }else reason=StartReason(p!,model,slot,taps,startOptions,hasDisk);
             if(tap is {Status:"blocked" or "missing"} problem)
                 reason=problem.Reason??"Verificare la TAP della sessione";
             var recovery=p==Recovery;
@@ -293,6 +304,7 @@ internal sealed partial class Manager:IDisposable
                 canExport=editable&&hasDisk&&slot?.FirmwareId!=null&&!UnofficialPack.IsCustom(model),
                 canImport=editable&&supported&&ready&&!UnofficialPack.IsCustom(model)};
         }).ToArray();
+        var startRevisions=rows.Where(r=>r.canStart).ToDictionary(r=>r.Id,r=>r.revision);
         bool hasSessions=p==Recovery||store.Slots.Values.Any(s=>s.Active!=null||s.Pin!=null||s.Npcap);
         network=network with { Users=store.Slots.Where(kv=>kv.Value.Npcap||kv.Value.Active?.Npcap==true)
             .Select(kv=>(object)new{kv.Value.Code,kv.Value.Project,name=kv.Value.Active?.NetworkName??network.DeviceName,
@@ -302,7 +314,7 @@ internal sealed partial class Manager:IDisposable
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,unofficialModels,unofficialBusy,unofficialInstalled=UnofficialPack.Installed,
             unofficialPacks,pxcProfile,
             pxcBusy,unofficialTransfer=packTransfer,
-            projectControl=projectControl.Status(p,s=>ReadProjectVm(p!,s)),
+            projectControl=projectControl.Status(p,s=>ReadProjectVm(p!,s,startRevisions.GetValueOrDefault(s.Id))),
             autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
@@ -494,18 +506,42 @@ internal sealed partial class Manager:IDisposable
             stations=project.Stations;
         }
         if(req.Op=="status")return Status(project,stations,taps,remote,viewId);
-        if(ProjectControl.Handles(req.Op))
-            return projectControl.Begin(gate,req,project,store.AutoStartDelaySeconds,
-                s=>ReadProjectVm(project,s),(target,action)=>DispatchStation(
-                    new(action,project.Id,target.Station.Id),project,target.Station,[],target.Session) is not false);
+        if(ProjectControl.Handles(req.Op))return BeginProject(req,project,taps);
         var station=stations.SingleOrDefault(x=>x.Id==req.StationId)??throw new OperatorError("AS non identificata.");
         return DispatchStation(req,project,station,taps);
     }
 
-    ProjectControl.Vm ReadProjectVm(SimulationProject project,Station station){
+    ProjectControl.Vm ReadProjectVm(SimulationProject project,Station station,string? startRevision=null){
         string id=Key(project,station);
+        bool busy=pending.ContainsKey(id)||pending.ContainsKey(project.StationKey(station));
         return new(station,store.Slots.GetValueOrDefault(id)?.Active?.Token,
-            current.GetValueOrDefault(id,"stopped"),pending.ContainsKey(id)||pending.ContainsKey(project.StationKey(station)));
+            current.GetValueOrDefault(id,"stopped"),busy,!busy&&startRevision!=null,startRevision);
+    }
+
+    object BeginProject(Request req,SimulationProject project,List<TapRow> taps){
+        StartOptions? options=null;
+        if(req.Op is "startProject" or "startAllProject"){
+            var installed=Firmware.Models().ToHashSet(StringComparer.Ordinal);
+            options=new(installed,UnofficialPack.Models(),installed.Count!=0&&Vault.Present,PxcPack.Valid(),readNetwork(store));
+        }
+        bool queued=false;
+        ProjectControl.Vm Read(Station station){
+            var vm=ReadProjectVm(project,station);
+            if(options==null||vm.Busy||vm.Session!=null||vm.State!="stopped")return vm;
+            var id=Key(project,station);
+            var slot=store.Slots.GetValueOrDefault(id);
+            string model=station.Model.ToUpperInvariant();
+            // L'avvio precedente può aver impegnato o creato una TAP. Nessuna
+            // interrogazione dei processi QEMU durante la scelta successiva.
+            if(queued&&!NetworkOptions.UsesNpcap(store,slot))taps=Inventory(reconcile:false);
+            if(StartReason(project,model,slot,taps,options,HasDisk(id,slot))!=null)return vm;
+            return vm with{CanStart=true,Revision=Revision(id,slot,vm.State,model,options.Network)};
+        }
+        var result=projectControl.Begin(gate,req,project,store.AutoStartDelaySeconds,Read,
+            (target,action)=>DispatchStation(new(action,project.Id,target.Station.Id,Revision:target.Revision,
+                Force:action=="start"&&req.Force),project,target.Station,taps,target.Session) is not false);
+        queued=true;
+        return result;
     }
 
     object? DispatchStation(Request req,SimulationProject project,Station station,List<TapRow> taps,string? session=null){

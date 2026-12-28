@@ -164,6 +164,22 @@ button.danger:enabled:hover { background:color-mix(in srgb,var(--red) 10%,var(--
 }
 #project-progress { color:var(--dim); font-size:12px; font-weight:600; margin-right:4px }
 #project-controls button { padding-inline:9px }
+#project-power { display:flex; position:relative }
+#project-primary { min-width:56px }
+#project-power:has(#project-options:not([hidden])) #project-primary { border-radius:6px 0 0 6px }
+#project-power #project-options {
+  display:grid; place-items:center; flex:none; width:26px; padding:0;
+  margin-left:-1px; border-radius:0 6px 6px 0
+}
+#project-power > button:focus-visible { z-index:1 }
+#project-options[aria-expanded=true] svg { transform:rotate(180deg) }
+#project-menu {
+  position:absolute; top:calc(100% + 5px); left:0; z-index:2;
+  display:grid; gap:4px; min-width:128px; padding:4px;
+  background:var(--paper); border:1px solid var(--edge); border-radius:8px;
+  box-shadow:0 4px 16px #0002
+}
+#project-menu button { text-align:left }
 #project-pause { min-width:74px }
 @container (max-width:760px) {
   #station-filter-tools { flex-wrap:wrap; width:100%; padding-block:6px 8px }
@@ -172,7 +188,9 @@ button.danger:enabled:hover { background:color-mix(in srgb,var(--red) 10%,var(--
 }
 @container (max-width:620px) {
   #project-controls { width:100% }
-  #project-controls button { flex:1; padding-inline:3px }
+  #project-controls > button, #project-power { flex:1 }
+  #project-controls button { padding-inline:3px }
+  #project-primary { flex:1; min-width:48px }
 }
 .bar,footer {
   padding:12px var(--pad);
@@ -572,6 +590,16 @@ dialog::backdrop { background:#09182670 }
 dialog p { margin-block:14px }
 .target { font-weight:600; color:var(--hi) }
 dialog .actions { margin-top:22px }
+#project-selection {
+  max-height:40dvh; overflow:auto; overscroll-behavior:contain;
+  border:1px solid var(--edge); border-radius:6px
+}
+#project-selection > * { display:flex; align-items:center; gap:9px; padding:7px 10px }
+#project-selection > * + * { border-top:1px solid var(--edge) }
+#project-selection label { cursor:pointer }
+#project-selection label:hover, #project-selection label:focus-within { background:var(--tint) }
+#project-selection input { flex:none; width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
+#project-selection .sub { display:block }
 
 @container (1080px < width <= 1320px) {
   #station-table .row {

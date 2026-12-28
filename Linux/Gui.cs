@@ -114,7 +114,7 @@ internal sealed class Gui : IDisposable
             return await Send(change);
         }
         Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin" or "export" or "import"
-            or "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject",
+            or "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject",
             "Comando non disponibile.");
         return await Dispatch(cmd,cancel,transfer?new StationHttp(ctx):null,lease);
     }
@@ -135,7 +135,7 @@ internal sealed class Gui : IDisposable
         // Né il codice di abbinamento né le credenziali della GUI devono
         // essere inoltrati come parte del comando. Nessun fallback locale.
         var request=new Request(cmd.Op,id,cmd.StationId,cmd.Number,Revision:cmd.Revision,Force:cmd.Force,
-            Mode:cmd.Mode,Snapshot:project);
+            Mode:cmd.Mode,Snapshot:project,StationIds:cmd.StationIds);
         // Il cambio di Helper resta protetto fino al termine delle scritture.
         // Le letture verificano il destinatario anche al rientro.
         var local=link.IsLocal;

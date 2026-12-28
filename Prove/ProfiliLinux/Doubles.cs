@@ -11,7 +11,7 @@ internal static class Projects { public const int MaxDescription=512; }
 internal sealed class OperatorError(string message):Exception(message);
 internal sealed record Request(string Op,string? ProjectId=null,string? StationId=null,int? Number=null,string? ImageId=null,
     string? Value=null,string? Revision=null,bool Force=false,bool Remember=false,string? Mode=null,string? DeviceId=null,
-    string? ConnectionId=null,int Protocol=0,SimulationProject? Snapshot=null);
+    string? ConnectionId=null,int Protocol=0,SimulationProject? Snapshot=null,string[]? StationIds=null);
 internal sealed record Answer(bool Ok,object? Data=null,string? Error=null,int Status=200);
 internal static class Local {
     internal static readonly string Root=Directory.CreateTempSubdirectory("abt-profiles-").FullName;

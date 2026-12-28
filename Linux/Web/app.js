@@ -122,7 +122,7 @@
   }
 
   const projectControls = createProjectControls({
-    get, inventory: () => data, connection: () => endpoint?.connectionId,
+    get, el, inventory: () => data, connection: () => endpoint?.connectionId, device: () => selectedDevice(),
     ready: () => canAct() && selectable(currentProject()),
     projectLabel, ask, send, refresh, announce, failed
   });
@@ -222,7 +222,7 @@
     keyEntry.disabled = get('save-key').disabled = readOnly;
     get('clear-key').disabled = readOnly || !(data.image?.configured || data.image?.issue);
     qemuControls();
-    if (dialog.open) get('confirm').disabled = !canAct();
+    if (dialog.open) get('confirm').disabled = !canAct() || confirmation?.command.stationIds?.length === 0;
     networkControls();
   }
 
@@ -1953,6 +1953,7 @@
     get('confirm').className = command.op === 'qemuInstall' ? 'accent' : 'danger';
     get('confirm').textContent = confirmLabel;
     get('confirm').disabled = false;
+    projectControls.prepareConfirmation(command);
     dialog.returnValue = '';
     dialog.showModal();
   }

@@ -33,10 +33,11 @@ void Pack(string op,bool allowed=true,string mode="PXC"){
 }
 bool PackBusy()=>Status().GetProperty("unofficialPacks").EnumerateArray()
     .Single(p=>p.GetProperty("family").GetString()=="PXC").GetProperty("busy").GetBoolean();
-JsonElement Group(string op,string? rev=null,int? expectedResumes=null){
-    rev??=Status().GetProperty("projectControl").GetProperty("revision").GetString();
+JsonElement Group(string op,string? rev=null,int? expectedResumes=null,string[]? ids=null){
+    bool start=op is "startProject" or "startAllProject";
+    rev??=Status().GetProperty("projectControl").GetProperty(start?"startRevision":"revision").GetString();
     VmHost.Calls.Clear();
-    Ok(helper.Execute(new(op,project.Id,Revision:rev,Snapshot:project)));
+    Ok(helper.Execute(new(op,project.Id,Revision:rev,Snapshot:project,StationIds:ids),remote:start));
     helper.WaitForGroup();
     if(op=="resumeProject"){
         Check(!VmHost.Calls.Any(c=>c.Op=="status" && c.Id!=VmHost.FailResume),"Unexpected VM scan on resume");
@@ -79,6 +80,87 @@ void CheckResumeDispatch(){
         Await();
         Check(seen.Count==expected.Length && seen.Order().SequenceEqual(expected.Order()) &&
             Info().GetProperty("skipped").GetInt32()==2,"Resume did not dispatch the original set");
+    }
+    control.Close();
+}
+
+// Il coordinatore distingue le AS fermate dal comando da quelle che
+// risultano ferme per una causa diversa, anche dopo uno stop parziale.
+void CheckStartDispatch(){
+    var control=new ProjectControl();
+    var gate=new object();
+    var ids=project.Stations.Select(s=>s.Id).ToArray();
+    var rows=project.Stations.Select((s,i)=>new ProjectControl.Vm(s,s.Id,i==1?"paused":"running",false))
+        .ToDictionary(vm=>vm.Station.Id);
+    ProjectControl.Vm Read(Station s)=>rows[s.Id];
+    JsonElement Info()=>JsonSerializer.SerializeToElement(control.Status(project,Read),Local.Json);
+    Request Command(string op,string[]? selection=null)=>new(op,project.Id,
+        Revision:Info().GetProperty(op=="stopProject"?"revision":"startRevision").GetString(),StationIds:selection);
+    JsonElement Run(Request request,Func<ProjectControl.Vm,string,bool> execute,int delay=0){
+        control.Begin(gate,request,project,delay,Read,execute);
+        while(control.Busy)Check(Monitor.Wait(gate,5000),"Project start timeout");
+        return Info();
+    }
+    void Reject(Request request){
+        try{Run(request,(_,_)=>false);}
+        catch(OperatorError){return;}
+        throw new InvalidOperationException("Accepted invalid request "+request.Op);
+    }
+    lock(gate){
+        rows[ids[4]]=new(project.Stations[4],null,"stopped",false,false);
+        Reject(Command("stopProject") with{Force=true});
+        var stopped=Run(Command("stopProject"),(vm,op)=>{
+            string id=vm.Station.Id;
+            Check(op=="stop","Unexpected stop action");
+            rows[id]=new(vm.Station,null,"stopped",false,true,"ready");
+            if(id==ids[2])throw new IOException("Synthetic stop error");
+            return id!=ids[3];
+        });
+        Check(stopped.GetProperty("stopped").GetInt32()==2 && stopped.GetProperty("failed").GetInt32()==1 &&
+            stopped.GetProperty("skipped").GetInt32()==1 && stopped.GetProperty("canStart").GetBoolean(),
+            "Failed or skipped stops included in project start");
+        Reject(Command("startProject",[ids[0]]));
+        Reject(Command("startAllProject"));
+        Reject(Command("startAllProject",[]));
+        Reject(Command("startAllProject",[ids[2],ids[2]]));
+        Reject(Command("startAllProject",[ids[2],"unknown"]));
+        Reject(Command("startAllProject",[ids[2],ids[4]]));
+
+        var starts=new List<string>();
+        bool Start(ProjectControl.Vm vm,string op){
+            string id=vm.Station.Id;
+            Check(op=="start" && vm.Session==null && vm.Revision=="ready","Wrong action or stale station revision");
+            starts.Add(id);
+            if(starts.Count==1)throw new IOException("Synthetic startup error");
+            rows[id]=new(vm.Station,id,"running",false);
+            return true;
+        }
+        var partial=Run(Command("startProject"),Start);
+        Check(starts.Order().SequenceEqual(ids.Take(2).Order()) && partial.GetProperty("failed").GetInt32()==1 &&
+            partial.GetProperty("canStart").GetBoolean() &&
+            partial.GetProperty("rememberedIds").Deserialize<string[]>()!.SequenceEqual([starts[0]]),
+            "Failed start lost or other AS not started");
+        rows[starts[0]]=rows[starts[0]] with{CanStart=false};
+        Check(!Info().GetProperty("canStart").GetBoolean() && Info().GetProperty("canStartAll").GetBoolean(),
+            "Unavailable remembered VM enabled project start");
+        rows[starts[0]]=rows[starts[0]] with{CanStart=true};
+        var retry=Run(Command("startProject"),Start);
+        Check(starts.Count==3 && starts[2]==starts[0] && retry.GetProperty("failed").GetInt32()==0 &&
+            !retry.GetProperty("canStart").GetBoolean(),"Retry did not start only the failed AS");
+        Reject(Command("startProject"));
+        Reject(Command("startAllProject",[ids[0],ids[2]]));
+        // La quinta AS è ancora avviabile ma la configurazione cambia dopo la conferma.
+        rows[ids[4]]=rows[ids[4]] with{CanStart=true,Revision="ready"};
+        var times=new List<long>();
+        var selected=Run(Command("startAllProject",[ids[2],ids[3],ids[4]]),(vm,op)=>{
+            rows[ids[4]]=rows[ids[4]] with{Revision="changed"};
+            times.Add(Environment.TickCount64);
+            return Start(vm,op);
+        },delay:1);
+        Check(selected.GetProperty("failed").GetInt32()==0 && times.Count==2 && times[1]-times[0]>=900 &&
+            selected.GetProperty("skipped").GetInt32()==1 &&
+            selected.GetProperty("startableIds").Deserialize<string[]>()!.SequenceEqual([ids[4]]),
+            "Missing startup delay or changed revision started");
     }
     control.Close();
 }
@@ -196,9 +278,41 @@ try {
     Console.WriteLine("OK - Idempotent resume, no extra VM scan, failed command reporting and consumed pause set.");
     Group("restartProject");
     Check(State(3)=="paused" && State(0)=="paused" && State(2)=="running","Restarted paused station");
-    Group("stopProject");
+    var stoppedGroup=Group("stopProject");
     Check(VmHost.Active.Count==0,"Active after project stop");
     Console.WriteLine("OK - Automatic startup, project pause/resume, manual commands and replacement sessions.");
+
+    CheckStartDispatch();
+    var ids=project.Stations.Select(s=>s.Id).ToArray();
+    Check(stoppedGroup.GetProperty("stopped").GetInt32()==3 &&
+        stoppedGroup.GetProperty("startableIds").Deserialize<string[]>()!.Order().SequenceEqual(ids.Take(4).Order()) &&
+        !Status(other).GetProperty("projectControl").GetProperty("canStart").GetBoolean(),
+        "Wrong stop set, project or unavailable PXG3 included");
+    Act(0,"start");
+    Act(0,"pause");
+    Act(2,"start");
+    var restored=Group("startProject");
+    Check(restored.GetProperty("failed").GetInt32()==0 && !restored.GetProperty("canStart").GetBoolean() &&
+        VmHost.Calls.Where(c=>c.Op=="start").Select(c=>c.Id).SequenceEqual([project.StationKey(project.Stations[3])]) &&
+        State(0)=="paused" && State(1)=="stopped" && State(2)=="running" && State(3)=="running",
+        "Started a manually stopped VM, replaced a live session or missed the paused VM");
+    var selected=Group("startAllProject",ids:[ids[1]]);
+    Check(!selected.GetProperty("canStartAll").GetBoolean() && State(1)=="running" && State(4)=="stopped",
+        "Wrong selection or unavailable PXG3 counted");
+    Group("stopProject");
+    helper.Dispose();
+    helper=new Engine();
+    var fresh=Status().GetProperty("projectControl");
+    Check(!fresh.GetProperty("canStart").GetBoolean() && fresh.GetProperty("canStartAll").GetBoolean() &&
+        fresh.GetProperty("stopped").GetInt32()==0 && VmHost.Active.IsEmpty,"Remembered stop survived Helper restart");
+    VmHost.Started.Clear();
+    var subset=Group("startAllProject",ids:[ids[0],ids[3]]);
+    Check(subset.GetProperty("failed").GetInt32()==0 && VmHost.Started.Count==2 &&
+        VmHost.Started[project.StationKey(project.Stations[0])]=="pxc" &&
+        VmHost.Started[project.StationKey(project.Stations[3])]=="siemens" &&
+        State(1)=="stopped" && State(2)=="stopped","Wrong Linux selection or per-station profile");
+    Group("stopProject");
+    Console.WriteLine("OK - Project start, partial stops, retries, selection, delay and volatile state.");
 } finally {
     helper.Dispose();
     Directory.Delete(Local.Root,true);

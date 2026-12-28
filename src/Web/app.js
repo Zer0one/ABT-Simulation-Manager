@@ -140,7 +140,7 @@
   }
 
   const projectControls = createProjectControls({
-    get, inventory: () => data, connection: () => endpoint?.connectionId,
+    get, el, inventory: () => data, connection: () => endpoint?.connectionId, device: () => selectedDevice(),
     ready: () => canAct() && selectable(currentProject()),
     projectLabel, ask, send, refresh, announce, failed
   });
@@ -240,7 +240,7 @@
           (item.dataset.op === 'clear-key' && keyState === 'saving');
       }
     });
-    if (dialog.open) get('confirm').disabled = !canAct();
+    if (dialog.open) get('confirm').disabled = !canAct() || confirmation?.command.stationIds?.length === 0;
     folderPath.readOnly = !canBrowse();
     networkControls();
     folderControls();
@@ -2024,7 +2024,9 @@
     get('confirm-target').textContent = remote() ? target + ' · Helper ' + endpoint.ip + ':' + endpoint.port : target;
     get('confirm-body').textContent = description;
     get('confirm').textContent = confirmLabel;
+    get('confirm').className = 'danger';
     get('confirm').disabled = false;
+    projectControls.prepareConfirmation(command);
     dialog.returnValue = '';
     dialog.showModal();
   }
