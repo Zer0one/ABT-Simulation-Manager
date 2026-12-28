@@ -24,8 +24,8 @@ internal sealed partial class Engine : IDisposable
     readonly Dictionary<string,string> operations = new();
     readonly HashSet<string> refreshing = new();
     bool bridgeBusy;
-    string? packTransfer;
-    bool packBusy => packTransfer!=null;
+    string? packWrite;
+    bool packBusy;
     // Include la finestra prima dell'assegnazione della TAP e prima che il
     // registro conosca un nuovo disco. Anche l'avvio automatico passa da qui.
     readonly Dictionary<string,string> pendingDisks = new();
@@ -237,7 +237,7 @@ internal sealed partial class Engine : IDisposable
         active.Values.Any(vm=>UnofficialPack.Affects(family,vm.Station.Model)) ||
         pendingDisks.Values.Any(model=>UnofficialPack.Affects(family,model));
 
-    bool ChangingPack(string model) => packTransfer!=null && UnofficialPack.Affects(packTransfer,model);
+    bool ChangingPack(string model) => packWrite!=null && UnofficialPack.Affects(packWrite,model);
 
     internal object ManageUnofficial(string op,string? path,string? mode)
     {
@@ -249,10 +249,12 @@ internal sealed partial class Engine : IDisposable
                 "removeUnofficial" or "exportUnofficial" when mode is "PXC" or "PXG3"=>mode,
                 _=>throw new OperatorError("Indicare la tipologia di pack o il profilo di simulazione.")
             };
-            // Una VM in pausa o senza risposta mantiene la prenotazione.
-            if(op!="exportUnofficial")Local.Require(!PackInUse(family),
+            // Con Siemens attivo il pack PXC non partecipa agli avvii. Il cambio di profilo invece riguarda tutte le PXC.
+            bool affectsStations=op!="exportUnofficial" && (op=="setPxcProfile" || family!="PXC" || UnofficialPack.PxcProfile!="siemens");
+            if(affectsStations)Local.Require(!PackInUse(family),
                 $"Sono in corso simulazioni o operazioni su {family}. Fermare le VM interessate e attendere la fine delle operazioni.");
-            packTransfer=family;
+            packBusy=true;
+            packWrite=affectsStations?family:null;
             try{
                 switch(op){
                     case "deployUnofficial": Outside(()=>UnofficialPack.Import(path!,family)); break;
@@ -261,7 +263,7 @@ internal sealed partial class Engine : IDisposable
                     case "setPxcProfile": Outside(()=>UnofficialPack.SetProfile(mode!)); break;
                     default: throw new OperatorError("Comando non disponibile.");
                 }
-                if(op!="exportUnofficial"){
+                if(affectsStations){
                     if(family=="PXC")pxcRevision=NewRevision();
                     else packRevision=NewRevision();
                 }
@@ -271,7 +273,7 @@ internal sealed partial class Engine : IDisposable
                     "setPxcProfile"=>"Profilo di simulazione PXC aggiornato.",
                     _=>$"Unofficial Pack {family} esportato."
                 }};
-            }finally{packTransfer=null;Monitor.PulseAll(gate);}
+            }finally{packWrite=null;packBusy=false;Monitor.PulseAll(gate);}
         }
     }
 
@@ -415,6 +417,7 @@ internal sealed partial class Engine : IDisposable
         List<Station> stations = project?.Stations ?? [];
         var unofficialModels=UnofficialPack.Models();
         bool pxcBusy=PackInUse("PXC"), pxgBusy=PackInUse("PXG3");
+        string pxcProfile=UnofficialPack.PxcProfile;
         var rows = stations.Where(s=>recovery || !UnofficialPack.IsCustom(s.Model) ||
             unofficialModels.Contains(s.Model,StringComparer.OrdinalIgnoreCase)).Select(s => {
             string id = project!.StationKey(s,slots.ContainsKey);
@@ -452,7 +455,7 @@ internal sealed partial class Engine : IDisposable
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
             stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(),
             unofficialModels, unofficialInstalled=UnofficialPack.Installed, unofficialBusy=packBusy || pxgBusy,
-            unofficialPacks=UnofficialPack.Inventory(pxcBusy,pxgBusy), pxcProfile=UnofficialPack.PxcProfile,
+            unofficialPacks=UnofficialPack.Inventory(pxcBusy && pxcProfile!="siemens",pxgBusy), pxcProfile,
             pxcBusy, unofficialTransfer=packBusy,
             autoStart=AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
     }

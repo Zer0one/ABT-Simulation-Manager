@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.21** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.30**.
+**Linux 0.1.22** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.31**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -149,7 +149,9 @@ Il servizio `abt-bridge` usa CAP_NET_ADMIN per la gestione del bridge. Le impost
 
 Nella GUI collegata all’Helper locale, apri **Chiavi Siemens → Unofficial Pack**. Premi **Importa** e scegli un file `.abtruntime`. Il Manager riconosce la famiglia e aggiorna solo quella. Nella stessa sezione trovi versione, modelli, **Esporta** e **Rimuovi** per ogni pack installato. Con un Helper remoto puoi consultare l’elenco e il profilo attivo.
 
-Per importare o rimuovere un pack, ferma le VM della famiglia interessata, comprese quelle in pausa, anche negli altri progetti. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
+Con il profilo **Siemens** puoi importare, aggiornare, esportare o rimuovere il pack PXC anche con le PXC attive. Per cambiare profilo devi fermare tutte le PXC di tutti i progetti, comprese quelle in pausa, e attendere la fine delle operazioni in corso.
+
+Se le VM usano il pack PXC o PXG3, puoi esportarlo mentre sono attive. Prima di aggiornarlo o rimuoverlo devi fermare le VM che lo utilizzano. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
 
 **PXC** · Il profilo predefinito è **Siemens**. Dopo l’importazione del pack, con le PXC ferme, puoi scegliere **Unofficial Pack PXC**. L’Helper conserva la scelta per tutti i progetti, anche per gli avvii automatici. Il profilo sperimentale richiede la base e il kernel Siemens compatibili e usa un livello in sola lettura. Rimuovendo il pack torni al profilo Siemens. Se un disco della AS copre l’area del profilo, il Manager blocca l’avvio e conserva il disco.
 

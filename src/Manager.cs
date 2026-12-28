@@ -228,6 +228,7 @@ internal sealed partial class Manager:IDisposable
         var image=new{id=available?Firmware.BaseHash:"",name=Path.GetFileName(Local.BaseDisk),available,configured=ready,revision=keyRevision};
         var unofficialModels=UnofficialPack.Models();
         bool pxcBusy=PackInUse("PXC"),pxgBusy=PackInUse("PXG3");
+        string pxcProfile=UnofficialPack.PxcProfile;
         bool unofficialBusy=pxgBusy||packTransfer;
         var models=installed.Concat(stations.Select(a=>a.Model.ToUpperInvariant())).Where(m=>!string.IsNullOrWhiteSpace(m)&&!UnofficialPack.IsCustom(m))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
@@ -286,7 +287,7 @@ internal sealed partial class Manager:IDisposable
         var info=storage.Info(store,Busy);
         if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,unofficialModels,unofficialBusy,unofficialInstalled=UnofficialPack.Installed,
-            unofficialPacks=UnofficialPack.Inventory(pxcBusy,pxgBusy),pxcProfile=UnofficialPack.PxcProfile,
+            unofficialPacks=UnofficialPack.Inventory(pxcBusy && pxcProfile!="siemens",pxgBusy),pxcProfile,
             pxcBusy,unofficialTransfer=packTransfer,
             autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
@@ -333,9 +334,12 @@ internal sealed partial class Manager:IDisposable
                 Outside(()=>UnofficialPack.Export(req.Value!,family));
                 return new{message=$"Unofficial Pack {family} esportato."};
             }
-            Reconcile();
-            Local.Require(!PackInUse(family),$"Fermare prima le VM {family} interessate, anche quelle in pausa, e attendere la fine delle operazioni su queste stazioni.");
-            packWrite=family;
+            // Con Siemens attivo il pack PXC non partecipa agli avvii. Il cambio di profilo invece riguarda tutte le PXC.
+            if(req.Op=="setPxcProfile" || family!="PXC" || UnofficialPack.PxcProfile!="siemens"){
+                Reconcile();
+                Local.Require(!PackInUse(family),$"Fermare prima le VM {family} interessate, anche quelle in pausa, e attendere la fine delle operazioni su queste stazioni.");
+                packWrite=family;
+            }
             string message;
             switch(req.Op){
                 case "setPxcProfile":
@@ -352,7 +356,7 @@ internal sealed partial class Manager:IDisposable
                     message=$"Unofficial Pack {family} importato.";
                     break;
             }
-            packRevisions[family]=Guid.NewGuid().ToString("N");
+            if(packWrite!=null)packRevisions[family]=Guid.NewGuid().ToString("N");
             return new{message};
         }finally{
             packWrite=null;

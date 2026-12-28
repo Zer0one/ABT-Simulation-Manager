@@ -2,7 +2,7 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.30** e **Linux 0.1.21**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.31** e **Linux 0.1.22**.
 
 ## Riavvio automatico delle AS
 
@@ -26,7 +26,9 @@ Per configurare Windows da terminale, con l’Helper locale in esecuzione, usa `
 
 Nella GUI collegata all’Helper locale, apri **Chiavi Siemens → Unofficial Pack**. Premi **Importa** e scegli un file `.abtruntime`. Il Manager riconosce la famiglia e aggiorna solo quella. Nella stessa sezione trovi versione, modelli, **Esporta** e **Rimuovi** per ogni pack installato. Con un Helper remoto puoi consultare l’elenco e il profilo attivo.
 
-Per importare o rimuovere un pack, ferma le VM della famiglia interessata, comprese quelle in pausa, anche negli altri progetti. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
+Con il profilo **Siemens** puoi importare, aggiornare, esportare o rimuovere il pack PXC anche con le PXC attive. Per cambiare profilo devi fermare tutte le PXC di tutti i progetti, comprese quelle in pausa, e attendere la fine delle operazioni in corso.
+
+Se le VM usano il pack PXC o PXG3, puoi esportarlo mentre sono attive. Prima di aggiornarlo o rimuoverlo devi fermare le VM che lo utilizzano. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
 
 **PXC** · Il profilo predefinito è **Siemens**. Dopo l’importazione del pack, con le PXC ferme, puoi scegliere **Unofficial Pack PXC**. L’Helper conserva la scelta per tutti i progetti, anche per gli avvii automatici. Il profilo sperimentale richiede la base e il kernel Siemens compatibili e usa un livello in sola lettura. Rimuovendo il pack torni al profilo Siemens. Se un disco della AS copre l’area del profilo, il Manager blocca l’avvio e conserva il disco.
 

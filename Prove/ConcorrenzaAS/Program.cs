@@ -150,6 +150,53 @@ During(new("createTap"),"create3",()=>{
 });
 Success(manager.Accept(Cmd(Rows(),0,"stop")));
 Success(manager.Accept(Cmd(Rows(),1,"stop")));
+
+// Controllare le prenotazioni anche senza il progetto in primo piano. Una PXC
+// Siemens tiene occupato il selettore, ma non il pack che non sta usando.
+void CheckPxcUse(bool selected,string phase){
+    var before=Rows()[0];
+    bool pending=phase=="start";
+    Check((pending?Text(before,"operation"):Text(before,"state"))==phase,"Unexpected PXC phase "+phase);
+    if(!selected){
+        // Il primo import parte con il pack assente, anche durante l'avvio.
+        Success(manager.Accept(importPxc));
+        Success(manager.Accept(importPxc));
+    }
+    var info=Success(manager.Accept(new("status")));
+    var pack=info.GetProperty("unofficialPacks").EnumerateArray().Single(row=>Text(row,"family")=="PXC");
+    Check(info.GetProperty("pxcBusy").GetBoolean(),"PXC selector unlocked during "+phase);
+    Check(pack.GetProperty("busy").GetBoolean()==selected,"Wrong PXC pack reservation during "+phase);
+    Check(!manager.Accept(selected?selectOfficial:selectPxc).Ok,"Switched PXC profile during "+phase);
+    Success(manager.Accept(exportPack with{Mode="PXC"}));
+    if(selected){
+        Check(!manager.Accept(importPxc).Ok&&!manager.Accept(removePxc).Ok,"Changed selected PXC pack during "+phase);
+    }else{
+        Success(manager.Accept(removePxc));
+    }
+    var after=Success(manager.Accept(status));
+    var row=after.GetProperty("stations")[0];
+    Check(Text(after,"pxcProfile")== (selected?"pxc":"siemens"),"Unexpected profile change during "+phase);
+    Check(after.GetProperty("pxcBusy").GetBoolean()&&
+        after.GetProperty("unofficialPacks").EnumerateArray().Any(p=>Text(p,"family")=="PXC")==selected,
+        "PXC inventory diverged during "+phase);
+    Check(Pid(before)==Pid(row)&&Text(before,"state")==Text(row,"state")&&Text(before,"operation")==Text(row,"operation"),
+        "Pack operation disturbed a PXC during "+phase);
+}
+foreach(var selected in new[]{true,false}){
+    if(!selected){
+        Success(manager.Accept(selectOfficial));
+        Success(manager.Accept(removePxc));
+    }
+    During(Cmd(Rows(),0,"start"),"source",()=>CheckPxcUse(selected,"start"));
+    CheckPxcUse(selected,"running");
+    Success(manager.Accept(Cmd(Rows(),0,"pause")));
+    CheckPxcUse(selected,"paused");
+    Success(manager.Accept(Cmd(Rows(),0,"stop")));
+}
+Success(manager.Accept(importPxc));
+Success(manager.Accept(selectPxc));
+Console.WriteLine("OK - Windows Siemens and pack PXC profiles, independent busy flags, pending/running/paused pack operations.");
+
 Success(manager.Accept(Cmd(Rows(),0,"pin") with{Mode="npcap"}));
 Success(manager.Accept(Cmd(Rows(),1,"pin") with{Mode="npcap"}));
 var before=Rows();
