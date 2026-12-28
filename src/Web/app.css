@@ -504,6 +504,31 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 :is(#runtime,#unofficial)>div:first-child { flex:1 1 390px }
 #runtime-note,#unofficial-note { max-width:76ch; margin-top:3px }
 #unofficial-status { margin-top:5px; font-size:13px; overflow-wrap:anywhere }
+#unofficial-status:empty, #unofficial-list:empty { display:none }
+#pxc-settings, #unofficial-list { flex-basis:100%; min-width:0 }
+#pxc-settings {
+  display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px;
+  border-top:1px solid var(--edge); padding-top:12px
+}
+#pxc-settings label { font-weight:600 }
+#pxc-profile { min-width:min(190px,100%) }
+#pxc-note { flex:1 1 200px }
+#unofficial-list { list-style:none; margin:0; padding:0; border-top:1px solid var(--edge) }
+#unofficial-list li {
+  display:grid; grid-template-columns:6ch 7ch minmax(0,1fr) max-content max-content;
+  align-items:center; gap:8px 14px; padding:10px 0
+}
+#unofficial-list li+li { border-top:1px solid var(--edge) }
+#unofficial-list li:last-child { padding-bottom:0 }
+#unofficial-list summary { cursor:pointer; color:var(--hi); width:fit-content }
+#unofficial-list details .sub { margin-top:4px; user-select:text }
+#unofficial-list .actions { grid-column:-2/-1 }
+@container (max-width:730px) {
+  #unofficial-list li { grid-template-columns:5ch 5ch minmax(0,1fr) max-content; column-gap:8px }
+  #unofficial-list .actions { grid-column:1/-1 }
+  #pxc-profile { flex:1 1 190px }
+  #pxc-note { flex-basis:100% }
+}
 #runtime button,#unofficial button:not(.danger) { color:var(--hi) }
 #runtime button:disabled,#unofficial button:disabled:not(.danger) { color:var(--dim) }
 @container (max-width:730px) {

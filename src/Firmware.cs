@@ -24,6 +24,7 @@ internal static class Firmware
     static readonly Lazy<Image> Basis=new(()=>Image.Capture(Local.BaseDisk));
     static readonly Lazy<Image> Kernel=new(()=>Image.Capture(Local.Kernel));
     public static string BaseHash=>Basis.Value.Hash;
+    internal static string KernelHash=>Kernel.Value.Hash;
     // Come nella 0.2.1, l'identità di un disco privato include il modello.
     public static string Fingerprint(string model){
         if(!UnofficialPack.IsCustom(model))return Local.Hash(BaseHash+"|"+Kernel.Value.Hash+"|"+model);
@@ -131,7 +132,7 @@ internal sealed partial class Guest:IDisposable
     public int Pid=>process.Id;
     public bool Done=>process.HasExited;
     public long Started=>process.StartTime.ToUniversalTime().Ticks;
-    public Guest(string layer,string mac,string? tap,string model,bool observeBoot=false,int? networkPort=null){
+    public Guest(string layer,string mac,string? tap,string model,bool observeBoot=false,int? networkPort=null,bool usePxcProfile=false){
         Local.Require(!observeBoot||tap==null&&networkPort==null,"La prova di avvio richiede una VM senza rete.");
         var profile=UnofficialPack.IsCustom(model)?UnofficialPack.Get(model):null;
         Local.Require(profile!=null||Firmware.Current&&ModelCatalog.Matches(Local.Siemens,Local.BaseDisk,model)&&model==model.ToUpperInvariant(),
@@ -151,10 +152,17 @@ internal sealed partial class Guest:IDisposable
         else Args("-serial","null");
         Args("-kernel",Local.Kernel,"-append","root=/dev/vda console=ttyAMA0,115200 vd_mode=standalone vd_id="+model+" vd_orderinfo="+model);
         Args("-object",@"secret,id=sec0,file=\\.\pipe\"+pipeName);
+        // Il profilo si applica al processo della AS, senza riscrivere il
+        // backing del suo disco. Le prove del simulatore ufficiale lo ignorano.
+        var overlay=tap!=null||networkPort!=null||usePxcProfile
+            ?UnofficialPack.PxcLayer(model,Firmware.BaseHash,Firmware.KernelHash,layer):null;
         Args("-blockdev","driver=file,node-name=parentfile,filename="+Escape(Local.BaseDisk)+",read-only=on",
-             "-blockdev","driver=qcow2,node-name=parentdisk,file=parentfile,read-only=on,encrypt.format=luks,encrypt.key-secret=sec0",
-             "-blockdev","driver=file,node-name=asfile,filename="+Escape(layer),
-             "-blockdev","driver=qcow2,node-name=disk0,file=asfile,backing=parentdisk",
+             "-blockdev","driver=qcow2,node-name=parentdisk,file=parentfile,read-only=on,encrypt.format=luks,encrypt.key-secret=sec0");
+        if(overlay!=null)
+            Args("-blockdev","driver=file,node-name=pxcfile,filename="+Escape(overlay)+",read-only=on",
+                 "-blockdev","driver=qcow2,node-name=pxcdisk,file=pxcfile,backing=parentdisk,read-only=on");
+        Args("-blockdev","driver=file,node-name=asfile,filename="+Escape(layer),
+             "-blockdev","driver=qcow2,node-name=disk0,file=asfile,backing="+(overlay==null?"parentdisk":"pxcdisk"),
              "-device","virtio-blk-device,drive=disk0");
         }
         if(networkPort is int port){

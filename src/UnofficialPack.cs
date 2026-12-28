@@ -15,7 +15,7 @@ internal sealed record ExtraProfile(string Model, string BaseDisk, string Kernel
 
 // Profilo definito nel Manager. Il file non può fornire argomenti, percorsi
 // dell'host, eseguibili QEMU o dati di fabbrica di un dispositivo fisico.
-internal static class UnofficialPack
+internal static partial class UnofficialPack
 {
     internal const string Model = "PXG3.W100-2";
     const string Profile = "pxg3-arm64-v2";
@@ -160,7 +160,7 @@ internal static class UnofficialPack
 
     // Leggiamo solo le voci con nomi e dimensioni prefissati. Limitare la
     // directory centrale prima di farla allocare a ZipArchive.
-    static void CheckContainer(FileStream file)
+    static int CheckContainer(FileStream file, int? count = null)
     {
         Check(file.Length is >= 22 and <= DiskLength + KernelLength + ClockLength + 2 * MiB);
         Span<byte> end = stackalloc byte[22];
@@ -168,13 +168,15 @@ internal static class UnofficialPack
         file.ReadExactly(end);
         long offset = BinaryPrimitives.ReadUInt32LittleEndian(end[16..]);
         long size = BinaryPrimitives.ReadUInt32LittleEndian(end[12..]);
+        int entries = BinaryPrimitives.ReadUInt16LittleEndian(end[10..]);
         Check(BinaryPrimitives.ReadUInt32LittleEndian(end) == 0x06054b50 &&
             BinaryPrimitives.ReadUInt32LittleEndian(end[4..]) == 0 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(end[8..]) == PackageFiles.Length &&
-            BinaryPrimitives.ReadUInt16LittleEndian(end[10..]) == PackageFiles.Length &&
+            BinaryPrimitives.ReadUInt16LittleEndian(end[8..]) == entries &&
+            (entries == PackageFiles.Length || entries == 2) && (count == null || entries == count) &&
             size <= 4096 && offset + size == file.Length - end.Length &&
             BinaryPrimitives.ReadUInt16LittleEndian(end[20..]) == 0);
         file.Position = 0;
+        return entries;
     }
 
     static (long Length, string Digest) Payload(string name, Manifest m) => name switch {
@@ -186,7 +188,7 @@ internal static class UnofficialPack
 
     static void Extract(FileStream input, string dir)
     {
-        CheckContainer(input);
+        CheckContainer(input, PackageFiles.Length);
         using var zip = new ZipArchive(input, ZipArchiveMode.Read);
         var expected = new HashSet<string>(PackageFiles, StringComparer.Ordinal);
         Check(zip.Entries.Count == expected.Count);
@@ -297,9 +299,9 @@ internal static class UnofficialPack
         Directory.Delete(dir);
     }
 
-    static void Install(string dest, Action<string> write)
+    static void Install(string dest, Action<string> write, bool replace = false)
     {
-        Local.Require(!Path.Exists(dest), "Unofficial Pack già presente. Rimuovilo prima di importarne un altro.");
+        Local.Require(replace || !Path.Exists(dest), "Unofficial Pack già presente.");
         var parent = Path.GetDirectoryName(dest)!;
         Directory.CreateDirectory(parent);
         Folder(parent);
@@ -311,26 +313,28 @@ internal static class UnofficialPack
             Folder(stage);
             write(stage);
             Inspect(stage, verify: false);
-            Directory.Move(stage, dest);
+            lock (Gate) {
+                Publish(stage, dest, replace, PrivateFiles);
+                cache = null;
+            }
         } finally {
             if (Directory.Exists(stage)) Discard(stage);
         }
     }
 
-    internal static void Import(string path)
+    static void ImportPxg(string path)
     {
         var archive = ArchivePath(path);
         Regular(archive);
         try {
             using var stream = File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
-            Install(Root, stage => Extract(stream, stage));
-            lock (Gate) cache = null;
+            Install(Root, stage => Extract(stream, stage), replace: true);
         } catch (Exception e) when (e is InvalidDataException or EndOfStreamException) {
             throw new OperatorError(Invalid);
         }
     }
 
-    internal static void Export(string path)
+    static void ExportPxg(string path)
     {
         var destination = ArchivePath(path);
         Local.Require(!Path.Exists(destination), "Il file esiste già. Scegli un altro nome.");
@@ -360,7 +364,7 @@ internal static class UnofficialPack
         }
     }
 
-    internal static void Remove()
+    static void RemovePxg()
     {
         lock (Gate) {
             string dir = Root;

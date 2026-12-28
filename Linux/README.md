@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.19** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.28**.
+**Linux 0.1.21** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.30**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -145,13 +145,19 @@ Su una LAN di simulazione autorizzata puoi usare un solo bridge Linux anche per 
 
 Il servizio `abt-bridge` usa CAP_NET_ADMIN per la gestione del bridge. Le impostazioni persistenti sono in `/var/lib/abt-bridge`. Il servizio `abt-observer` usa CAP_NET_RAW per rilevare gli indirizzi dalle intestazioni sulle TAP delle AS attive. I campioni temporanei sono in `/run/abt-observer`. GUI, Helper e QEMU non ricevono queste capability.
 
-## Unofficial Pack per PXG3.W100-2
+## Unofficial Pack PXC e PXG3
 
-Nella GUI del computer che esegue l’Helper, apri **Chiavi Siemens → Unofficial Pack → Importa**. Puoi usare la GUI Linux anche da un browser remoto, mantenendola collegata al suo Helper locale. Scegli il file `.abtruntime` dei modelli aggiuntivi. Servono circa 2,1 GiB liberi nella cartella dati, oltre allo spazio per il caricamento e i dischi personali.
+Nella GUI collegata all’Helper locale, apri **Chiavi Siemens → Unofficial Pack**. Premi **Importa** e scegli un file `.abtruntime`. Il Manager riconosce la famiglia e aggiorna solo quella. Nella stessa sezione trovi versione, modelli, **Esporta** e **Rimuovi** per ogni pack installato. Con un Helper remoto puoi consultare l’elenco e il profilo attivo.
+
+Per importare o rimuovere un pack, ferma le VM della famiglia interessata, comprese quelle in pausa, anche negli altri progetti. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
+
+**PXC** · Il profilo predefinito è **Siemens**. Dopo l’importazione del pack, con le PXC ferme, puoi scegliere **Unofficial Pack PXC**. L’Helper conserva la scelta per tutti i progetti, anche per gli avvii automatici. Il profilo sperimentale richiede la base e il kernel Siemens compatibili e usa un livello in sola lettura. Rimuovendo il pack torni al profilo Siemens. Se un disco della AS copre l’area del profilo, il Manager blocca l’avvio e conserva il disco.
+
+**PXG3.W100-2** · Le stazioni compaiono dopo l’importazione del pack. Il Manager riconosce anche le installazioni PXG3 della versione precedente. Per riusare i dischi esistenti importa la stessa base. Il trasferimento dei singoli PXG3 tramite `.abtsim` rimane escluso. Servono circa 2,1 GiB liberi nella cartella dati, oltre allo spazio per il caricamento e i dischi personali.
 
 Il profilo sperimentale usa QEMU AArch64 da `qemu-system-arm` e gli strumenti `qemu-img` e `qemu-io` da `qemu-utils`. Il seriale si inizializza sul disco di ogni VM. L’RTC virtuale usa l’ora dell’host all’avvio. La porta Ethernet utilizza la TAP sul bridge scelto nel Manager. Assign e Load restano in ABT Site. Il comportamento di Clear Device dopo operazioni ripetute è ancora in verifica.
 
-**Esporta** nella sezione Unofficial Pack salva solo il pacchetto aggiuntivo. **Rimuovi** richiede le relative VM ferme e conserva i loro dischi. Per riutilizzarli importa la stessa base. Il trasferimento dei singoli PXG3 tramite `.abtsim` non è disponibile. Il simulatore ufficiale resta di sola importazione e i binari QEMU non vengono esportati.
+Il simulatore ufficiale resta di sola importazione e i binari QEMU non vengono esportati.
 
 ## Manutenzione
 

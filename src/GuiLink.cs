@@ -162,10 +162,18 @@ internal sealed class GuiLink
                 if(chosen==null)return new(true,new{cancelled=true});
                 return await Forward(req with{Value=req.Mode=="pick"?chosen:null});
             }
-            if(req.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial"){
+            if(req.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial" or "setPxcProfile"){
                 Local.Require(!test&&LocalStart&&!settings.Remote,"Operazione disponibile solo nella GUI locale.");
-                if(req.Op=="removeUnofficial")return await Forward(new(req.Op));
-                return await GuiRuntime.Run(req.Op=="exportUnofficial",Forward,true);
+                if(req.Op is "exportUnofficial" or "removeUnofficial")
+                    Local.Require(req.Mode is "PXC" or "PXG3","Selezionare un Unofficial Pack.");
+                Task<Answer> SendPack(Request request){
+                    var reply=Forward(request);
+                    lease.Forward(true);
+                    return reply;
+                }
+                if(req.Op is "removeUnofficial" or "setPxcProfile")
+                    return await SendPack(new(req.Op,Mode:req.Mode));
+                return await GuiRuntime.Run(req.Op=="exportUnofficial",SendPack,true,req.Mode);
             }
             if(req.Op is "exportRuntime" or "deployRuntime"){
                 Local.Require(!test&&LocalStart,"Operazione disponibile solo nella GUI locale.");

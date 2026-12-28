@@ -129,7 +129,8 @@ internal sealed class HelperStorage
         var old=new List<string>();
         var installed=new List<string>();
         RegistryStore? opened=null;
-        bool committed=false,complete=false;
+        bool committed=false,complete=false,createdRuntime=false;
+        var targetRuntime=Path.Combine(target,"Runtime");
         var published=new List<string>();
         Directory.CreateDirectory(stage);
         try{
@@ -145,13 +146,17 @@ internal sealed class HelperStorage
             }else if(Path.Exists(from)){
                 RuntimePackage.CopyDeployment(from,Runtime(stage));
             }
-            static string Extra(string folder)=>Path.Combine(folder,"Runtime","UnofficialPack");
-            if(Path.Exists(Extra(target))){
-                Local.Require(Directory.Exists(Extra(Current))&&UnofficialPack.SameDeployment(Extra(Current),Extra(target)),
-                    "Unofficial Pack nella destinazione diverso o incompleto.");
-            }else if(Path.Exists(Extra(Current))){
-                UnofficialPack.CopyDeployment(Extra(Current),Extra(stage));
+            void CopyPack(string name,Func<string,string,bool> same,Action<string,string> copy){
+                string Extra(string folder)=>Path.Combine(folder,"Runtime",name);
+                if(Path.Exists(Extra(target))){
+                    Local.Require(Directory.Exists(Extra(Current))&&same(Extra(Current),Extra(target)),
+                        "Unofficial Pack nella destinazione diverso o incompleto.");
+                }else if(Path.Exists(Extra(Current))){
+                    copy(Extra(Current),Extra(stage));
+                }
             }
+            CopyPack("UnofficialPack",UnofficialPack.SameDeployment,UnofficialPack.CopyDeployment);
+            CopyPack("PxcPack",PxcPack.SameDeployment,PxcPack.CopyDeployment);
 
             // I file di un precedente passaggio possono essere riutilizzati solo
             // se immutati. I file GUI e le cartelle dei dischi non vengono toccati.
@@ -167,11 +172,17 @@ internal sealed class HelperStorage
                     installed.Add(name);
                 }
             }
-            foreach(var name in new[]{"VirtualDevice","UnofficialPack"}){
+            foreach(var name in new[]{"VirtualDevice","UnofficialPack","PxcPack"}){
                 var prepared=Path.Combine(stage,"Runtime",name);
                 if(!Directory.Exists(prepared))continue;
-                Directory.CreateDirectory(Path.Combine(target,"Runtime"));
-                Directory.Move(prepared,Path.Combine(target,"Runtime",name));
+                if(!Directory.Exists(targetRuntime)){
+                    // La rinomina fallisce se un altro processo ha creato la
+                    // cartella nel frattempo. Solo chi la crea può annullarla.
+                    var empty=Directory.CreateDirectory(Path.Combine(stage,".runtime-root"));
+                    Directory.Move(empty.FullName,targetRuntime);
+                    createdRuntime=true;
+                }
+                Directory.Move(prepared,Path.Combine(targetRuntime,name));
                 published.Add(name);
             }
             opened=new RegistryStore(target);
@@ -193,9 +204,13 @@ internal sealed class HelperStorage
                 opened?.Dispose();
                 try{
                     foreach(var name in published)
-                        Directory.Move(Path.Combine(target,"Runtime",name),Path.Combine(stage,"Runtime",name));
+                        Directory.Move(Path.Combine(targetRuntime,name),Path.Combine(stage,"Runtime",name));
                     foreach(var name in installed)File.Move(Path.Combine(target,name),Path.Combine(stage,name));
                     foreach(var name in old)File.Move(Path.Combine(stage,name+".old"),Path.Combine(target,name));
+                    if(createdRuntime && Directory.Exists(targetRuntime) &&
+                        (File.GetAttributes(targetRuntime)&FileAttributes.ReparsePoint)==0 &&
+                        !Directory.EnumerateFileSystemEntries(targetRuntime).Any())
+                        Directory.Delete(targetRuntime,recursive:false);
                     complete=true;
                 }catch{
                     throw new OperatorError("Cambio annullato. La cartella originale è attiva. Conservare i file temporanei nella destinazione per il recupero.");

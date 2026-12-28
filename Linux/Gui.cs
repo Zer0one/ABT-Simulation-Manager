@@ -90,10 +90,10 @@ internal sealed class Gui : IDisposable
             }
             return await Upload(ctx,req.Path=="/project");
         }
-        if(cmd.Op=="removeUnofficial"){
+        if(cmd.Op is "removeUnofficial" or "setPxcProfile"){
             if(!link.IsLocal)return LocalOnly();
             lease.Forward(true);
-            return await Send(new(cmd.Op));
+            return await Send(new(cmd.Op,Mode:cmd.Mode));
         }
         if(cmd.Op is "qemuInstall" or "qemuRemove"){
             if(!link.IsLocal)return LocalOnly();
@@ -214,15 +214,17 @@ internal sealed class Gui : IDisposable
 
     async Task<Answer> ExportUnofficial(HttpContext ctx)
     {
+        string family=ctx.Request.Query["mode"].ToString();
+        Local.Require(family is "PXG3" or "PXC","Selezionare il pack da esportare.");
         var id=Guid.NewGuid().ToString("N");
         var path=Path.Combine(Program.Inbox,id+".abtruntime");
         try {
-            var answer=await Send(new("exportUnofficial",Value:id));
+            var answer=await Send(new("exportUnofficial",Value:id,Mode:family));
             if(!answer.Ok)return answer;
             await using var zip=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,65536,true);
             ctx.Response.ContentType="application/octet-stream";
             ctx.Response.ContentLength=zip.Length;
-            ctx.Response.Headers.ContentDisposition="attachment; filename=\"Unofficial.abtruntime\"";
+            ctx.Response.Headers.ContentDisposition=$"attachment; filename=\"Unofficial_Pack_{family}.abtruntime\"";
             await zip.CopyToAsync(ctx.Response.Body,ctx.RequestAborted);
             return answer;
         }finally{File.Delete(path);}

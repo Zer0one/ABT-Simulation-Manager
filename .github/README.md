@@ -2,7 +2,7 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.28** e **Linux 0.1.19**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.30** e **Linux 0.1.21**.
 
 ## Riavvio automatico delle AS
 
@@ -22,13 +22,19 @@ Per configurare Windows da terminale, con l’Helper locale in esecuzione, usa `
 
 ## Trasferire il simulatore o una stazione
 
-### Unofficial Pack per PXG3.W100-2
+### Unofficial Pack PXC e PXG3
 
-Nella GUI collegata all’Helper locale, apri la sezione **Unofficial Pack** e scegli **Importa** per caricare il file `.abtruntime` dei modelli aggiuntivi. Il profilo sperimentale richiede QEMU AArch64, qemu-img e, alla creazione del disco, qemu-io. Su Windows questi strumenti provengono dal simulatore ufficiale. Le immagini dei dispositivi sono fornite separatamente dalle release del Manager.
+Nella GUI collegata all’Helper locale, apri **Chiavi Siemens → Unofficial Pack**. Premi **Importa** e scegli un file `.abtruntime`. Il Manager riconosce la famiglia e aggiorna solo quella. Nella stessa sezione trovi versione, modelli, **Esporta** e **Rimuovi** per ogni pack installato. Con un Helper remoto puoi consultare l’elenco e il profilo attivo.
+
+Per importare o rimuovere un pack, ferma le VM della famiglia interessata, comprese quelle in pausa, anche negli altri progetti. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
+
+**PXC** · Il profilo predefinito è **Siemens**. Dopo l’importazione del pack, con le PXC ferme, puoi scegliere **Unofficial Pack PXC**. L’Helper conserva la scelta per tutti i progetti, anche per gli avvii automatici. Il profilo sperimentale richiede la base e il kernel Siemens compatibili e usa un livello in sola lettura. Rimuovendo il pack torni al profilo Siemens. Se un disco della AS copre l’area del profilo, il Manager blocca l’avvio e conserva il disco.
+
+**PXG3.W100-2** · Le stazioni compaiono dopo l’importazione del pack. Il Manager riconosce anche le installazioni PXG3 della versione precedente. Per riusare i dischi esistenti importa la stessa base. Il trasferimento dei singoli PXG3 tramite `.abtsim` rimane escluso. Su Windows QEMU AArch64, qemu-img e qemu-io provengono dal simulatore ufficiale.
 
 Le stazioni compatibili nel progetto compaiono dopo l’importazione. Il seriale è inizializzato sul disco della singola VM. Esegui Assign e Load da ABT Site, su una rete di prova senza conflitti. Il profilo comprende RTC virtuale e porta Ethernet. La verifica del Clear Device dopo operazioni ripetute è ancora aperta.
 
-**Esporta** salva solo la base del pacchetto aggiuntivo. **Rimuovi** richiede le VM del pacchetto ferme e conserva i loro dischi. Per riutilizzarli importa la stessa base. Il trasferimento dei singoli PXG3 tramite `.abtsim` non è disponibile.
+I pack sono file privati, distribuiti separatamente dalle release del Manager.
 
 ### Stazioni
 

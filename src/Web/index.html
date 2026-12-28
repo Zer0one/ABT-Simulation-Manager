@@ -295,15 +295,20 @@
         <section class="bar" id="unofficial" aria-labelledby="unofficial-title" hidden>
           <div>
             <h2 id="unofficial-title">Unofficial Pack</h2>
-            <p class="sub" id="unofficial-note">Il file .abtruntime contiene solo immagini e profili dei modelli aggiuntivi.
-              QEMU eseguirà il firmware del pacchetto. Importa solo file di provenienza attendibile.</p>
+            <p class="sub" id="unofficial-note">Importa solo file .abtruntime attendibili. Per installare, aggiornare o rimuovere un pack, ferma le VM dei modelli inclusi.</p>
             <p id="unofficial-status" role="status"></p>
           </div>
-          <div class="actions" role="group" aria-labelledby="unofficial-title" aria-describedby="unofficial-note unofficial-status">
-            <button type="button" data-op="deployUnofficial" disabled>Importa</button>
-            <button type="button" data-op="exportUnofficial" disabled>Esporta</button>
-            <button type="button" data-op="removeUnofficial" class="danger" disabled>Rimuovi</button>
+          <div class="actions" id="unofficial-import">
+            <button type="button" data-op="deployUnofficial" aria-describedby="unofficial-note" disabled>Importa</button>
           </div>
+          <div id="pxc-settings">
+            <label for="pxc-profile">Profilo di simulazione PXC</label>
+            <select id="pxc-profile" aria-describedby="pxc-note" disabled>
+              <option value="siemens">Siemens</option>
+            </select>
+            <span class="sub" id="pxc-note"></span>
+          </div>
+          <ul id="unofficial-list" aria-label="Pacchetti installati"></ul>
         </section>
       </section>
     </main>

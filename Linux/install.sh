@@ -2,8 +2,8 @@
 # ABT Simulation Manager — Linux x86_64 con systemd.
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-version=0.1.20
-digest=54f0a31504a247665da44118f6d96fd5a9779d97bda6210aa132d21bd2f2a41a
+version=0.1.21
+digest=566df9ef6f24b76c9afd2726bdcd65af03f0b2596f896206ca79ac7ffebd8faa
 package=ABTSimManager-linux-x64.tar.gz
 url=https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/linux-v$version/$package
 app=/opt/abt-sim

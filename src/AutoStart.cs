@@ -120,6 +120,7 @@ internal sealed partial class Manager
             Local.Require(current.GetValueOrDefault(id) is "running" or "paused","Sessione esistente da verificare.");
             return 0;
         }
+        if(PackChanging(slot.Model))return 150;
         Local.Require(slot.Generation!=null&&slot.Generation==plan.Generation&&
             File.Exists(Firmware.Layer(id,plan.Generation,slot.DiskRoot)),"Disco assente o diverso dall’ultimo avvio.");
         if(previousEnd is long end){

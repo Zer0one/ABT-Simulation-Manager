@@ -167,7 +167,8 @@
     const deploy = command.op === 'deployUnofficial';
     const download = command.op === 'exportUnofficial';
     const upload = command.op === 'project' || command.op === 'runtime' || deploy;
-    const path = deploy || download ? '/api/' + command.op : upload ? '/' + command.op : '/api';
+    const path = download ? '/api/exportUnofficial?mode=' + encodeURIComponent(command.mode) :
+      deploy ? '/api/deployUnofficial' : upload ? '/' + command.op : '/api';
     const headers = { 'X-ABT': '1', 'Content-Type': upload ? 'application/octet-stream' : 'application/json' };
     if (upload || download) headers['X-Connection'] = connectionId;
     if (upload) headers['X-Filename'] = encodeURIComponent(command.file.name);
@@ -180,7 +181,7 @@
       });
       if (response.status === 413) throw new RequestError(413, 'Archivio troppo grande.');
       if (download && response.ok) {
-        await transfers.save(response, 'Unofficial_Pack.abtruntime');
+        await transfers.save(response, 'Unofficial_Pack_' + command.mode + '.abtruntime');
         return { message: 'Download dell’Unofficial Pack avviato.' };
       }
       const reply = await response.json().catch(() => null);
@@ -203,7 +204,7 @@
     get('refresh').disabled = busy || !authorized;
     lanControls();
     helperControls();
-    unofficialPack.controls(get, data, local());
+    unofficialPack.controls(get, data, local(), canAct());
     document.querySelectorAll('main [data-op], [data-pin]').forEach(item => {
       const op = item.dataset.op;
       item.disabled = !canRun(op) || item.dataset.blocked === 'true' ||
@@ -1147,10 +1148,11 @@
         if (!fileContext || fileContext.field !== field || fileContext.id !== endpoint?.connectionId)
           return announce('Helper cambiato. Seleziona di nuovo il file.', 'error');
         if (id === 'unofficial-file') {
-          if (!local() || data.unofficialInstalled || data.unofficialModels?.length !== 0)
-            return announce('Importazione non disponibile. Verifica l’Helper e il pacchetto installato.', 'error');
+          if (!local() || !canAct() || !unofficialPack.allowed(data, 'deployUnofficial'))
+            return announce('Importazione non disponibile. Verifica lo stato dell’Helper.', 'error');
+          if (keyEntry.value) return announce('Concludi prima la modifica alla chiave.', 'error');
           const file = field.files[0];
-          if (!/\.abtruntime$/i.test(file.name)) return announce('Seleziona un file .abtruntime.', 'error');
+          if (!file.size || !/\.abtruntime$/i.test(file.name)) return announce('Seleziona un file .abtruntime non vuoto.', 'error');
           return execute({ op: 'deployUnofficial', file });
         }
         upload(field.files[0], id === 'runtime-file');
@@ -1902,14 +1904,16 @@
   function confirmationSignature(station, op) {
     const network = op === 'start' && [qemuBusy(), data.network?.revision, data.network?.deviceId,
       deviceName(), selectedDevice()?.up, data.network?.issue];
-    return JSON.stringify([stationSnapshot(station), network]);
+    const profile = op === 'start' && /^PXC/i.test(station.model) && data.pxcProfile;
+    return JSON.stringify([stationSnapshot(station), network, profile]);
   }
 
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
     if (command.op === 'removeUnofficial')
-      return local() && !data.unofficialBusy && signature === unofficialPack.signature(data, endpoint);
+      return local() && unofficialPack.allowed(data, command.op, command.mode) &&
+        signature === unofficialPack.signature(data, endpoint, command.mode);
     if (qemuCommand(command.op)) return signature === qemuSignature && canApplyQemu(command);
     if (command.op === 'helperFolder')
       return canEditStorage() && endpoint.connectionId === signature && command.revision === data.storage.revision;
@@ -2063,6 +2067,16 @@
     execute(command);
   });
 
+  get('pxc-profile').addEventListener('change', event => {
+    const profile = event.target;
+    const choice = profile.value;
+    // Mostra il valore confermato dall’Helper anche se il salvataggio fallisce.
+    profile.value = data.pxcProfile || 'siemens';
+    if (!local() || !canAct() || profile.disabled) return;
+    if (keyEntry.value) return announce('Concludi prima la modifica alla chiave.', 'error');
+    unofficialPack.request('setPxcProfile', choice, data, endpoint, ask, execute);
+  });
+
   document.querySelector('main').addEventListener('click', event => {
     const trigger = event.target.closest('[data-op]');
     if (!trigger || trigger.disabled || !canRun(trigger.dataset.op)) return;
@@ -2071,7 +2085,7 @@
       if (!local()) return;
       if (keyEntry.value) return announce('Concludi prima la modifica alla chiave.', 'error');
       if (op === 'deployUnofficial') return chooseFile(get('unofficial-file'));
-      return unofficialPack.request(op, data, endpoint, ask, execute);
+      return unofficialPack.request(op, trigger.dataset.family, data, endpoint, ask, execute);
     }
     if (op === 'deployRuntime') {
       if (!local() || data.storage?.busy || keyEntry.value) {

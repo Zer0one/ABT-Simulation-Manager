@@ -218,7 +218,7 @@
     get('refresh').disabled = busy || !authorized;
     lanControls();
     helperControls();
-    unofficialPack.controls(get, data, local());
+    unofficialPack.controls(get, data, local(), canAct());
     document.querySelectorAll('main [data-op], [data-pin], #key-list input').forEach(item => {
       // Un inventario temporaneamente occupato non cancella la modifica in corso.
       if (item.id === 'asm-key-entry') {
@@ -1981,14 +1981,16 @@
   function confirmationSignature(station, op) {
     const network = op === 'start' && [data.network?.revision, data.network?.deviceId,
       deviceName(), selectedDevice()?.up, data.network?.issue];
-    return JSON.stringify([stationSnapshot(station), network]);
+    const profile = op === 'start' && /^PXC/i.test(station.model) && data.pxcProfile;
+    return JSON.stringify([stationSnapshot(station), network, profile]);
   }
 
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
     if (command.op === 'removeUnofficial')
-      return local() && !data.unofficialBusy && signature === unofficialPack.signature(data, endpoint);
+      return local() && unofficialPack.allowed(data, command.op, command.mode) &&
+        signature === unofficialPack.signature(data, endpoint, command.mode);
     if (command.op === 'network') {
       const net = data.network;
       if (!bridgeConfig() || signature !== endpoint.connectionId || command.revision !== net.revision) return false;
@@ -2131,6 +2133,16 @@
     execute(command);
   });
 
+  get('pxc-profile').addEventListener('change', event => {
+    const profile = event.target;
+    const choice = profile.value;
+    // Mostra il valore confermato dall’Helper anche se il salvataggio fallisce.
+    profile.value = data.pxcProfile || 'siemens';
+    if (!local() || !canAct() || profile.disabled) return;
+    if (keyState !== 'clean') return announce('Concludi prima la modifica alla chiave.', 'error');
+    unofficialPack.request('setPxcProfile', choice, data, endpoint, ask, execute);
+  });
+
   document.querySelector('main').addEventListener('click', event => {
     const trigger = event.target.closest('[data-op]');
     if (!trigger || trigger.disabled || !canRun(trigger.dataset.op)) return;
@@ -2142,7 +2154,7 @@
         announce('Salva prima le modifiche alla chiave o riapri la scheda.', 'error');
         return;
       }
-      if (unofficialPack.ops.has(op)) return unofficialPack.request(op, data, endpoint, ask, execute);
+      if (unofficialPack.ops.has(op)) return unofficialPack.request(op, trigger.dataset.family, data, endpoint, ask, execute);
       const action = op === 'exportRuntime' ? 'Scegli dove salvare il pacchetto del simulatore…' :
         'Scegli il pacchetto del simulatore da importare…';
       perform({ op }, action);

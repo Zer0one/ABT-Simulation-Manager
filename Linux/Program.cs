@@ -114,13 +114,13 @@ internal static class Program
                     return new(true);
                 }
                 if(file!=null)return engine!.TransferStation(cmd,file,remote);
-                if(!remote && cmd.Protocol==0 && cmd.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial"){
+                if(!remote && cmd.Protocol==0 && cmd.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial" or "setPxcProfile"){
                     string? path=null;
-                    if(cmd.Op!="removeUnofficial"){
+                    if(cmd.Op is "deployUnofficial" or "exportUnofficial"){
                         Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Trasferimento non valido.");
                         path=Path.Combine(Inbox,cmd.Value+".abtruntime");
                     }
-                    return new(true,engine!.ManageUnofficial(cmd.Op,path));
+                    return new(true,engine!.ManageUnofficial(cmd.Op,path,cmd.Mode));
                 }
                 if(!remote && cmd.Op=="runtime"){
                     Local.Require(Guid.TryParseExact(cmd.Value,"N",out _),"Caricamento non valido.");

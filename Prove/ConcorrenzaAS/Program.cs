@@ -31,10 +31,28 @@ var extra=Catalog()[2];
 Check(Text(extra,"id")==candidate.Id&&!extra.GetProperty("canStart").GetBoolean(),"Missing ARM64 guard");
 Check(!extra.GetProperty("canExport").GetBoolean()&&!extra.GetProperty("canImport").GetBoolean(),"Wrong archive format");
 Check(Rows().GetArrayLength()==2,"Unrelated project changed");
-Success(manager.Accept(new("exportUnofficial",Value:"test.abtruntime")));
-Check(!manager.AcceptRemote(new("removeUnofficial")).Ok,"Remote pack removal allowed");
-Success(manager.Accept(new("removeUnofficial")));
+var removePxg=new Request("removeUnofficial",Mode:"PXG3");
+var removePxc=removePxg with{Mode="PXC"};
+var importPxc=importPack with{Value="pxc.abtruntime"};
+var selectPxc=new Request("setPxcProfile",Mode:"pxc");
+var selectOfficial=selectPxc with{Mode="siemens"};
+var exportPack=new Request("exportUnofficial",Mode:"PXG3",Value:"test.abtruntime");
+Success(manager.Accept(exportPack));
+Check(!manager.AcceptRemote(removePxg).Ok&&!manager.AcceptRemote(exportPack).Ok,"Remote pack transfer allowed");
+Check(!manager.Accept(new("removeUnofficial")).Ok&&!manager.Accept(removePxg with{Mode="arbitrary"}).Ok,"Missing family removed a pack");
+Check(!manager.Accept(selectPxc).Ok,"PXC selected without pack");
+var stale=Cmd(Rows(),0,"start");
+Success(manager.Accept(importPxc));
+Success(manager.Accept(importPxc));
+Success(manager.Accept(exportPack with{Mode="PXC"}));
+Check(!manager.AcceptRemote(selectPxc).Ok&&!manager.Accept(selectPxc with{Mode="wrong"}).Ok,"Invalid or remote profile command");
+Success(manager.Accept(selectPxc));
+var both=Success(manager.Accept(status));
+Check(both.GetProperty("unofficialPacks").GetArrayLength()==2&&Text(both,"pxcProfile")=="pxc","Two packs and selected profile missing");
+Check(!manager.Accept(stale).Ok,"Stale start survived profile change");
+Success(manager.Accept(removePxg));
 Check(Catalog().GetArrayLength()==2,"Removed device still visible");
+Check(Text(Success(manager.Accept(status)),"pxcProfile")=="pxc","PXG3 removal changed PXC profile");
 Console.WriteLine("OK - Windows custom device visibility, ARM64, local pack operations and archive guards.");
 
 void During(Request command,string step,Action inspect,bool fail=false){
@@ -61,11 +79,19 @@ void During(Request command,string step,Action inspect,bool fail=false){
     }
 }
 
+During(importPxc,"pack-PXC",()=>{
+    Check(!manager.Accept(Cmd(Rows(),0,"start")).Ok,"PXC started during import");
+    Check(!manager.Accept(new("helperFolder")).Ok&&manager.Running()==null,"Unsafe storage move or shutdown");
+    Check(Success(manager.Accept(status)).GetProperty("unofficialTransfer").GetBoolean(),"Missing transfer indicator");
+});
 var initial=Success(manager.AcceptRemote(status)).GetProperty("stations");
 Check(Pid(initial[0])==null,"Stopped VM exposes a PID");
 var first=Cmd(initial,0,"start");
 var second=Cmd(initial,1,"start");
 During(first,"disk",()=>{
+    Check(!manager.Accept(importPxc).Ok&&!manager.Accept(removePxc).Ok&&!manager.Accept(selectOfficial).Ok,"PXC change during start");
+    Success(manager.Accept(importPack));
+    Success(manager.Accept(removePxg));
     var snapshot=Success(manager.Accept(status));
     var rows=snapshot.GetProperty("stations");
     Check(Text(rows[0],"operation")=="start"&&!rows[0].GetProperty("canStart").GetBoolean(),"Missing busy AS");
@@ -81,6 +107,13 @@ During(first,"disk",()=>{
     Check(Tap(rows[1])==2&&Text(rows[1],"state")=="running","Concurrent start failed");
 });
 Check(Tap(Rows()[0])==1&&Tap(Rows()[1])==2,"Lost reservation");
+During(importPack,"pack-PXG3",()=>{
+    Success(manager.Accept(Cmd(Rows(),0,"pause")));
+    Success(manager.Accept(Cmd(Rows(),0,"resume")));
+});
+Success(manager.Accept(removePxg));
+Success(manager.Accept(exportPack with{Mode="PXC"}));
+Check(!manager.Accept(importPxc).Ok&&!manager.Accept(removePxc).Ok&&!manager.Accept(selectOfficial).Ok,"PXC change while running");
 var remoteRows=Success(manager.AcceptRemote(status)).GetProperty("stations");
 Check(Pid(remoteRows[0])==100001&&Pid(remoteRows[1])==100002,"Wrong remote QEMU PIDs");
 using(var reopened=new Manager(testing:true)){
@@ -306,3 +339,26 @@ using(var missing=new Manager(testing:true)){
     Check(creates==0&&Issue(missing)!=null,"Missing TAP recreated automatically");
 }
 Console.WriteLine("OK - Windows local/remote startup, delay validation and rescheduling, cancellation, disk, Npcap and TAP guards.");
+
+Fixture.Step=_=>{};
+Firmware.Arm64=true;
+db.Save(new());
+using(var packs=new Manager(testing:true)){
+    Success(packs.Accept(importPack));
+    Request Gateway(string op){
+        var row=Success(packs.Accept(status with{Snapshot=catalog})).GetProperty("stations")[2];
+        return new(op,catalog.Id,candidate.Id,Revision:Text(row,"revision"),Snapshot:catalog);
+    }
+    Success(packs.Accept(Gateway("start")));
+    Success(packs.Accept(Gateway("pause")));
+    Check(!packs.Accept(removePxg).Ok&&!packs.Accept(importPack).Ok,"Paused PXG3 pack modified");
+    Success(packs.Accept(importPxc));
+    Success(packs.Accept(selectOfficial));
+    Success(packs.Accept(selectPxc));
+    Success(packs.Accept(removePxc));
+    var snap=Success(packs.Accept(status with{Snapshot=catalog}));
+    Check(Text(snap,"pxcProfile")=="siemens"&&Text(snap.GetProperty("stations")[2],"state")=="paused","Removing PXC changed PXG3 VM or retained profile");
+    Success(packs.Accept(Gateway("stop")));
+    Success(packs.Accept(removePxg));
+}
+Console.WriteLine("OK - Windows independent pack families, pending, running, paused and profile switch guards.");

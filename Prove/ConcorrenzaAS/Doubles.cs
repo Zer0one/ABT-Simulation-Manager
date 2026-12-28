@@ -81,16 +81,31 @@ internal static class TapDevices {
 }
 internal static class UnofficialPack {
     public static bool IsCustom(string model)=>model.Equals("PXG3.W100-2",StringComparison.OrdinalIgnoreCase);
-    static bool installed;
-    public static bool Installed=>installed;
-    public static string[] Models()=>installed?["PXG3.W100-2"]:[];
-    public static void Import(string path){Local.Require(!installed,"Already installed");installed=true;}
-    public static void Export(string path)=>Local.Require(installed,"Missing pack");
-    public static void Remove(){Local.Require(installed,"Missing pack");installed=false;}
+    static readonly ConcurrentDictionary<string,bool> installed=new();
+    public static string PxcProfile{get;private set;}="siemens";
+    public static bool Installed=>installed.ContainsKey("PXG3");
+    public static string[] Models()=>Installed?["PXG3.W100-2"]:[];
+    public static object Inventory(bool pxcBusy,bool pxgBusy)=>installed.Keys.Select(family=>new{family,busy=family=="PXC"?pxcBusy:pxgBusy}).ToArray();
+    public static bool Affects(string family,string? model)=>family=="PXG3"?IsCustom(model??""):model=="PXC7.E400L";
+    public static string Detect(string path)=>path=="pxc.abtruntime"?"PXC":"PXG3";
+    public static void Import(string path,string family){
+        Fixture.Step("pack-"+family);
+        Local.Require(Detect(path)==family,"Missing pack");
+        installed[family]=true;
+    }
+    public static void Export(string path,string family)=>Local.Require(installed.ContainsKey(family),"Missing pack");
+    public static void SetProfile(string mode){
+        Local.Require(mode=="siemens"||mode=="pxc"&&installed.ContainsKey("PXC"),"Missing pack");
+        PxcProfile=mode;
+    }
+    public static void Remove(string family){
+        Local.Require(installed.TryRemove(family,out _),"Missing pack");
+        if(family=="PXC")PxcProfile="siemens";
+    }
 }
 internal static class Firmware {
-    public static bool Arm64=>false;
-    public static bool HasQemuIo=>false;
+    public static bool Arm64{get;set;}
+    public static bool HasQemuIo=>Arm64;
     public const string BaseHash="test";
     public static string[] Models()=>["PXC7.E400L"];
     public static bool Installed=>true;

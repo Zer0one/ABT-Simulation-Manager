@@ -25,7 +25,10 @@ internal sealed partial class Manager:IDisposable
     readonly Dictionary<string,Operation> pending=new();
     readonly HashSet<int> changingTaps=new();
     readonly object pnp=new();
-    bool Working=>pending.Count!=0 || changingTaps.Count!=0;
+    string? packWrite;
+    bool packTransfer;
+    readonly Dictionary<string,string> packRevisions=new();
+    bool Working=>pending.Count!=0 || changingTaps.Count!=0 || packTransfer;
     bool Busy=>Working||recovery!=null;
 
     // Solo dopo la prenotazione, senza modificare store o sessioni pubblicate.
@@ -90,7 +93,7 @@ internal sealed partial class Manager:IDisposable
             Monitor.TryEnter(gate,500,ref entered);
             if(!entered)return new(false,null,"Helper occupato. Riprovare dopo l’aggiornamento.",409);
             Local.Require(!disposed,"Helper in chiusura.");
-            if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime" or "deployUnofficial" or "removeUnofficial")
+            if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime")
                 return new(false,null,"Attendere la fine delle operazioni sulle AS e sulle TAP.",409);
             var output=Dispatch(input,remote);
             return new(true,output);
@@ -106,7 +109,7 @@ internal sealed partial class Manager:IDisposable
     sealed class StationBusy : Exception {}
     string Key(SimulationProject p,Station a)=>p.StationKey(a,store.Slots.ContainsKey);
     string Revision(string id,Slot? slot,string state,string model,NetworkOptions network)=>
-        Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap==true}|{(slot?.Active==null?network.Revision:null)}");
+        Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap==true}|{(slot?.Active==null?network.Revision:null)}|{PackRevision(model)}");
     static string TapRevision(TapDevice? tap)=>Local.Hash($"{tap?.Guid}|{tap?.Name}|{tap?.Status}");
     static bool Alive(int pid,long started){
         if(pid<=0)return false;
@@ -194,6 +197,7 @@ internal sealed partial class Manager:IDisposable
     }
     string? Reason(string model,Slot? slot,List<TapRow> taps,bool supported,bool keyReady){
         if(slot?.Active!=null)return null;
+        if(PackChanging(model))return "Aggiornamento del profilo in corso.";
         bool extra=UnofficialPack.IsCustom(model);
         if(extra&&!Firmware.Arm64)return "QEMU ARM64 o qemu-img assente";
         if(extra&&slot?.Generation==null&&!Firmware.HasQemuIo)return "Per creare il disco PXG3 occorre qemu-io.";
@@ -223,7 +227,8 @@ internal sealed partial class Manager:IDisposable
         bool ready=available&&Vault.Present;
         var image=new{id=available?Firmware.BaseHash:"",name=Path.GetFileName(Local.BaseDisk),available,configured=ready,revision=keyRevision};
         var unofficialModels=UnofficialPack.Models();
-        bool unofficialBusy=ExtraInUse();
+        bool pxcBusy=PackInUse("PXC"),pxgBusy=PackInUse("PXG3");
+        bool unofficialBusy=pxgBusy||packTransfer;
         var models=installed.Concat(stations.Select(a=>a.Model.ToUpperInvariant())).Where(m=>!string.IsNullOrWhiteSpace(m)&&!UnofficialPack.IsCustom(m))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
             .Select(model=>new{model,required=installed.Contains(model),configured=installed.Contains(model)&&ready,
@@ -281,6 +286,8 @@ internal sealed partial class Manager:IDisposable
         var info=storage.Info(store,Busy);
         if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,unofficialModels,unofficialBusy,unofficialInstalled=UnofficialPack.Installed,
+            unofficialPacks=UnofficialPack.Inventory(pxcBusy,pxgBusy),pxcProfile=UnofficialPack.PxcProfile,
+            pxcBusy,unofficialTransfer=packTransfer,
             autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
@@ -301,8 +308,58 @@ internal sealed partial class Manager:IDisposable
         catch{(store.DefaultNpcap,store.NetworkDevice,store.NetworkName)=before;throw;}
         return null;
     }
-    bool ExtraInUse()=>store.Slots.Values.Any(x=>x.Active!=null&&UnofficialPack.IsCustom(x.Model??""))||
-        pending.Values.Any(op=>UnofficialPack.IsCustom(op.Station.Model));
+    bool PackInUse(string family)=>
+        store.Slots.Values.Any(s=>(s.Active!=null||recovery!=null&&s.Startup!=null)&&UnofficialPack.Affects(family,s.Model))||
+        pending.Values.Any(op=>UnofficialPack.Affects(family,op.Station.Model));
+    bool PackChanging(string model)=>packWrite!=null&&UnofficialPack.Affects(packWrite,model);
+    string? PackRevision(string model)=>packRevisions.FirstOrDefault(e=>UnofficialPack.Affects(e.Key,model)).Value;
+
+    object ManagePack(Request req,bool remote){
+        Local.Require(!remote,"Operazione disponibile solo nella GUI locale.");
+        Local.Require(!packTransfer,"Operazione su un Unofficial Pack già in corso.");
+        if(req.Op is "deployUnofficial" or "exportUnofficial")
+            Local.Require(!string.IsNullOrWhiteSpace(req.Value),"Selezionare un file.");
+        // Durante la lettura del manifesto le AS possono ancora partire. La
+        // prenotazione avviene solo dopo aver ricontrollato tutti i progetti.
+        packTransfer=true;
+        try{
+            var family=req.Op switch{
+                "deployUnofficial"=>Outside(()=>UnofficialPack.Detect(req.Value!)),
+                "setPxcProfile"=>"PXC",
+                _=>req.Mode
+            };
+            if(family is not ("PXG3" or "PXC"))throw new OperatorError("Selezionare un Unofficial Pack.");
+            if(req.Op=="exportUnofficial"){
+                Outside(()=>UnofficialPack.Export(req.Value!,family));
+                return new{message=$"Unofficial Pack {family} esportato."};
+            }
+            Reconcile();
+            Local.Require(!PackInUse(family),$"Fermare prima le VM {family} interessate, anche quelle in pausa, e attendere la fine delle operazioni su queste stazioni.");
+            packWrite=family;
+            string message;
+            switch(req.Op){
+                case "setPxcProfile":
+                    Local.Require(req.Mode is "siemens" or "pxc","Profilo PXC non valido.");
+                    Outside(()=>UnofficialPack.SetProfile(req.Mode!));
+                    message="Profilo PXC aggiornato.";
+                    break;
+                case "removeUnofficial":
+                    Outside(()=>UnofficialPack.Remove(family));
+                    message=$"Unofficial Pack {family} rimosso. Dischi conservati.";
+                    break;
+                default:
+                    Outside(()=>UnofficialPack.Import(req.Value!,family));
+                    message=$"Unofficial Pack {family} importato.";
+                    break;
+            }
+            packRevisions[family]=Guid.NewGuid().ToString("N");
+            return new{message};
+        }finally{
+            packWrite=null;
+            packTransfer=false;
+            Monitor.PulseAll(gate);
+        }
+    }
     object? Dispatch(Request req,bool remote){
         string? viewId=null;
         if(SimulationProject.IsRemote(req.ProjectId)){
@@ -316,23 +373,8 @@ internal sealed partial class Manager:IDisposable
             // Risolvere l'alias prima di calcolare revisione, disco e riserva.
             req=req with{ProjectId=view.Project.Id,Snapshot=view.Project};
         }
-        if(req.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial"){
-            Local.Require(!remote,"Operazione disponibile solo nella GUI locale.");
-            if(req.Op=="exportUnofficial"){
-                Local.Require(req.Value!=null,"Selezionare un file.");
-                UnofficialPack.Export(req.Value!);
-                return new{message="Unofficial Pack esportato."};
-            }
-            Reconcile();
-            Local.Require(!ExtraInUse(),"Fermare prima i dispositivi dell’Unofficial Pack.");
-            if(req.Op=="removeUnofficial"){
-                UnofficialPack.Remove();
-                return new{message="Unofficial Pack rimosso. Dischi conservati."};
-            }
-            Local.Require(req.Value!=null,"Selezionare un file.");
-            UnofficialPack.Import(req.Value!);
-            return new{message="Unofficial Pack importato."};
-        }
+        if(req.Op is "deployUnofficial" or "exportUnofficial" or "removeUnofficial" or "setPxcProfile")
+            return ManagePack(req,remote);
         if(req.Op is "exportRuntime" or "deployRuntime"){
             Local.Require(req.Value!=null,"Operazione disponibile solo nella GUI locale.");
             Reconcile();
@@ -406,6 +448,7 @@ internal sealed partial class Manager:IDisposable
         store.Slots.TryGetValue(id,out var slot);
         var state=current.GetValueOrDefault(id,"stopped");
         string model=station.Model.ToUpperInvariant();
+        Local.Require(!PackChanging(model),"Aggiornamento del profilo in corso.");
         if(project!=Recovery&&UnofficialPack.IsCustom(model))
             Local.Require(UnofficialPack.Models().Contains(model),"Unofficial Pack non disponibile.");
         var network=readNetwork(store);

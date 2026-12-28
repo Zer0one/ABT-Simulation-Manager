@@ -98,7 +98,7 @@ function createArchiveTransfers({ connection, source, validate, onImport, error,
 
 // Il progetto resta completo. La vista segue i modelli installati sull’Helper connesso.
 const unofficialPack = {
-  ops: new Set(['deployUnofficial', 'exportUnofficial', 'removeUnofficial']),
+  ops: new Set(['deployUnofficial', 'exportUnofficial', 'removeUnofficial', 'setPxcProfile']),
 
   filter(inventory) {
     const installed = new Set((inventory.unofficialModels || []).map(model => model.toUpperCase()));
@@ -114,41 +114,115 @@ const unofficialPack = {
     inventory.models = inventory.models.filter(item => !custom(item));
   },
 
-  controls(get, data, local) {
+  row(pack, local) {
+    const item = document.createElement('li');
+    const family = document.createElement('strong');
+    family.textContent = pack.family;
+    const version = document.createElement('span');
+    version.className = 'sub';
+    version.textContent = pack.version ? 'v' + pack.version : '—';
+    const models = document.createElement('div');
+    if (pack.models.length > 1) {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = pack.models.length + ' modelli';
+      summary.title = pack.models.join('\n');
+      const list = document.createElement('p');
+      list.className = 'sub';
+      list.textContent = pack.models.join(' · ');
+      details.append(summary, list);
+      models.append(details);
+    } else models.textContent = pack.models[0] || '—';
+    const status = document.createElement('span');
+    status.className = pack.valid ? 'sub' : 'sub warn';
+    status.textContent = !pack.valid ? 'Non valido' : pack.busy ? 'VM attive' : '';
+    item.append(family, version, models, status);
+    if (local) {
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      for (const [op, label] of [['exportUnofficial', 'Esporta'], ['removeUnofficial', 'Rimuovi']]) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.op = op;
+        button.dataset.family = pack.family;
+        button.textContent = label;
+        button.setAttribute('aria-label', label + ' pack ' + pack.family);
+        if (op === 'removeUnofficial') button.className = 'danger';
+        button.disabled = true;
+        actions.append(button);
+      }
+      item.append(actions);
+    }
+    return item;
+  },
+
+  controls(get, data, local, canAct) {
     const section = get('unofficial');
-    const models = data.unofficialModels;
-    section.hidden = !local || !Array.isArray(models);
+    const packs = data.unofficialPacks;
+    section.hidden = !Array.isArray(packs);
     if (section.hidden) return;
-    const installed = data.unofficialInstalled ?? models.length > 0;
-    const status = !installed ? 'Nessun modello aggiuntivo installato.' :
-      !models.length ? 'Pacchetto incompleto o incompatibile. Rimuovilo prima di importarne un altro.' :
-      'Modelli sperimentali · ' + models.join(', ') + (data.unofficialBusy ?
-        ' · Ferma le VM del pacchetto per rimuoverlo.' : ' · Rimuovi il pacchetto prima di importarne un altro.');
+    get('unofficial-import').hidden = get('unofficial-note').hidden = !local;
+    const status = data.unofficialTransfer ? 'Gestione pacchetti in corso…' :
+      packs.length ? '' : 'Nessun pacchetto installato.';
     const label = get('unofficial-status');
     if (label.textContent !== status) label.textContent = status;
-    for (const button of section.querySelectorAll('[data-op]')) {
-      const op = button.dataset.op;
-      button.dataset.blocked = String(op === 'deployUnofficial' ? installed || !!data.unofficialBusy :
-        op === 'removeUnofficial' ? !installed || !!data.unofficialBusy : !models.length);
+    // Non perdere focus o elenco aperto quando si aggiorna l’inventario.
+    const signature = JSON.stringify([local, packs]);
+    if (this.rendered !== signature) {
+      get('unofficial-list').replaceChildren(...packs.map(pack => this.row(pack, local)));
+      this.rendered = signature;
     }
+    for (const button of section.querySelectorAll('[data-op]')) {
+      const { op, family } = button.dataset;
+      button.dataset.blocked = String(!local || !this.allowed(data, op, family));
+    }
+    const profile = get('pxc-profile');
+    const installed = packs.some(p => p.family === 'PXC' && p.valid);
+    const selected = data.pxcProfile === 'pxc';
+    if ((installed || selected) && profile.options.length === 1)
+      profile.add(new Option('Unofficial Pack PXC', 'pxc'));
+    if (!installed && !selected && profile.options.length > 1) profile.remove(1);
+    if (profile.options.length > 1) profile.options[1].disabled = !installed;
+    profile.value = selected ? 'pxc' : 'siemens';
+    profile.disabled = !local || !canAct || data.unofficialTransfer || data.pxcBusy || (!installed && !selected);
+    get('pxc-note').textContent = !local ? 'Per cambiare profilo usa la GUI locale dell’Helper.' :
+      !installed && !selected ? 'Importa il pack PXC per scegliere il profilo.' :
+      data.pxcBusy ? 'Ferma tutte le PXC, comprese quelle in pausa, per cambiare profilo.' :
+      'Si applica ai prossimi avvii delle PXC di tutti i progetti.';
   },
 
-  signature(data, endpoint) {
-    return JSON.stringify([endpoint.connectionId, data.unofficialModels, data.unofficialInstalled]);
+  // Solo l’Helper può conoscere la famiglia alla lettura del file di importazione.
+  allowed(data, op, mode) {
+    if (data.unofficialTransfer || !Array.isArray(data.unofficialPacks)) return false;
+    if (op === 'deployUnofficial') return true;
+    if (op === 'setPxcProfile')
+      return !data.pxcBusy && mode !== data.pxcProfile &&
+        (mode === 'siemens' || (mode === 'pxc' && data.unofficialPacks.some(p => p.family === 'PXC' && p.valid)));
+    const pack = data.unofficialPacks.find(p => p.family === mode);
+    return !!pack && (op === 'removeUnofficial' ? !pack.busy : op === 'exportUnofficial' && pack.valid);
   },
 
-  request(op, data, endpoint, ask, execute) {
-    if (op !== 'removeUnofficial') return execute({ op });
-    ask({ op }, data.unofficialModels.join(', ') || 'Unofficial Pack', 'Rimuovere l’Unofficial Pack?',
-      'I modelli aggiuntivi scompariranno dall’elenco delle stazioni. Il simulatore ufficiale e i dischi delle VM resteranno invariati. Per riutilizzarli, importa di nuovo lo stesso pacchetto.',
-      'Rimuovi', this.signature(data, endpoint));
+  signature(data, endpoint, mode) {
+    return JSON.stringify([endpoint.connectionId, data.unofficialPacks?.find(p => p.family === mode),
+      mode === 'PXC' && data.pxcProfile]);
+  },
+
+  request(op, mode, data, endpoint, ask, execute) {
+    if (!this.allowed(data, op, mode)) return;
+    if (op !== 'removeUnofficial') return execute({ op, mode });
+    const effect = mode === 'PXC' ? 'Le PXC useranno il profilo Siemens ai prossimi avvii.' :
+      'Le stazioni PXG3 scompariranno dall’elenco finché non importerai di nuovo il pack.';
+    ask({ op, mode }, 'Unofficial Pack · ' + mode, 'Rimuovere il pack ' + mode + '?',
+      effect + ' I dischi delle stazioni e gli altri pacchetti verranno conservati.',
+      'Rimuovi', this.signature(data, endpoint, mode));
   },
 
   run(command, perform) {
     const progress = {
       deployUnofficial: 'Importazione dell’Unofficial Pack…',
       exportUnofficial: 'Esportazione dell’Unofficial Pack…',
-      removeUnofficial: 'Rimozione dell’Unofficial Pack…'
+      removeUnofficial: 'Rimozione dell’Unofficial Pack…',
+      setPxcProfile: 'Salvataggio del profilo PXC…'
     };
     return perform(command, progress[command.op], 'Operazione completata.');
   }

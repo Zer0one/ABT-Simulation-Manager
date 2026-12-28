@@ -90,6 +90,7 @@ internal static class RuntimeStore
     internal static string BaseDisk => RuntimePackage.LinuxBase;
     internal static string Kernel => RuntimePackage.LinuxKernel;
     internal static string BaseHash => Current()?.BaseHash ?? "";
+    internal static string KernelHash => Current()?.KernelHash ?? "";
     internal static string[] Models() => Current()?.Models.ToArray() ?? [];
 
     // Il metadato è separato dai tre file obbligatori. Un'installazione

@@ -130,7 +130,12 @@ internal sealed class Vm : IDisposable
               Path.GetFullPath(disk)!=Path.GetFullPath(baseDisk),"Percorso disco non valido.");
         try {
             Prepare(baseDisk,disk,creating,extra,mac!);
-            return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra);
+            // Il controllore parte anche al ripristino automatico. I controlli
+            // degli archivi e le prove senza TAP usano sempre la base originale.
+            string? profileLayer = extra==null && tap!=null && UnofficialPack.PxcProfile=="pxc"
+                ? UnofficialPack.PxcLayer(model,RuntimeStore.BaseHash,RuntimeStore.KernelHash,disk)
+                : null;
+            return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra,profileLayer:profileLayer);
         }
         catch (OperatorError) { throw; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SocketException
@@ -155,7 +160,7 @@ internal sealed class Vm : IDisposable
     }
 
     Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key,bool prelaunch=false,
-        ExtraProfile? extra=null)
+        ExtraProfile? extra=null, string? profileLayer=null)
     {
         static string Escape(string value) => value.Replace(",",",,");
         var temp = Directory.CreateTempSubdirectory("abt-qmp-");
@@ -172,11 +177,21 @@ internal sealed class Vm : IDisposable
                 "-kernel",kernel,"-append","root=/dev/vda console=ttyAMA0,115200 vd_mode=standalone vd_id="+model+" vd_orderinfo="+model,
                 "-object",ObjectSpec,
                 "-blockdev","driver=file,node-name=parentfile,filename="+Escape(baseDisk)+",read-only=on",
-                "-blockdev","driver=qcow2,node-name=parentdisk,file=parentfile,read-only=on,encrypt.format=luks,encrypt.key-secret=sec0",
-                "-blockdev","driver=file,node-name=asfile,filename="+Escape(disk),
-                "-blockdev","driver=qcow2,node-name=disk0,file=asfile,backing=parentdisk",
-                "-device","virtio-blk-device,drive=disk0"
+                "-blockdev","driver=qcow2,node-name=parentdisk,file=parentfile,read-only=on,encrypt.format=luks,encrypt.key-secret=sec0"
             ];
+            if(extra==null){
+                // Il backing è sempre esplicito, anche se il profilo è stato
+                // preparato su Windows. Solo il disco della AS è scrivibile.
+                if(profileLayer!=null)args.AddRange([
+                    "-blockdev","driver=file,node-name=profilefile,filename="+Escape(profileLayer)+",read-only=on",
+                    "-blockdev","driver=qcow2,node-name=profiledisk,file=profilefile,backing=parentdisk,read-only=on"
+                ]);
+                args.AddRange([
+                    "-blockdev","driver=file,node-name=asfile,filename="+Escape(disk),
+                    "-blockdev","driver=qcow2,node-name=disk0,file=asfile,backing="+(profileLayer==null?"parentdisk":"profiledisk"),
+                    "-device","virtio-blk-device,drive=disk0"
+                ]);
+            }
             if (tap==null) args.AddRange(["-nic","none"]);
             else args.AddRange(["-netdev","tap,id=net0,ifname="+tap+",script=no,downscript=no",
                                 "-device","virtio-net-device,netdev=net0,mac="+mac]);
