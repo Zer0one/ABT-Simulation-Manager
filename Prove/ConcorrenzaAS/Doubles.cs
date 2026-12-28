@@ -12,6 +12,7 @@ internal static class Fixture {
     internal static Action<string> Step=_=>{};
     internal static string? MissingDisk;
     internal static readonly ConcurrentDictionary<int,string> States=new();
+    internal static readonly ConcurrentDictionary<int,string> Profiles=new();
     internal static readonly ConcurrentDictionary<int,int> Polls=new();
 }
 internal sealed record Station(string Id,string Code,string Model,int? Instance,string? Ip,string? Description=null,int? UdpPort=47808);
@@ -79,13 +80,19 @@ internal static class TapDevices {
     }
     public static void Remove(int n,string guid)=>Devices.TryRemove(n,out _);
 }
+internal static class PxcPack {
+    public static bool Valid()=>UnofficialPack.HasPxc;
+}
 internal static class UnofficialPack {
     public static bool IsCustom(string model)=>model.Equals("PXG3.W100-2",StringComparison.OrdinalIgnoreCase);
     static readonly ConcurrentDictionary<string,bool> installed=new();
     public static string PxcProfile{get;private set;}="siemens";
     public static bool Installed=>installed.ContainsKey("PXG3");
     public static string[] Models()=>Installed?["PXG3.W100-2"]:[];
-    public static object Inventory(bool pxcBusy,bool pxgBusy)=>installed.Keys.Select(family=>new{family,busy=family=="PXC"?pxcBusy:pxgBusy}).ToArray();
+    public static bool HasPxc=>installed.ContainsKey("PXC");
+    public static void RequirePxcProfile()=>Local.Require(HasPxc,"Missing pack");
+    public record PackInfo(string Family,bool Busy,bool Valid);
+    public static PackInfo[] Inventory(bool pxcBusy,bool pxgBusy)=>installed.Keys.Select(family=>new PackInfo(family,family=="PXC"?pxcBusy:pxgBusy,true)).ToArray();
     public static bool Affects(string family,string? model)=>family=="PXG3"?IsCustom(model??""):model=="PXC7.E400L";
     public static string Detect(string path)=>path=="pxc.abtruntime"?"PXC":"PXG3";
     public static void Import(string path,string family){
@@ -99,6 +106,7 @@ internal static class UnofficialPack {
         PxcProfile=mode;
     }
     public static void Remove(string family){
+        Fixture.Step("remove-"+family);
         Local.Require(installed.TryRemove(family,out _),"Missing pack");
         if(family=="PXC")PxcProfile="siemens";
     }
@@ -155,12 +163,16 @@ internal static class VmProcess {
     }
 }
 internal sealed record MonitorRequest(string Op,string? Id=null,string? Generation=null,string? FirmwareId=null,int? Tap=null,
-    string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null);
+    string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null,string? Profile=null);
 internal sealed record MonitorResult(string State,int Pid,long Started,string? Error=null,bool ForceStop=false,
     string? LinkIssue=null,string? CurrentIp=null,string? PrimaryHint=null);
 internal static class MonitorWorker {
     public static MonitorResult Send(Session vm,MonitorRequest req){
         var instance=vm.Instance!.Value;
+        if(req.Op=="start"){
+            Local.Require(req.Profile!=null&&req.Profile==vm.Profile,"Missing or inconsistent profile");
+            Fixture.Profiles[instance]=req.Profile!;
+        }
         if(req.Op=="status")Fixture.Polls.AddOrUpdate(instance,1,(_,n)=>n+1);
         Fixture.Step(req.Op+"-"+instance);
         string state=req.Op switch{

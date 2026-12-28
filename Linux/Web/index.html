@@ -180,6 +180,14 @@
           </button>
         </div>
         <output id="station-count" class="sub" for="station-filter" aria-label="AS visibili su totali"></output>
+        <div id="project-controls" role="group" aria-label="Comandi per l’intero progetto" hidden>
+          <span id="project-progress" role="status">Progetto</span>
+          <button type="button" class="danger" data-project-op="stopProject" disabled
+                  title="Ferma tutte le VM in esecuzione e in pausa, anche quelle nascoste dal filtro.">Ferma</button>
+          <button type="button" id="project-pause" data-project-op="pauseProject" disabled>Pausa</button>
+          <button type="button" data-project-op="restartProject" disabled
+                  title="Riavvia tutte le VM in esecuzione, anche quelle nascoste dal filtro. Le altre restano ferme o in pausa.">Riavvia</button>
+        </div>
       </div>
     </div>
     <div class="banner" id="stale" role="status">Connessione all’Helper in corso…</div>
@@ -221,7 +229,7 @@
         </div>
         <div id="station-table" hidden>
           <div class="row head">
-            <div>Stazione</div><div>Descrizione</div><div>VM QEMU</div><div>Associazione</div>
+            <div>Stazione</div><div>Descrizione</div><div>VM QEMU</div><div>Profilo</div><div>Associazione</div>
             <div>Collegamento effettivo</div><div>Comandi</div>
           </div>
           <div id="station-list"></div>
@@ -296,7 +304,7 @@
         <section class="bar" id="unofficial" aria-labelledby="unofficial-title" hidden>
           <div>
             <h2 id="unofficial-title">Unofficial Pack</h2>
-            <p class="sub" id="unofficial-note">Importa solo file .abtruntime attendibili. Con il profilo Siemens puoi gestire il pack PXC anche con le PXC attive. Per modificare un pack in uso ferma le VM che lo utilizzano, comprese quelle in pausa.</p>
+            <p class="sub" id="unofficial-note">Importa solo file .abtruntime attendibili. Per modificare un pack ferma le VM che lo utilizzano, comprese quelle in pausa. Le PXC con profilo Siemens possono restare attive.</p>
             <p id="unofficial-status" role="status"></p>
           </div>
           <div class="actions" id="unofficial-import">
@@ -304,7 +312,7 @@
             <button type="button" data-op="deployUnofficial" aria-describedby="unofficial-note" disabled>Importa</button>
           </div>
           <div id="pxc-settings">
-            <label for="pxc-profile">Profilo di simulazione PXC</label>
+            <label for="pxc-profile">Profilo predefinito PXC</label>
             <select id="pxc-profile" aria-describedby="pxc-note" disabled>
               <option value="siemens">Siemens</option>
             </select>

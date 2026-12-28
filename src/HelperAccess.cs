@@ -9,7 +9,8 @@ internal sealed class HelperAccess : IDisposable
 {
     internal const int Protocol=3; // storage.path ora identifica l'intera base dell'Helper.
     internal static bool Permitted(string op)=>op is "status" or "start" or "stop" or "pause" or "resume"
-        or "restart" or "reset" or "pin" or "export" or "import" or "network" or "createTap" or "removeTap" or "autoStartSet";
+        or "restart" or "reset" or "pin" or "export" or "import" or "network" or "createTap" or "removeTap" or "autoStartSet"
+        or "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject";
 
     Answer Receive(Request req)
     {

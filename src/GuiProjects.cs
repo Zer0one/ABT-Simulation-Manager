@@ -117,7 +117,8 @@ internal sealed class GuiProjects
     }
 
     internal static bool Handles(string op)=>op is "folder" or "pickFolder" or "dropFolder" or "browse" or
-        "status" or "pin" or "start" or "pause" or "resume" or "stop" or "restart" or "reset" or "import" or "export";
+        "status" or "pin" or "start" or "pause" or "resume" or "stop" or "restart" or "reset" or "import" or "export" or
+        "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject";
 
     internal async Task<Answer> Dispatch(Request command,Func<Request,Task<Answer>> send,bool local=true)
     {

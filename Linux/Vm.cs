@@ -106,8 +106,10 @@ internal sealed class Vm : IDisposable
     }
 
     public static Vm Start(string baseDisk, string kernel, string disk, string model,
-                           string mac, string? tap, string key, bool creating=true, string? firmware=null)
+                           string mac, string? tap, string key, bool creating=true, string? firmware=null,string? profile=null)
     {
+        Check(profile==null || (UnofficialPack.IsCustom(model) ? profile=="pxg3" :
+            profile=="siemens" || profile=="pxc" && UnofficialPack.Affects("PXC",model)), "Profilo della AS non valido.");
         ExtraProfile? extra=null;
         if(UnofficialPack.IsCustom(model)){
             Check(key=="","Il profilo aggiuntivo non usa la chiave Siemens.");
@@ -132,8 +134,8 @@ internal sealed class Vm : IDisposable
             Prepare(baseDisk,disk,creating,extra,mac!);
             // Il controllore parte anche al ripristino automatico. I controlli
             // degli archivi e le prove senza TAP usano sempre la base originale.
-            string? profileLayer = extra==null && tap!=null && UnofficialPack.PxcProfile=="pxc"
-                ? UnofficialPack.PxcLayer(model,RuntimeStore.BaseHash,RuntimeStore.KernelHash,disk)
+            string? profileLayer = extra==null && tap!=null && (profile??UnofficialPack.PxcProfile)=="pxc"
+                ? UnofficialPack.PxcLayer(model,RuntimeStore.BaseHash,RuntimeStore.KernelHash,disk,profile)
                 : null;
             return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra,profileLayer:profileLayer);
         }

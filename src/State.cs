@@ -18,6 +18,8 @@ internal sealed class Slot
     public string Code{get;set;}="";
     public string Project{get;set;}="";
     public string Model{get;set;}="";
+    // null segue il profilo generale dell'Helper, anche per gli avvii automatici.
+    public string? ProfileMode{get;set;}
     public string? LastRun{get;set;}
     public int? Pin{get;set;}
     public bool Npcap{get;set;}
@@ -32,6 +34,7 @@ internal sealed class Slot
 internal sealed record AutoStartPlan(string Generation,string? Ip,int? Instance,int? UdpPort,string? NpcapDevice);
 internal sealed class Session
 {
+    public string? Profile{get;set;}
     public string Token{get;set;}=Guid.NewGuid().ToString("N");
     public int? Tap{get;set;}
     public string? NetworkName{get;set;}

@@ -31,7 +31,7 @@ internal static class Firmware
 
 internal sealed class Guest:IDisposable
 {
-    internal Guest(string layer,string mac,string? tap,string model,int? networkPort=null)=>throw new NotSupportedException();
+    internal Guest(string layer,string mac,string? tap,string model,int? networkPort=null,string? stationProfile=null)=>throw new NotSupportedException();
     internal int Pid=>throw new NotSupportedException();
     internal long Started=>throw new NotSupportedException();
     internal bool Done=>throw new NotSupportedException();

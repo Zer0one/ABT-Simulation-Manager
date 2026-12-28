@@ -67,7 +67,7 @@ internal sealed class Guest:IDisposable
     internal long Started=>process.StartTime.ToUniversalTime().Ticks;
     internal bool Done=>process.HasExited;
     internal bool CanForceStop=>false;
-    internal Guest(string layer,string mac,string? tap,string model,int? networkPort=null)
+    internal Guest(string layer,string mac,string? tap,string model,int? networkPort=null,string? stationProfile=null)
     {
         var start=Real
             ?new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),

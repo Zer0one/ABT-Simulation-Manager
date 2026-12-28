@@ -1,5 +1,114 @@
 'use strict';
 
+// Il selettore rimane in tabella anche quando il modello offre un solo profilo.
+function stationProfile(station, defaultProfile, enabled) {
+  const cell = document.createElement('div');
+  cell.className = 'station-profile';
+  const label = document.createElement('span');
+  label.className = 'narrow';
+  label.textContent = 'Profilo';
+  const menu = document.createElement('select');
+  menu.dataset.profile = station.id;
+  menu.setAttribute('aria-label', 'Profilo di ' + station.code);
+  const labels = { siemens: 'Siemens', pxc: 'Unofficial Pack PXC', pxg3: 'Unofficial Pack PXG3' };
+  const pxc = /^PXC/i.test(station.model);
+  const selected = station.profile || (/^PXG3/i.test(station.model) ? 'pxg3' : pxc && defaultProfile);
+  const editable = pxc && station.canChangeProfile === true && !station.recovery && station.state === 'stopped';
+  if (editable) {
+    menu.add(new Option('Predefinito · ' + (defaultProfile === 'pxc' ? 'PXC' : 'Siemens'), 'default'));
+    menu.add(new Option(labels.siemens, 'siemens'));
+    menu.add(new Option(labels.pxc, 'pxc'));
+    menu.value = station.profileMode || 'default';
+  } else menu.add(new Option(labels[selected] || '—', selected || ''));
+  menu.title = station.profileMode === 'default' && labels[selected] ?
+    'Profilo predefinito · ' + labels[selected] : menu.selectedOptions[0]?.textContent || '';
+  menu.dataset.blocked = String(!editable);
+  menu.disabled = !editable || !enabled;
+  cell.append(label, menu);
+  return cell;
+}
+
+// L’Helper sceglie le VM dall’intero progetto. Il filtro resta confinato alla tabella.
+function createProjectControls({ get, inventory, connection, ready, projectLabel, ask, send, refresh, announce, failed }) {
+  const group = get('project-controls'), pause = get('project-pause'), progress = get('project-progress');
+  const actions = {
+    stopProject: ['canStop', 'Arresto'],
+    pauseProject: ['canPause', 'Pausa'],
+    resumeProject: ['canResume', 'Ripresa'],
+    restartProject: ['canRestart', 'Riavvio']
+  };
+  const sending = new Set();
+  const scope = () => JSON.stringify([connection(), inventory().projectId]);
+  let lastScope, lastJob, wasRunning;
+
+  function allowed(op) {
+    const control = inventory().projectControl;
+    return ready() && !sending.has(scope()) && control?.revision && !control.operation &&
+      Object.hasOwn(actions, op) && control[actions[op][0]] === true;
+  }
+
+  function update() {
+    const control = inventory().projectControl;
+    group.hidden = !control;
+    if (!control) return;
+    const active = control.operation;
+    const resume = active === 'resumeProject' || (active !== 'pauseProject' && control.remembered > 0);
+    pause.dataset.projectOp = resume ? 'resumeProject' : 'pauseProject';
+    pause.textContent = resume ? 'Riprendi' : 'Pausa';
+    pause.classList.toggle('accent', resume && !!control.canResume);
+    pause.title = resume ?
+      'Riprende solo le VM ancora sospese dalla pausa di progetto (' + control.remembered + ' memorizzate).' :
+      'Sospende tutte le VM in esecuzione, anche quelle nascoste dal filtro. Le VM già in pausa restano escluse.';
+    for (const button of group.querySelectorAll('button')) button.disabled = !allowed(button.dataset.projectOp);
+
+    const text = active ? (actions[active]?.[1] || 'Progetto') + ' ' + control.completed + '/' + control.total : 'Progetto';
+    if (progress.textContent !== text) progress.textContent = text;
+    const key = scope();
+    if (!active && control.message && key === lastScope && (wasRunning || lastJob !== control.jobId))
+      announce(control.message, control.failed ? 'error' : 'ok');
+    lastScope = key;
+    lastJob = control.jobId;
+    wasRunning = Boolean(active);
+  }
+
+  function valid(command, signature) {
+    return signature === scope() && command.projectId === inventory().projectId &&
+      allowed(command.op) && command.revision === inventory().projectControl.revision;
+  }
+
+  async function run(command) {
+    const key = scope();
+    if (!valid(command, key)) return;
+    sending.add(key);
+    update();
+    try {
+      await send(command);
+    } catch (error) {
+      if (key === scope()) failed(error);
+    } finally {
+      if (key === scope()) await refresh();
+      sending.delete(key);
+      update();
+    }
+  }
+
+  group.addEventListener('click', event => {
+    const op = event.target.closest('button')?.dataset.projectOp;
+    if (!allowed(op)) return;
+    const data = inventory();
+    const command = { op, projectId: data.projectId, revision: data.projectControl.revision };
+    if (op === 'pauseProject' || op === 'resumeProject') return run(command);
+    const stop = op === 'stopProject';
+    const target = stop ? 'Tutte le VM in esecuzione e in pausa verranno fermate.' :
+      'Verranno riavviate solo le VM in esecuzione. Le VM già in pausa resteranno sospese.';
+    ask(command, projectLabel(), stop ? 'Fermare le VM del progetto?' : 'Riavviare le VM del progetto?',
+      target + ' Il comando include anche le AS nascoste dal filtro. Le modifiche non salvate possono andare perse.',
+      stop ? 'Ferma' : 'Riavvia', scope());
+  });
+
+  return { update, valid, run, handles: op => Object.hasOwn(actions, op) };
+}
+
 // Le impostazioni appartengono all’Helper connesso, indipendentemente dal progetto.
 function createAutoStartControls(get, perform) {
   const toggle = get('auto-start-enabled');
@@ -82,6 +191,7 @@ function createVmStatus(el, withTip) {
     restart: ['Riavvio…', 'Reset della VM senza chiudere QEMU.'],
     reset: ['Ripristino…', 'Eliminazione del disco della AS.'],
     pin: ['Associazione…', 'Modifica del collegamento di rete.'],
+    setStationProfile: ['Profilo…', 'Salvataggio del profilo della AS.'],
     import: ['Importazione…', 'Lettura del disco da archivio.'],
     export: ['Esportazione…', 'Salvataggio del disco in archivio.'],
     queued: ['In attesa…', 'Comando in coda.'],
@@ -170,7 +280,7 @@ function createStationOperations({ connection, project, ready, stationById, conf
       row.dataset.operation = op;
       row.setAttribute('aria-busy', 'true');
       status.replaceChildren(indicator);
-      row.querySelectorAll('[data-op], [data-pin]').forEach(control => {
+      row.querySelectorAll('[data-op], [data-pin], [data-profile]').forEach(control => {
         control.dataset.blocked = 'true';
         control.disabled = true;
       });

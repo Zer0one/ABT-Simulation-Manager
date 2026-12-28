@@ -45,7 +45,29 @@ internal static class VmHost
     [DllImport("libc",SetLastError=true)] static extern int accept4(int fd, IntPtr address, IntPtr length, int flags);
     [DllImport("libc")] static extern uint geteuid();
 
-    internal static bool IsTapOwner(string owner)=>owner==geteuid().ToString(CultureInfo.InvariantCulture);
+    static bool IsTapOwner(string owner)=>owner==geteuid().ToString(CultureInfo.InvariantCulture);
+
+    // L'Helper non dispone di privilegi per spostare interfacce.
+    internal static string? CheckTap(BridgeInfo network,string name, bool owned)
+    {
+        if(network.Issue!=null)return network.Issue;
+        string path = "/sys/class/net/" + name;
+        if (!Directory.Exists(path)) return "TAP mancante";
+        try {
+            string Read(string field) => File.ReadAllText(Path.Combine(path, field)).Trim();
+            if (Read("ifalias")!="abt-sim" || !IsTapOwner(Read("owner")) ||
+                (Convert.ToInt32(Read("tun_flags"), 16) & 2) == 0 ||
+                Read("master/ifindex") != File.ReadAllText($"/sys/class/net/{network.DeviceId}/ifindex").Trim())
+                return "TAP esterna al bridge " + network.DeviceId;
+            if ((Convert.ToInt32(Read("flags"), 16) & 1) == 0)
+                return "TAP disabilitata";
+            if (!owned && Read("carrier") != "0") return "TAP già occupata";
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or OverflowException) {
+            return "Impossibile verificare la TAP";
+        }
+    }
 
     static byte[] Option(int fd, int option, int size)
     {
@@ -211,9 +233,9 @@ internal static class VmHost
             if (!Running) {
                 if (cmd.Op is "status" or "stop" or "forceStop") return Stopped;
                 Local.Require(cmd.Op == "start","VM non in esecuzione.");
-                var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap,cmd.Model!,out var creating,out var firmware);
+                var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap,cmd.Model!,out var creating,out var firmware,out var profile);
                 machine = Vm.Start(Local.BaseDisk,RuntimeStore.Kernel,disk,cmd.Model!,
-                    SimulationProject.VmMac(cmd.Id!),"ABTSimTAP" + Number(tap),cmd.Key!,creating,firmware);
+                    SimulationProject.VmMac(cmd.Id!),"ABTSimTAP" + Number(tap),cmd.Key!,creating,firmware,profile);
                 token = cmd.Token;
                 id = cmd.Id;
             } else {

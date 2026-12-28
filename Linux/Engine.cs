@@ -11,11 +11,12 @@ internal sealed partial class Engine : IDisposable
     readonly BacnetMonitor bacnet = new();
     BridgeInfo network = new("br-abt",[],"","In attesa del bridge.",true);
     sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null,
-        string? DiskRoot=null, AutoStation? Restore=null);
+        string? DiskRoot=null, AutoStation? Restore=null, string? ProfileMode=null);
     sealed record Tap(int Number, string Name, string Status, string? Reason,
         string? Owner, string? Project, bool Fixed, string Revision);
 
     readonly object gate = new();
+    readonly ProjectControl projectControl = new();
     readonly Dictionary<string, Slot> slots;
     readonly Dictionary<string, VmControl> active = new();
     readonly Dictionary<string, string> changes = new();
@@ -25,6 +26,8 @@ internal sealed partial class Engine : IDisposable
     readonly HashSet<string> refreshing = new();
     bool bridgeBusy;
     string? packWrite;
+    string? priorPxcProfile;
+    bool changingDefault;
     bool packBusy;
     // Include la finestra prima dell'assegnazione della TAP e prima che il
     // registro conosca un nuovo disco. Anche l'avvio automatico passa da qui.
@@ -73,6 +76,8 @@ internal sealed partial class Engine : IDisposable
         var pins = new HashSet<int>();
         foreach (var (id, slot) in slots) {
             Local.Require(id.Length == 64 && id.All(char.IsAsciiHexDigit) && slot != null &&
+                slot.ProfileMode is null or "pxc" or "siemens" &&
+                slot.Lease?.Profile is null or "pxc" or "siemens" or "pxg3" &&
                 (slot.Pin == null || slot.Pin is >= 1 and <= TapPool.Maximum && pins.Add(slot.Pin.Value)) &&
                 (slot.Lease==null || slot.Lease.Tap is >= 1 and <= TapPool.Maximum &&
                     (slot.Pin==slot.Lease.Tap || slot.Pin==null && pins.Add(slot.Lease.Tap)) &&
@@ -109,7 +114,7 @@ internal sealed partial class Engine : IDisposable
     {
         if(!autoEnabled || slot.Firmware==null)slot=slot with {Restore=null};
         var next = new Dictionary<string,Slot>(slots);
-        if (slot.Pin == null && slot.Firmware == null) next.Remove(id);
+        if (slot.Pin == null && slot.Firmware == null && slot.ProfileMode == null) next.Remove(id);
         else next[id] = slot;
         PrivateSettings.Save(registry,next);
         if (next.ContainsKey(id)) slots[id] = slot;
@@ -233,11 +238,55 @@ internal sealed partial class Engine : IDisposable
         }
     }
 
-    bool PackInUse(string family) =>
-        active.Values.Any(vm=>UnofficialPack.Affects(family,vm.Station.Model)) ||
-        pendingDisks.Values.Any(model=>UnofficialPack.Affects(family,model));
+    // Durante la sostituzione del pack il file con la scelta generale può
+    // mancare per un istante. Una VM attiva conserva il profilo di avvio.
+    string PxcDefault => priorPxcProfile ?? UnofficialPack.PxcProfile;
+    string Profile(string model,Slot? slot) =>
+        UnofficialPack.IsCustom(model) ? "pxg3" : !UnofficialPack.Affects("PXC",model) ? "siemens" :
+        slot?.Lease?.Profile ?? slot?.ProfileMode ?? PxcDefault;
 
-    bool ChangingPack(string model) => packWrite!=null && UnofficialPack.Affects(packWrite,model);
+    bool PackInUse(string family,bool all=false)
+    {
+        bool Uses(string id,string model) => UnofficialPack.Affects(family,model) &&
+            (all || family!="PXC" || Profile(model,slots.GetValueOrDefault(id))=="pxc");
+        return active.Any(x=>Uses(x.Key,x.Value.Station.Model)) ||
+            pendingDisks.Any(x=>Uses(x.Key,x.Value)) ||
+            autoBusy && autoEnabled && slots.Any(x=>x.Value.Restore!=null && Uses(x.Key,x.Value.Model));
+    }
+
+    bool ChangingPack(string id,string model) => packWrite!=null && UnofficialPack.Affects(packWrite,model) &&
+        (changingDefault || packWrite!="PXC" || Profile(model,slots.GetValueOrDefault(id))=="pxc");
+
+    // Rimuovere anche le preferenze che riattiverebbero il profilo a una
+    // futura importazione. Conservare dischi, associazioni e scelte Siemens.
+    void RemovePxcPack()
+    {
+        var overrides=slots.Where(x=>x.Value.ProfileMode=="pxc").Select(x=>x.Key).ToArray();
+        if(overrides.Length==0){UnofficialPack.Remove("PXC");return;}
+        var next=new Dictionary<string,Slot>(slots);
+        foreach(string id in overrides){
+            var slot=slots[id] with {ProfileMode=null};
+            if(slot.Pin==null && slot.Firmware==null)next.Remove(id);
+            else next[id]=slot;
+        }
+        // Sotto gate, così nessun salvataggio concorrente può perdere una
+        // modifica. Se il registro non è scrivibile il pack resta intatto.
+        PrivateSettings.Save(registry,next);
+        try { UnofficialPack.Remove("PXC"); }
+        catch when(Directory.Exists(PxcPack.Root)){
+            PrivateSettings.Save(registry,slots);
+            throw;
+        }
+        finally {
+            if(!Directory.Exists(PxcPack.Root)){
+                foreach(string id in overrides){
+                    if(next.TryGetValue(id,out var slot))slots[id]=slot;
+                    else slots.Remove(id);
+                    changes[id]=NewRevision();
+                }
+            }
+        }
+    }
 
     internal object ManageUnofficial(string op,string? path,string? mode)
     {
@@ -249,21 +298,24 @@ internal sealed partial class Engine : IDisposable
                 "removeUnofficial" or "exportUnofficial" when mode is "PXC" or "PXG3"=>mode,
                 _=>throw new OperatorError("Indicare la tipologia di pack o il profilo di simulazione.")
             };
-            // Con Siemens attivo il pack PXC non partecipa agli avvii. Il cambio di profilo invece riguarda tutte le PXC.
-            bool affectsStations=op!="exportUnofficial" && (op=="setPxcProfile" || family!="PXC" || UnofficialPack.PxcProfile!="siemens");
-            if(affectsStations)Local.Require(!PackInUse(family),
+            bool writing=op!="exportUnofficial";
+            bool global=op=="setPxcProfile";
+            if(writing)Local.Require(!PackInUse(family,global),
                 $"Sono in corso simulazioni o operazioni su {family}. Fermare le VM interessate e attendere la fine delle operazioni.");
+            if(writing && family=="PXC")priorPxcProfile=UnofficialPack.PxcProfile;
             packBusy=true;
-            packWrite=affectsStations?family:null;
+            packWrite=writing?family:null;
+            changingDefault=global;
             try{
                 switch(op){
                     case "deployUnofficial": Outside(()=>UnofficialPack.Import(path!,family)); break;
                     case "exportUnofficial": Outside(()=>UnofficialPack.Export(path!,family)); break;
+                    case "removeUnofficial" when family=="PXC": RemovePxcPack(); break;
                     case "removeUnofficial": Outside(()=>UnofficialPack.Remove(family)); break;
                     case "setPxcProfile": Outside(()=>UnofficialPack.SetProfile(mode!)); break;
                     default: throw new OperatorError("Comando non disponibile.");
                 }
-                if(affectsStations){
+                if(writing){
                     if(family=="PXC")pxcRevision=NewRevision();
                     else packRevision=NewRevision();
                 }
@@ -273,29 +325,7 @@ internal sealed partial class Engine : IDisposable
                     "setPxcProfile"=>"Profilo di simulazione PXC aggiornato.",
                     _=>$"Unofficial Pack {family} esportato."
                 }};
-            }finally{packWrite=null;packBusy=false;Monitor.PulseAll(gate);}
-        }
-    }
-
-    // L'Helper non dispone di privilegi per spostare interfacce.
-    string? CheckTap(string name, bool owned)
-    {
-        if(network.Issue!=null)return network.Issue;
-        string path = "/sys/class/net/" + name;
-        if (!Directory.Exists(path)) return "TAP mancante";
-        try {
-            string Read(string field) => File.ReadAllText(Path.Combine(path, field)).Trim();
-            if (Read("ifalias")!="abt-sim" || !VmHost.IsTapOwner(Read("owner")) ||
-                (Convert.ToInt32(Read("tun_flags"), 16) & 2) == 0 ||
-                Read("master/ifindex") != File.ReadAllText($"/sys/class/net/{network.DeviceId}/ifindex").Trim())
-                return "TAP esterna al bridge " + network.DeviceId;
-            if ((Convert.ToInt32(Read("flags"), 16) & 1) == 0)
-                return "TAP disabilitata";
-            if (!owned && Read("carrier") != "0") return "TAP già occupata";
-            return null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException or OverflowException) {
-            return "Impossibile verificare la TAP";
+            }finally{packWrite=null;priorPxcProfile=null;changingDefault=false;packBusy=false;Monitor.PulseAll(gate);}
         }
     }
 
@@ -309,7 +339,7 @@ internal sealed partial class Engine : IDisposable
             var slot = pair.Value != null ? slots[pair.Key] : pins.GetValueOrDefault(n);
             string name = Name(n);
             bool starting = pair.Value!=null && operations.GetValueOrDefault(pair.Key)=="start";
-            var reason = (starting ? null : pair.Value?.Issue) ?? CheckTap(name, pair.Value != null);
+            var reason = (starting ? null : pair.Value?.Issue) ?? VmHost.CheckTap(network,name, pair.Value != null);
             if(reason==null && !numbers.Contains(n))reason="TAP non gestita dal Manager.";
             string status = reason != null ? (reason == "TAP mancante" ? "missing" : "blocked")
                 : starting ? "reserved"
@@ -367,8 +397,19 @@ internal sealed partial class Engine : IDisposable
 
     // Carrier e composizione del pool cambiano anche per l'avvio di un'altra
     // AS. La disponibilità della TAP si ricontrolla alla prenotazione.
-    string Revision(string id, Station s, string state) =>
-        Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{(UnofficialPack.IsCustom(s.Model)?packRevision:keyRevision+pxcRevision)}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
+    string Revision(string id, Station s, string state)
+    {
+        string version=Profile(s.Model,slots.GetValueOrDefault(id)) switch {
+            "pxg3"=>packRevision,"pxc"=>keyRevision+pxcRevision,_=>keyRevision
+        };
+        return Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{version}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
+    }
+
+    bool CanSetProfile(SimulationProject project,Station station,Slot? slot) =>
+        project.Id!=SimulationProject.Sessions && !project.Version.StartsWith("5.") &&
+        slot?.Lease==null && !(autoBusy && autoEnabled && slot?.Restore!=null) &&
+        packWrite!="PXC" && UnofficialPack.Affects("PXC",station.Model) &&
+        (slot?.Firmware==null || string.Equals(slot.Model,station.Model,StringComparison.OrdinalIgnoreCase));
 
     string? Reason(SimulationProject? project, Station station, string id, Tap[] taps)
     {
@@ -377,7 +418,7 @@ internal sealed partial class Engine : IDisposable
         if (project?.Version.StartsWith("5.")==true) return "Convertire il progetto in ABT Site.";
         bool extra=UnofficialPack.IsCustom(station.Model);
         string identity=firmware;
-        if(ChangingPack(station.Model))return "Operazione sull’Unofficial Pack in corso.";
+        if(ChangingPack(id,station.Model))return "Operazione sull’Unofficial Pack in corso.";
         if(extra){
             if(!UnofficialPack.Installed)return "Importare l’Unofficial Pack.";
             identity=Vm.Fingerprint(UnofficialPack.Get(station.Model.ToUpperInvariant()));
@@ -416,8 +457,10 @@ internal sealed partial class Engine : IDisposable
         bool recovery = project?.Id == SimulationProject.Sessions;
         List<Station> stations = project?.Stations ?? [];
         var unofficialModels=UnofficialPack.Models();
-        bool pxcBusy=PackInUse("PXC"), pxgBusy=PackInUse("PXG3");
-        string pxcProfile=UnofficialPack.PxcProfile;
+        bool pxcBusy=PackInUse("PXC",all:true), pxgBusy=PackInUse("PXG3");
+        string pxcProfile=PxcDefault;
+        var unofficialPacks=UnofficialPack.Inventory(PackInUse("PXC"),pxgBusy);
+        bool pxcAvailable=unofficialPacks.Any(p=>p.Family=="PXC" && p.Valid);
         var rows = stations.Where(s=>recovery || !UnofficialPack.IsCustom(s.Model) ||
             unofficialModels.Contains(s.Model,StringComparer.OrdinalIgnoreCase)).Select(s => {
             string id = project!.StationKey(s,slots.ContainsKey);
@@ -426,21 +469,28 @@ internal sealed partial class Engine : IDisposable
             var operation=operations.GetValueOrDefault(id);
             string state = operation=="start" ? "stopped" : vm?.State ?? "stopped";
             string? reason = operation==null ? Reason(project,s,id,taps) : null;
-            bool editable=operation==null && !recovery && vm==null && slot?.Lease==null && !project.Version.StartsWith("5.") && !ChangingPack(s.Model);
+            bool editable=operation==null && !recovery && vm==null && slot?.Lease==null && !project.Version.StartsWith("5.") && !ChangingPack(id,s.Model);
             bool hasDisk=File.Exists(Disk(id));
             bool unofficial=UnofficialPack.IsCustom(s.Model);
+            string profile=Profile(s.Model,slot);
+            if(profile=="pxc" && !pxcAvailable && vm==null && packWrite!="PXC"){
+                profile="siemens";
+                reason="Profilo PXC non disponibile. Verificare l’Unofficial Pack.";
+            }
             bool supported=!unofficial && models.Contains(s.Model,StringComparer.OrdinalIgnoreCase);
             var lamp=bacnet.Read(id,state,slot?.Lease?.Token,
                 vm!=null && taps.Single(t=>t.Number==vm.Tap).Reason==null ? Name(vm.Tap) : null,
                 network.DeviceId,vm?.Station??s);
             return new {
                 s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason, operation, unofficial,
+                profile,profileMode=unofficial?"pxg3":slot?.ProfileMode??"default",
+                canChangeProfile=editable && pxcAvailable && CanSetProfile(project,s,slot),
                 pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
                 mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=lamp.CurrentIp, serialNumber=lamp.SerialNumber,
                 bacnet=lamp.State, bacnetDetail=lamp.Detail,
                 revision=Revision(id, s, state), forceStop=vm?.ForceStop==true, recovery, npcap=false, mode="tap",
                 canStart=operation==null && vm == null && reason == null,
-                canReset=operation==null && !recovery && vm == null && slot?.Firmware != null && !ChangingPack(s.Model),
+                canReset=operation==null && !recovery && vm == null && slot?.Firmware != null && !ChangingPack(id,s.Model),
                 hasDisk,
                 canExport=editable && hasDisk && slot?.Firmware==firmware && supported &&
                     string.Equals(slot?.Model,s.Model,StringComparison.OrdinalIgnoreCase),
@@ -455,8 +505,9 @@ internal sealed partial class Engine : IDisposable
         return new {platform="linux",stationTransfer=true,tapManagement=network.TapNumbers!=null,projectId=viewId ?? project?.Id, hasSessions=recovery || active.Count != 0 || slots.Values.Any(s=>s.Pin != null),
             stations=rows, taps, models=installed, image, storage, network=snapshot, qemu=remote?null:QemuInfo(),
             unofficialModels, unofficialInstalled=UnofficialPack.Installed, unofficialBusy=packBusy || pxgBusy,
-            unofficialPacks=UnofficialPack.Inventory(pxcBusy && pxcProfile!="siemens",pxgBusy), pxcProfile,
+            unofficialPacks, pxcProfile,
             pxcBusy, unofficialTransfer=packBusy,
+            projectControl=projectControl.Status(project,s=>ReadProjectVm(project!,s)),
             autoStart=AutoStartInfo(), remoteProject=remote ? null : shared.Description()};
     }
 
@@ -482,7 +533,7 @@ internal sealed partial class Engine : IDisposable
         if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
         try {
             Local.Require(!closed, "Helper in chiusura.");
-            if(req.Op=="status"){
+            if(req.Op=="status" || ProjectControl.Handles(req.Op)){
                 RefreshQemu();
                 Reap(concurrent:true);
             }
@@ -578,7 +629,26 @@ internal sealed partial class Engine : IDisposable
         else project.Validate(req.ProjectId);
 
         if (req.Op == "status") return Status(project, Inventory(), remote, viewId);
+        if (ProjectControl.Handles(req.Op))
+            return projectControl.Begin(gate,req,project,autoDelaySeconds,
+                s=>ReadProjectVm(project,s),(s,action)=>{
+                    string key=project.StationKey(s,slots.ContainsKey);
+                    string rev=Revision(key,s,active[key].State);
+                    DispatchStation(new(action,project.Id,s.Id,Revision:rev),null,project,s);
+                });
         var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
+        return DispatchStation(req,transferPath,project,station);
+    }
+
+    ProjectControl.Vm ReadProjectVm(SimulationProject project,Station station)
+    {
+        string id=project.StationKey(station,slots.ContainsKey);
+        return new(station,slots.GetValueOrDefault(id)?.Lease?.Token,active.GetValueOrDefault(id)?.State??"stopped",
+            operations.ContainsKey(id)||operations.ContainsKey(project.StationKey(station)));
+    }
+
+    object? DispatchStation(Request req,string? transferPath,SimulationProject project,Station station)
+    {
         string id = project.StationKey(station,slots.ContainsKey);
         // Per un archivio Windows precedente, Importa può concludersi con la
         // chiave storica. Prenotarla insieme alla chiave corrente prima dell'I/O.
@@ -617,17 +687,24 @@ internal sealed partial class Engine : IDisposable
         }
         var slot = slots.GetValueOrDefault(id) ?? new Slot(station.Code, project.Name, station.Model, null, null);
         switch (req.Op) {
+            case "setStationProfile":
+                Local.Require(req.Mode is "default" or "siemens" or "pxc","Profilo di simulazione non valido.");
+                Local.Require(CanSetProfile(project,station,slot) && PxcPack.Valid(),
+                    "Per cambiare profilo selezionare una PXC ferma con un pack valido.");
+                if(req.Mode=="pxc" || req.Mode=="default" && PxcDefault=="pxc")UnofficialPack.RequirePxcProfile();
+                Save(id,slot with {Model=slot.Firmware==null?station.Model:slot.Model,ProfileMode=req.Mode=="default"?null:req.Mode});
+                break;
             case "import" or "export" when transferPath!=null:
                 ReserveDisk(id,station.Model,()=>TransferDisk(req,transferPath,id,slot,station,project));
                 break;
             case "pin":
                 Local.Require(req.Mode is null or "tap", "Associazione non valida.");
-                WithBridge(()=>{
+                ReserveDisk(id,station.Model,()=>WithBridge(()=>{
                     RefreshBridge();
                     if (req.Number is int n && slot.Pin != n)
                         Local.Require(Inventory().Any(t=>t.Number==n && t.Status=="free"), "TAP non disponibile.");
                     Save(id, slot with {Pin=req.Number});
-                });
+                }));
                 break;
             case "reset":
                 Local.Require(slot.Firmware != null, "Nessun disco da ripristinare.");
@@ -645,7 +722,7 @@ internal sealed partial class Engine : IDisposable
 
     void ReserveDisk(string id,string model,Action work)
     {
-        Local.Require(!ChangingPack(model),"Operazione sull’Unofficial Pack in corso.");
+        Local.Require(!ChangingPack(id,model),"Operazione sull’Unofficial Pack in corso.");
         pendingDisks.Add(id,model);
         try { work(); }
         finally { pendingDisks.Remove(id); }
@@ -655,15 +732,17 @@ internal sealed partial class Engine : IDisposable
     {
         string model=station.Model.ToUpperInvariant();
         bool extra=UnofficialPack.IsCustom(model);
+        string profile=Profile(model,slot);
+        if(profile=="pxc")UnofficialPack.RequirePxcProfile();
         ReserveDisk(id,model,()=>WithBridge(()=>{
             int tap=ReserveTap(project,station,id,revision,slot.Pin);
             if(project==null){
                 Local.Require(autoEnabled && !closed,"Avvio automatico disattivato.");
                 Local.Require(slot.Restore?.Bridge==network.DeviceId,"Bridge cambiato. Avviare la AS manualmente.");
             }
-            var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId);
+            var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile);
             string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
-            Save(id,new Slot(station.Code,project?.Name??slot.Project,model,slot.Pin,identity,lease,slot.DiskRoot,slot.Restore));
+            Save(id,slot with {Code=station.Code,Project=project?.Name??slot.Project,Model=model,Firmware=identity,Lease=lease});
             active.Add(id,new VmControl(id,lease));
         }));
         RunController(id,"start",model,extra?"":key);
@@ -694,8 +773,9 @@ internal sealed partial class Engine : IDisposable
     {
         lock (gate) {
             closed = true;
+            projectControl.Close();
             Monitor.PulseAll(gate);
-            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy || autoBusy || packBusy)Monitor.Wait(gate);
+            while(operations.Count!=0 || refreshing.Count!=0 || bridgeBusy || qemuBusy || autoBusy || packBusy || projectControl.Busy)Monitor.Wait(gate);
             bacnet.Dispose();
             key = "";
             // Il solo comando Ferma termina una AS. I controllori mantengono

@@ -36,6 +36,13 @@ var removePxc=removePxg with{Mode="PXC"};
 var importPxc=importPack with{Value="pxc.abtruntime"};
 var selectPxc=new Request("setPxcProfile",Mode:"pxc");
 var selectOfficial=selectPxc with{Mode="siemens"};
+Request Choose(int i,string mode)=>Cmd(Rows(),i,"setStationProfile") with{Mode=mode};
+static bool ProfileEditable(JsonElement row)=>row.GetProperty("canChangeProfile").GetBoolean();
+Check(!ProfileEditable(extra)&&Text(extra,"profile")=="pxg3","Editable or missing PXG3 profile");
+Check(!manager.Accept(new("setStationProfile",catalog.Id,candidate.Id,Revision:Text(extra,"revision"),Mode:"pxc",Snapshot:catalog)).Ok,
+    "PXG3 accepted PXC override");
+Check(!ProfileEditable(Rows()[0])&&Text(Rows()[0],"profile")=="siemens"&&!manager.Accept(Choose(0,"pxc")).Ok,
+    "Station profile selectable without PXC pack");
 var exportPack=new Request("exportUnofficial",Mode:"PXG3",Value:"test.abtruntime");
 Success(manager.Accept(exportPack));
 Check(!manager.AcceptRemote(removePxg).Ok&&!manager.AcceptRemote(exportPack).Ok,"Remote pack transfer allowed");
@@ -197,6 +204,52 @@ Success(manager.Accept(importPxc));
 Success(manager.Accept(selectPxc));
 Console.WriteLine("OK - Windows Siemens and pack PXC profiles, independent busy flags, pending/running/paused pack operations.");
 
+Check(ProfileEditable(Rows()[0])&&Text(Rows()[0],"profileMode")=="default","PXC override unavailable");
+Check(!manager.Accept(Choose(0,"unsupported")).Ok,"Unknown profile accepted");
+var oldStation=Cmd(Rows(),0,"start");
+Success(manager.AcceptRemote(Choose(0,"siemens")));
+Check(!manager.Accept(oldStation).Ok,"Stale start survived station override");
+Check(Text(Rows()[0],"profile")=="siemens"&&Text(Rows()[1],"profile")=="pxc","Override leaked to another station");
+var otherProject=project with{Id=new string('B',64)};
+var otherRows=Success(manager.Accept(status with{ProjectId=otherProject.Id,Snapshot=otherProject})).GetProperty("stations");
+Check(Text(otherRows[0],"profileMode")=="default"&&Text(otherRows[0],"profile")=="pxc","Override leaked to another project");
+During(importPxc,"pack-PXC",()=>{
+    Success(manager.Accept(Cmd(Rows(),0,"start")));
+    Check(!manager.Accept(Cmd(Rows(),1,"start")).Ok,"Default PXC started during pack update");
+});
+Check(Fixture.Profiles[900001]=="siemens"&&!ProfileEditable(Rows()[0]),"Worker ignored explicit Siemens");
+Check(!manager.Accept(selectOfficial).Ok&&!manager.Accept(Choose(0,"pxc")).Ok,"Active profile changed");
+Success(manager.Accept(removePxc));
+Check(Text(Rows()[0],"profileMode")=="siemens"&&!ProfileEditable(Rows()[1]),"Siemens override deleted on pack removal");
+Success(manager.Accept(importPxc));
+Success(manager.Accept(Choose(1,"pxc")));
+During(Cmd(Rows(),1,"start"),"source",()=>{
+    Check(!manager.Accept(importPxc).Ok&&!manager.Accept(removePxc).Ok,"Pack changed during explicit PXC start");
+});
+Check(Fixture.Profiles[900002]=="pxc"&&Text(Rows()[0],"profile")=="siemens","Mixed worker profiles incorrect");
+Success(manager.Accept(Cmd(Rows(),1,"pause")));
+Check(!manager.Accept(removePxc).Ok&&!manager.Accept(Choose(1,"siemens")).Ok,"Paused explicit PXC changed");
+using(var reopened=new Manager(testing:true)){
+    var restored=Success(reopened.Accept(status));
+    var persisted=restored.GetProperty("stations");
+    Check(Text(persisted[0],"profile")=="siemens"&&Text(persisted[1],"profile")=="pxc"&&
+        Text(persisted[1],"profileMode")=="pxc"&&!reopened.Accept(removePxc).Ok,"Active PXC override lost on Helper restart");
+}
+Success(manager.Accept(Cmd(Rows(),1,"stop")));
+During(removePxc,"remove-PXC",()=>{
+    Check(!manager.Accept(Cmd(Rows(),1,"start")).Ok,"Station started while its override was being reset");
+},fail:true);
+Check(Text(Rows()[1],"profileMode")=="pxc","Removal failure lost an override");
+Success(manager.Accept(removePxc));
+Success(manager.Accept(importPxc));
+Check(Text(Rows()[1],"profileMode")=="default"&&Text(Rows()[1],"profile")=="siemens","Reimport silently reactivated PXC");
+Success(manager.Accept(Cmd(Rows(),0,"stop")));
+Success(manager.Accept(Choose(0,"default")));
+Success(manager.Accept(selectPxc));
+Check(Text(Rows()[0],"profile")=="pxc","Station did not follow default after reset");
+Console.WriteLine("OK - Windows per-station profiles, persistence, mixed launches, pack guards, rollback and removal.");
+
+Success(manager.Accept(Choose(0,"siemens")));
 Success(manager.Accept(Cmd(Rows(),0,"pin") with{Mode="npcap"}));
 Success(manager.Accept(Cmd(Rows(),1,"pin") with{Mode="npcap"}));
 var before=Rows();
@@ -268,11 +321,13 @@ using(var attached=new Manager(testing:true)){
 // Il riavvio del PC rende invalidi i PID, mentre persiste la configurazione.
 foreach(var slot in running.Slots.Values)slot.Active!.Worker=0;
 db.Save(running);
+Fixture.Profiles.Clear();
 using(var restored=new Manager(testing:true)){
     Check(restored.Running()?.Length==0&&Count(restored)==2,"Reconcile lost startup entries");
     await restored.RecoverAtStartup();
     await restored.RecoverAtStartup();
     Check(launches.Count==2&&launches[1]-launches[0]>=3000,"Restores duplicated or too close");
+    Check(Fixture.Profiles[900001]=="siemens"&&Fixture.Profiles[900002]=="pxc","Automatic restart lost mixed station profiles");
     var saved=db.Read();
     foreach(var (id,slot) in running.Slots){
         var vm=saved.Slots[id];
@@ -409,3 +464,77 @@ using(var packs=new Manager(testing:true)){
     Success(packs.Accept(removePxg));
 }
 Console.WriteLine("OK - Windows independent pack families, pending, running, paused and profile switch guards.");
+
+// Il gruppo segue la sessione QEMU e il progetto originale, anche cambiando GUI.
+db.Save(new(){AutoStartDelaySeconds=0});
+using(var batch=new Manager(testing:true)){
+    var groupProject=project with {Stations=[..project.Stations,
+        new("Dev_C","AS900003","PXC7.E400L",900003,"192.0.2.3"),
+        new("Dev_D","AS900004","PXC7.E400L",900004,"192.0.2.4")]};
+    var other=project with {Id=new string('B',64), Name="QA2",Stations=[
+        new("Dev_A","AS900005","PXC7.E400L",900005,"192.0.2.5")]};
+    JsonElement Info(SimulationProject p)=>Success(batch.Accept(new("status",p.Id,Snapshot:p)));
+    JsonElement Control()=>Info(groupProject).GetProperty("projectControl");
+    Request GroupCommand(string op)=>new(op,groupProject.Id,Revision:Text(Control(),"revision"),Snapshot:groupProject);
+    string StateAt(int i)=>Text(Info(groupProject).GetProperty("stations")[i],"state")!;
+    void Individual(SimulationProject p,int i,string op){
+        var row=Info(p).GetProperty("stations")[i];
+        Success(batch.Accept(new(op,p.Id,p.Stations[i].Id,Revision:Text(row,"revision"),Snapshot:p)));
+    }
+    void One(int i,string op)=>Individual(groupProject,i,op);
+    async Task<JsonElement> WaitForGroup(){
+        for(int i=0;i<200;i++){
+            var ctl=Control();
+            if(Text(ctl,"operation")==null)return ctl;
+            await Task.Delay(20);
+        }
+        throw new TimeoutException("Project request did not complete");
+    }
+    async Task<JsonElement> Group(string op){
+        Success(batch.AcceptRemote(GroupCommand(op)));
+        return await WaitForGroup();
+    }
+    Individual(other,0,"start");
+    for(int i=0;i<4;i++)One(i,"start");
+    var outdated=GroupCommand("pauseProject");
+    One(3,"pause");
+    Check(!batch.Accept(outdated).Ok,"Stale project revision accepted");
+    var paused=await Group("pauseProject");
+    Check(paused.GetProperty("remembered").GetInt32()==3&&Enumerable.Range(0,4).All(i=>StateAt(i)=="paused"),"Wrong pause list");
+    Check(!batch.Accept(GroupCommand("pauseProject")).Ok,"Duplicate pause overwrote group");
+    One(0,"resume");
+    One(1,"stop");
+    var resumed=await Group("resumeProject");
+    Check(resumed.GetProperty("skipped").GetInt32()==2 && !Control().GetProperty("canResume").GetBoolean(),"Manual intervention not respected");
+    Check(StateAt(0)=="running"&&StateAt(1)=="stopped"&&StateAt(2)=="running"&&StateAt(3)=="paused","Unexpected resume state");
+    await Group("pauseProject");
+    One(0,"stop"); One(0,"start"); One(0,"pause");
+    One(2,"resume"); One(2,"pause");
+    await Group("resumeProject");
+    Check(StateAt(0)=="paused"&&StateAt(2)=="running","Wrong session resumed or paused-again member lost");
+    var restarted=await Group("restartProject");
+    Check(restarted.GetProperty("total").GetInt32()==1&&StateAt(0)=="paused"&&StateAt(3)=="paused","Restart woke paused machine");
+    One(0,"resume");
+    Fixture.Step=step=>{if(step=="pause-900001")throw new InvalidOperationException("Synthetic failure");};
+    var partial=await Group("pauseProject");
+    Fixture.Step=_=>{};
+    Check(partial.GetProperty("failed").GetInt32()==1&&StateAt(2)=="paused","Partial failure stopped other targets");
+    await Group("resumeProject");
+    using var entered=new ManualResetEventSlim();
+    using var release=new ManualResetEventSlim();
+    Fixture.Step=step=>{if(step=="pause-900001"){entered.Set();release.Wait(TimeSpan.FromSeconds(5));}};
+    Success(batch.Accept(GroupCommand("pauseProject")));
+    try{
+        Check(entered.Wait(TimeSpan.FromSeconds(5)),"Group never reached worker");
+        Check(!batch.Accept(GroupCommand("stopProject")).Ok,"Concurrent job accepted");
+        One(2,"stop");
+    }finally{release.Set();}
+    var changed=await WaitForGroup();
+    Fixture.Step=_=>{};
+    Check(changed.GetProperty("skipped").GetInt32()==1&&StateAt(2)=="stopped","Target changed during batch");
+    await Group("stopProject");
+    Check(Enumerable.Range(0,4).All(i=>StateAt(i)=="stopped")&&!Control().GetProperty("canResume").GetBoolean(),"Project stop incomplete");
+    Check(Text(Info(other).GetProperty("stations")[0],"state")=="running","Changed another project");
+    Individual(other,0,"stop");
+}
+Console.WriteLine("OK - Project commands, pause membership, session reuse, concurrency, failures and isolation.");

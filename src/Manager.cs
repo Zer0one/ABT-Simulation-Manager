@@ -27,8 +27,12 @@ internal sealed partial class Manager:IDisposable
     readonly object pnp=new();
     string? packWrite;
     bool packTransfer;
+    bool changingDefault;
+    string? previousDefault;
+    HashSet<Slot>? clearingProfiles;
     readonly Dictionary<string,string> packRevisions=new();
-    bool Working=>pending.Count!=0 || changingTaps.Count!=0 || packTransfer;
+    readonly ProjectControl projectControl=new();
+    bool Working=>pending.Count!=0 || changingTaps.Count!=0 || packTransfer || projectControl.Busy;
     bool Busy=>Working||recovery!=null;
 
     // Solo dopo la prenotazione, senza modificare store o sessioni pubblicate.
@@ -78,6 +82,7 @@ internal sealed partial class Manager:IDisposable
     public void Dispose(){
         lock(gate){
             disposed=true;
+            projectControl.Close();
             recovery?.Cancel();
             while(Busy)Monitor.Wait(gate);
             delayChanged.Dispose();
@@ -109,7 +114,7 @@ internal sealed partial class Manager:IDisposable
     sealed class StationBusy : Exception {}
     string Key(SimulationProject p,Station a)=>p.StationKey(a,store.Slots.ContainsKey);
     string Revision(string id,Slot? slot,string state,string model,NetworkOptions network)=>
-        Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap==true}|{(slot?.Active==null?network.Revision:null)}|{PackRevision(model)}");
+        Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap==true}|{(slot?.Active==null?network.Revision:null)}|{slot?.ProfileMode}|{ProfileRevision(model,slot)}");
     static string TapRevision(TapDevice? tap)=>Local.Hash($"{tap?.Guid}|{tap?.Name}|{tap?.Status}");
     static bool Alive(int pid,long started){
         if(pid<=0)return false;
@@ -195,9 +200,10 @@ internal sealed partial class Manager:IDisposable
         var next=taps.Select(t=>t.Number).DefaultIfEmpty(0).Max()+1;
         Local.Require(next<=9999,"Numerazione TAP esaurita.");return next;
     }
-    string? Reason(string model,Slot? slot,List<TapRow> taps,bool supported,bool keyReady){
+    string? Reason(string model,Slot? slot,List<TapRow> taps,bool supported,bool keyReady,bool? pxcValid=null){
         if(slot?.Active!=null)return null;
-        if(PackChanging(model))return "Aggiornamento del profilo in corso.";
+        if(PackChanging(model,slot))return "Aggiornamento del profilo in corso.";
+        if(Profile(model,slot)=="pxc"&&!(pxcValid??PxcPack.Valid()))return "Unofficial Pack PXC assente o non valido.";
         bool extra=UnofficialPack.IsCustom(model);
         if(extra&&!Firmware.Arm64)return "QEMU ARM64 o qemu-img assente";
         if(extra&&slot?.Generation==null&&!Firmware.HasQemuIo)return "Per creare il disco PXG3 occorre qemu-io.";
@@ -228,7 +234,9 @@ internal sealed partial class Manager:IDisposable
         var image=new{id=available?Firmware.BaseHash:"",name=Path.GetFileName(Local.BaseDisk),available,configured=ready,revision=keyRevision};
         var unofficialModels=UnofficialPack.Models();
         bool pxcBusy=PackInUse("PXC"),pxgBusy=PackInUse("PXG3");
-        string pxcProfile=UnofficialPack.PxcProfile;
+        string pxcProfile=DefaultProfile;
+        var unofficialPacks=UnofficialPack.Inventory(PackInUse("PXC",onlyUsers:true),pxgBusy);
+        bool pxcValid=unofficialPacks.Any(pack=>pack.Family=="PXC"&&pack.Valid);
         bool unofficialBusy=pxgBusy||packTransfer;
         var models=installed.Concat(stations.Select(a=>a.Model.ToUpperInvariant())).Where(m=>!string.IsNullOrWhiteSpace(m)&&!UnofficialPack.IsCustom(m))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
@@ -241,7 +249,7 @@ internal sealed partial class Manager:IDisposable
             var state=current.GetValueOrDefault(id,"stopped");
             var model=a.Model.ToUpperInvariant();
             bool supported=installed.Contains(model)||unofficialModels.Contains(model);
-            string? reason=state=="unknown"?"Processo da verificare":Reason(model,slot,taps,supported,ready);
+            string? reason=state=="unknown"?"Processo da verificare":Reason(model,slot,taps,supported,ready,pxcValid);
             bool npc=NetworkOptions.UsesNpcap(store,slot);
             string? link=null;
             var tap=slot?.Active?.Tap is int number?taps.FirstOrDefault(t=>t.Number==number):null;
@@ -268,10 +276,15 @@ internal sealed partial class Manager:IDisposable
             var observed=ObservedIp(lampState,slot?.Active,tap,mac,TapAddress.Read);
             var lamp=bacnet.Read(id,lampState,slot?.Active,tap,a,observed,out var currentIp);
             if(operation!=null)editable=false;
+            var profile=Profile(model,slot);
+            var profileMode=profile=="pxg3"?"pxg3":slot?.ProfileMode??"default";
+            bool canChangeProfile=editable&&!packTransfer&&pxcValid&&UnofficialPack.Affects("PXC",model)
+                &&!(this.recovery!=null&&slot?.Startup!=null);
+            if(profile=="pxc"&&slot?.Active==null&&!pxcValid)profile="siemens";
             if(operation?.Tap is int reserved)link=Alias(reserved);
             int? pid=(state is "running" or "paused" or "fault") && slot?.Active is { Pid: > 0 } qemu ? qemu.Pid : null;
             return new{a.Id,a.Code,a.Description,a.Model,a.Instance,a.Ip,state,operation=operation?.Name,reason,pin=slot?.Pin,tap=slot?.Active?.Tap??operation?.Tap,
-                mac,currentIp,serialNumber=slot?.Active?.SerialNumber,pid,
+                mac,currentIp,serialNumber=slot?.Active?.SerialNumber,pid,profile,profileMode,canChangeProfile,
                 bacnet=lamp.State,bacnetDetail=lamp.Detail,
                 revision=Revision(id,slot,state,model,network),forceStop,recovery,
                 npcap=slot?.Npcap==true,mode=npc?"npcap":"tap",link,
@@ -287,8 +300,9 @@ internal sealed partial class Manager:IDisposable
         var info=storage.Info(store,Busy);
         if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,unofficialModels,unofficialBusy,unofficialInstalled=UnofficialPack.Installed,
-            unofficialPacks=UnofficialPack.Inventory(pxcBusy && pxcProfile!="siemens",pxgBusy),pxcProfile,
+            unofficialPacks,pxcProfile,
             pxcBusy,unofficialTransfer=packTransfer,
+            projectControl=projectControl.Status(p,s=>ReadProjectVm(p!,s)),
             autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
     }
     object? SetNetwork(Request req){
@@ -309,11 +323,45 @@ internal sealed partial class Manager:IDisposable
         catch{(store.DefaultNpcap,store.NetworkDevice,store.NetworkName)=before;throw;}
         return null;
     }
-    bool PackInUse(string family)=>
-        store.Slots.Values.Any(s=>(s.Active!=null||recovery!=null&&s.Startup!=null)&&UnofficialPack.Affects(family,s.Model))||
-        pending.Values.Any(op=>UnofficialPack.Affects(family,op.Station.Model));
-    bool PackChanging(string model)=>packWrite!=null&&UnofficialPack.Affects(packWrite,model);
-    string? PackRevision(string model)=>packRevisions.FirstOrDefault(e=>UnofficialPack.Affects(e.Key,model)).Value;
+    // Durante la sostituzione del pack il file del profilo generale può non
+    // essere visibile. Le prenotazioni usano la scelta precedente al trasferimento.
+    string DefaultProfile=>previousDefault??UnofficialPack.PxcProfile;
+    string Profile(string model,Slot? slot)=>slot?.Active?.Profile??
+        (UnofficialPack.IsCustom(model)?"pxg3":UnofficialPack.Affects("PXC",model)?slot?.ProfileMode??DefaultProfile:"siemens");
+    string ProfileRevision(string model,Slot? slot)=>Profile(model,slot) switch{
+        "pxc"=>"pxc-"+packRevisions.GetValueOrDefault("PXC"),
+        "pxg3"=>"pxg3-"+packRevisions.GetValueOrDefault("PXG3"),
+        _=>"siemens"
+    };
+    bool PackInUse(string family,bool onlyUsers=false){
+        bool Uses(string model,Slot slot)=>UnofficialPack.Affects(family,model)
+            &&(!onlyUsers||family!="PXC"||Profile(model,slot)=="pxc");
+        return store.Slots.Values.Any(s=>(s.Active!=null||recovery!=null&&s.Startup!=null)&&Uses(s.Model,s))
+            ||pending.Values.Any(op=>Uses(op.Station.Model,op.Slot));
+    }
+    bool PackChanging(string model,Slot? slot)=>packWrite!=null&&UnofficialPack.Affects(packWrite,model)
+        &&(packWrite!="PXC"||changingDefault||Profile(model,slot)=="pxc"||slot!=null&&clearingProfiles?.Contains(slot)==true);
+
+    void RemovePack(string family){
+        if(family!="PXC"){Outside(()=>UnofficialPack.Remove(family));return;}
+        // Salvare prima la scelta neutra. Una nuova importazione non deve
+        // ripristinare implicitamente eccezioni rimosse insieme al pack.
+        clearingProfiles=store.Slots.Values.Where(s=>s.ProfileMode=="pxc").ToHashSet();
+        foreach(var slot in clearingProfiles)slot.ProfileMode=null;
+        bool saved=false;
+        try{
+            if(clearingProfiles.Count>0){db.Save(store);saved=true;}
+            Outside(()=>UnofficialPack.Remove(family));
+        }catch{
+            // Se è fallita solo la pulizia dopo lo spostamento, il pack
+            // è già assente e la sua scelta non va più ripristinata.
+            if(!saved||UnofficialPack.Inventory(false,false).Any(p=>p.Family=="PXC")){
+                foreach(var slot in clearingProfiles)slot.ProfileMode="pxc";
+                if(saved)db.Save(store);
+            }
+            throw;
+        }
+    }
 
     object ManagePack(Request req,bool remote){
         Local.Require(!remote,"Operazione disponibile solo nella GUI locale.");
@@ -334,12 +382,11 @@ internal sealed partial class Manager:IDisposable
                 Outside(()=>UnofficialPack.Export(req.Value!,family));
                 return new{message=$"Unofficial Pack {family} esportato."};
             }
-            // Con Siemens attivo il pack PXC non partecipa agli avvii. Il cambio di profilo invece riguarda tutte le PXC.
-            if(req.Op=="setPxcProfile" || family!="PXC" || UnofficialPack.PxcProfile!="siemens"){
-                Reconcile();
-                Local.Require(!PackInUse(family),$"Fermare prima le VM {family} interessate, anche quelle in pausa, e attendere la fine delle operazioni su queste stazioni.");
-                packWrite=family;
-            }
+            Reconcile();
+            changingDefault=req.Op=="setPxcProfile";
+            Local.Require(!PackInUse(family,onlyUsers:!changingDefault),$"Fermare prima le VM {family} interessate, anche quelle in pausa, e attendere la fine delle operazioni su queste stazioni.");
+            packWrite=family;
+            if(family=="PXC")previousDefault=UnofficialPack.PxcProfile;
             string message;
             switch(req.Op){
                 case "setPxcProfile":
@@ -348,7 +395,7 @@ internal sealed partial class Manager:IDisposable
                     message="Profilo PXC aggiornato.";
                     break;
                 case "removeUnofficial":
-                    Outside(()=>UnofficialPack.Remove(family));
+                    RemovePack(family);
                     message=$"Unofficial Pack {family} rimosso. Dischi conservati.";
                     break;
                 default:
@@ -360,6 +407,9 @@ internal sealed partial class Manager:IDisposable
             return new{message};
         }finally{
             packWrite=null;
+            previousDefault=null;
+            clearingProfiles=null;
+            changingDefault=false;
             packTransfer=false;
             Monitor.PulseAll(gate);
         }
@@ -444,7 +494,25 @@ internal sealed partial class Manager:IDisposable
             stations=project.Stations;
         }
         if(req.Op=="status")return Status(project,stations,taps,remote,viewId);
+        if(ProjectControl.Handles(req.Op))
+            return projectControl.Begin(gate,req,project,store.AutoStartDelaySeconds,
+                s=>ReadProjectVm(project,s),(s,action)=>{
+                    var id=Key(project,s);
+                    var slot=store.Slots[id];
+                    var rev=Revision(id,slot,current[id],s.Model.ToUpperInvariant(),readNetwork(store));
+                    DispatchStation(new(action,project.Id,s.Id,Revision:rev),project,s,[]);
+                });
         var station=stations.SingleOrDefault(x=>x.Id==req.StationId)??throw new OperatorError("AS non identificata.");
+        return DispatchStation(req,project,station,taps);
+    }
+
+    ProjectControl.Vm ReadProjectVm(SimulationProject project,Station station){
+        string id=Key(project,station);
+        return new(station,store.Slots.GetValueOrDefault(id)?.Active?.Token,
+            current.GetValueOrDefault(id,"stopped"),pending.ContainsKey(id)||pending.ContainsKey(project.StationKey(station)));
+    }
+
+    object? DispatchStation(Request req,SimulationProject project,Station station,List<TapRow> taps){
         Local.Require(req.ProjectId==project.Id,"Selezionare il progetto.");
         var id=Key(project,station);
         var canonical=project.StationKey(station);
@@ -452,11 +520,28 @@ internal sealed partial class Manager:IDisposable
         store.Slots.TryGetValue(id,out var slot);
         var state=current.GetValueOrDefault(id,"stopped");
         string model=station.Model.ToUpperInvariant();
-        Local.Require(!PackChanging(model),"Aggiornamento del profilo in corso.");
+        Local.Require(!PackChanging(model,slot),"Aggiornamento del profilo in corso.");
         if(project!=Recovery&&UnofficialPack.IsCustom(model))
             Local.Require(UnofficialPack.Models().Contains(model),"Unofficial Pack non disponibile.");
         var network=readNetwork(store);
         Local.Require(req.Revision==Revision(id,slot,state,model,network),"Stato della AS cambiato. Aggiornare e verificare prima di riprovare.");
+        if(req.Op=="setStationProfile"){
+            Local.Require(!project.Version.StartsWith("5.")&&state=="stopped"&&slot?.Active==null&&!(recovery!=null&&slot?.Startup!=null),
+                "Fermare la AS e attendere la fine delle operazioni prima di cambiarne il profilo.");
+            Local.Require(req.Mode is "default" or "siemens" or "pxc","Profilo di simulazione non valido.");
+            Local.Require(!packTransfer&&UnofficialPack.Affects("PXC",model)&&PxcPack.Valid(),
+                "Profilo alternativo non disponibile per questa AS.");
+            if(req.Mode=="pxc"||req.Mode=="default"&&DefaultProfile=="pxc")UnofficialPack.RequirePxcProfile();
+            var mode=req.Mode=="default"?null:req.Mode;
+            if(slot?.ProfileMode==mode)return null;
+            bool added=slot==null;
+            if(added)store.Slots[id]=slot=new(){Code=station.Code,Project=project.Name,Model=model};
+            var previous=slot!.ProfileMode;
+            slot.ProfileMode=mode;
+            try{db.Save(store);}
+            catch{slot.ProfileMode=previous;if(added)store.Slots.Remove(id);throw;}
+            return null;
+        }
         if(slot==null){
             slot=new(){Code=station.Code,Project=project.Name,Model=model};store.Slots[id]=slot;
         }
@@ -487,7 +572,8 @@ internal sealed partial class Manager:IDisposable
             if(req.Op=="stop"){
                 Local.Require(reply.State=="stopped"&&reply.Pid==active.Pid&&!Alive(active.Pid,active.Started),"Attendere la chiusura del processo.");
                 slot.Active=null;
-            }
+                current.Remove(id);
+            }else current[id]=reply.State;
             if(req.Op=="stop"||req.Op=="restart"||store.AutoStart){
                 slot.Startup=PlanFor(slot,reply.State);
                 db.Save(store);
@@ -671,13 +757,13 @@ internal sealed partial class Manager:IDisposable
         return true;
     }
     void Start(Slot slot,string id,TapDevice? device,Station station,LanDevice? lan=null){
-        var session=new Session{Tap=device?.Number,DeviceId=lan?.Id??device!.Guid,Npcap=lan!=null,NetworkName=lan?.Name,Ip=station.Ip,Instance=station.Instance,UdpPort=station.UdpPort};
+        var session=new Session{Profile=Profile(slot.Model,slot),Tap=device?.Number,DeviceId=lan?.Id??device!.Guid,Npcap=lan!=null,NetworkName=lan?.Name,Ip=station.Ip,Instance=station.Instance,UdpPort=station.UdpPort};
         slot.LastRun=session.Token;
         using var worker=Outside(()=>VmProcess.StartMonitor(session));
         slot.Active=session;
         try{
             db.Save(store); // no launch request before this reservation is durable
-            var res=Outside(()=>MonitorWorker.Send(session,new("start",id,slot.Generation,slot.FirmwareId,session.Tap,session.DeviceId,slot.Model,session.Npcap,slot.DiskRoot)));
+            var res=Outside(()=>MonitorWorker.Send(session,new("start",id,slot.Generation,slot.FirmwareId,session.Tap,session.DeviceId,slot.Model,session.Npcap,slot.DiskRoot,session.Profile)));
             if(res.Error!=null)throw new OperatorError(res.Error);
             session.Pid=res.Pid;session.Started=res.Started;
             if(res.State=="running")slot.Startup=PlanFor(slot,res.State);

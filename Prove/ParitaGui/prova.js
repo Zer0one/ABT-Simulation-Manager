@@ -2,6 +2,7 @@
 
 // Eseguire con Node.js e Playwright. ABT_TEST_BROWSER è facoltativo.
 // Browser in un profilo temporaneo, API e archivi sintetici, nessuna AS reale.
+// Con --project esegue solo i test dei comandi di progetto e dei profili per AS.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -21,6 +22,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const station = { id:'a', model:'MODEL', code:'AS-QA', description:'Prova', revision:'a-1', mode:'tap',
     state:'stopped', canImport:!legacy, canExport:!legacy, hasDisk:true, canReset:true, canStart:true };
   const project = { id:'p', name:'Progetto prova', kind:'archive', version:'6.1' };
+  const projectTests = process.argv.includes('--project');
   const inventory = { platform:helper, network, tapManagement:!legacy, stationTransfer:!legacy,
     projects:[project], projectId:project.id, stations:[station, { ...station, id:'b', code:'AS-ALT', canReset:false, hasDisk:false,
       canExport:false }, { ...station, id:'c', code:'AS-QA-VM', state:'running', forceStop:true, canStart:false, tap:7 }],
@@ -29,6 +31,15 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       {number:8,name:'ABTSimTAP08',revision:'tap-8',status:'reserved',fixed:true,owner:'Altra AS'}],
     storage:{ path:'/srv/abt-sim/source', defaultPath:'/var/lib/abt-sim', revision:'dir-1',busy:false },
     models:[],image:{ available:true, configured:true, revision:'img-1' } };
+  if (projectTests && !legacy) {
+    inventory.pxcProfile = 'siemens';
+    inventory.projectControl = {canPause:true,canStop:true,canResume:false,canRestart:true,
+      revision:'p-1',remembered:0,operation:null,completed:0,total:0,failed:0,skipped:0,jobId:null};
+    inventory.unofficialModels = ['PXG3.W100-2'];
+    Object.assign(station,{model:'PXC7.E400L',description:'Ventilazione',profileMode:'default',profile:'siemens',canChangeProfile:true});
+    Object.assign(inventory.stations[1],{model:'PXG3.W100-2',profileMode:'pxg3',profile:'pxg3',canChangeProfile:false});
+    Object.assign(inventory.stations[2],{model:'PXC7.E400L',profileMode:'pxc',profile:'pxc',canChangeProfile:false});
+  }
   station.mac = '02:aa:4b:05:6c:ed';
   const inferredSerial = '204B056CED', bacnetSerial = '2012345678';
   Object.assign(inventory.stations[2],{ip:'192.0.2.20',instance:71003,mac:'02:BB:01:02:03:04',serialNumber:bacnetSerial,pid:4321});
@@ -86,6 +97,13 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       return res(gui === 'Linux' ? {inventory, projects:inventory.projects, version:'test'} : inventory);
     }
     sent.push({path:url.pathname,cmd,headers});
+    if (projectTests && cmd.op === 'setStationProfile')
+      Object.assign(station,{profileMode:cmd.mode,profile:cmd.mode === 'default' ? inventory.pxcProfile : cmd.mode});
+    if (projectTests && cmd.op === 'pauseProject')
+      Object.assign(inventory.projectControl,{operation:cmd.op,jobId:'pause-1',completed:1,total:2,remembered:1});
+    if (projectTests && cmd.op === 'resumeProject')
+      Object.assign(inventory.projectControl,{operation:null,jobId:'resume-2',message:'Ripresa completata.',
+        remembered:0,canResume:false,canPause:true,canRestart:true});
     if (cmd.op === 'autoStartSet') {
       if (rejectAutoStart) return route.fulfill({status:409,json:{ok:false,error:'Salvataggio non riuscito'}});
       if (cmd.mode === 'delay') {
@@ -124,7 +142,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const op = (name, id='a') => get('[data-station="'+id+'"] [data-op="'+name+'"]');
   const confirm = get('#confirm');
   const transient = ['In avvio…','Arresto…','Sospensione…','Ripresa…','Riavvio…','Ripristino…',
-    'Associazione…','Importazione…','Esportazione…','In attesa…','Verifica…','In corso…'];
+    'Associazione…','Profilo…','Importazione…','Esportazione…','In attesa…','Verifica…','In corso…'];
   const checkTip = async (trigger,tip,title) => {
     await trigger.hover();
     await tip.waitFor();
@@ -256,10 +274,80 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     await chooser.setFiles({ name, mimeType:'application/octet-stream', buffer:file });
   };
   try {
-    if (local && !legacy) for (const state of ['paused','fault','unknown'])
+    if (local && !legacy && !projectTests) for (const state of ['paused','fault','unknown'])
       inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
+    if (projectTests) {
+      const menu = get('[data-profile=a]'), toggle = get('#project-pause');
+      if (legacy) {
+        assert.ok(await menu.isDisabled());
+        assert.ok(await get('#project-controls').isHidden());
+      } else {
+        const ctl = inventory.projectControl;
+        const filter = get('#station-filter');
+        const click = async (target, name) => {
+          await Promise.all([page.waitForResponse(r => r.request().method()==='POST' &&
+            r.request().postDataJSON()?.op === name), target.click()]);
+          return (await verify(name)).cmd;
+        };
+        assert.equal(await menu.inputValue(),'default');
+        assert.match(await menu.locator('option:checked').innerText(),/Predefinito.*Siemens/);
+        assert.ok(await get('[data-profile=b]').isDisabled());
+        assert.match(await get('[data-profile=b] option:checked').innerText(),/PXG3/);
+        assert.ok(await get('[data-profile=c]').isDisabled());
+        assert.match(await get('[data-profile=c] option:checked').innerText(),/PXC/);
+        if (local) {
+          const previous = page.viewportSize();
+          for (const width of [320,390,600,768,860,1024,1130,1280,1380,1440,1920]) {
+            await page.setViewportSize({width,height:900});
+            const clipped = await page.evaluate(() => [...document.querySelectorAll(
+              'body, main, .view-tools, #station-filter-tools, #project-controls, #station-table .row, .commands button'
+            )].filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.id||el.className||el.tagName));
+            assert.deepEqual(clipped,[],gui+' overflow '+width+' '+clipped);
+          }
+          await page.setViewportSize(previous);
+        }
+        for (const choice of ['pxc','siemens','default']) {
+          await menu.selectOption(choice);
+          await page.waitForFunction(value=>document.querySelector('[data-profile=a]:enabled')?.value === value,choice);
+          const {cmd} = await verify('setStationProfile');
+          assert.deepEqual(cmd,{op:'setStationProfile',projectId:'p',stationId:'a',mode:choice,
+            revision:'a-1',connectionId:endpoint.connectionId});
+        }
+        station.canChangeProfile = false;
+        await get('[data-profile=a]:disabled').waitFor({timeout:8500});
+        assert.equal(await menu.locator('option:checked').innerText(),'Siemens');
+
+        await filter.fill('ventilazione');
+        assert.equal(await get('[data-station]').count(),1);
+        assert.deepEqual(await click(toggle,'pauseProject'),{op:'pauseProject',projectId:'p',revision:'p-1',connectionId:endpoint.connectionId});
+        await get('#project-progress').filter({hasText:'Pausa 1/2'}).waitFor();
+        assert.equal(await get('#project-controls button:enabled').count(),0);
+        assert.ok(await filter.isEnabled());
+        Object.assign(ctl,{operation:null,canPause:false,canResume:true,canRestart:false,revision:'p-2',completed:2,remembered:2});
+        await get('#project-pause:enabled').filter({hasText:'Riprendi'}).waitFor({timeout:8500});
+        assert.deepEqual(await click(toggle,'resumeProject'),{op:'resumeProject',projectId:'p',revision:'p-2',connectionId:endpoint.connectionId});
+        await get('#message').filter({hasText:'Ripresa completata.'}).waitFor();
+        const count = sent.length;
+        await get('[data-project-op=stopProject]').click();
+        await confirm.waitFor();
+        ctl.revision = 'p-3';
+        await page.waitForSelector('#confirmation[open]',{state:'detached',timeout:8500});
+        assert.equal(sent.length,count);
+        for (const name of ['restartProject','stopProject']) {
+          await get('[data-project-op='+name+']').click();
+          await confirm.waitFor();
+          assert.match(await get('#confirm-target').innerText(),/Progetto prova/);
+          assert.match(await get('#confirm-body').innerText(),/nascoste dal filtro/);
+          const {cmd} = await confirmAndVerify(name);
+          assert.deepEqual(cmd,{op:name,projectId:'p',revision:'p-3',connectionId:endpoint.connectionId});
+        }
+      }
+      assert.deepEqual(errors,[]);
+      console.log('OK progetti',gui,helper,legacy ? 'legacy' : forceRemote ? 'remote' : lan ? 'LAN' : 'standard');
+      return;
+    }
     await get('#asm-helper').click();
     const auto = get('#auto-start-enabled'), status = get('#auto-start-status');
     const delay = get('#auto-start-delay'), apply = get('#auto-start-apply');

@@ -132,7 +132,7 @@ internal sealed partial class Guest:IDisposable
     public int Pid=>process.Id;
     public bool Done=>process.HasExited;
     public long Started=>process.StartTime.ToUniversalTime().Ticks;
-    public Guest(string layer,string mac,string? tap,string model,bool observeBoot=false,int? networkPort=null,bool usePxcProfile=false){
+    public Guest(string layer,string mac,string? tap,string model,bool observeBoot=false,int? networkPort=null,bool usePxcProfile=false,string? stationProfile=null){
         Local.Require(!observeBoot||tap==null&&networkPort==null,"La prova di avvio richiede una VM senza rete.");
         var profile=UnofficialPack.IsCustom(model)?UnofficialPack.Get(model):null;
         Local.Require(profile!=null||Firmware.Current&&ModelCatalog.Matches(Local.Siemens,Local.BaseDisk,model)&&model==model.ToUpperInvariant(),
@@ -155,7 +155,7 @@ internal sealed partial class Guest:IDisposable
         // Il profilo si applica al processo della AS, senza riscrivere il
         // backing del suo disco. Le prove del simulatore ufficiale lo ignorano.
         var overlay=tap!=null||networkPort!=null||usePxcProfile
-            ?UnofficialPack.PxcLayer(model,Firmware.BaseHash,Firmware.KernelHash,layer):null;
+            ?UnofficialPack.PxcLayer(model,Firmware.BaseHash,Firmware.KernelHash,layer,stationProfile):null;
         Args("-blockdev","driver=file,node-name=parentfile,filename="+Escape(Local.BaseDisk)+",read-only=on",
              "-blockdev","driver=qcow2,node-name=parentdisk,file=parentfile,read-only=on,encrypt.format=luks,encrypt.key-secret=sec0");
         if(overlay!=null)

@@ -121,6 +121,12 @@
     }
   }
 
+  const projectControls = createProjectControls({
+    get, inventory: () => data, connection: () => endpoint?.connectionId,
+    ready: () => canAct() && selectable(currentProject()),
+    projectLabel, ask, send, refresh, announce, failed
+  });
+
   const jobs = createStationOperations({
     connection: () => endpoint?.connectionId,
     project: () => data.projectId,
@@ -205,7 +211,8 @@
     lanControls();
     helperControls();
     unofficialPack.controls(get, data, local(), canAct());
-    document.querySelectorAll('main [data-op], [data-pin]').forEach(item => {
+    projectControls.update();
+    document.querySelectorAll('main [data-op], [data-pin], [data-profile]').forEach(item => {
       const op = item.dataset.op;
       item.disabled = !canRun(op) || item.dataset.blocked === 'true' ||
         (op === 'deployRuntime' && (!local() || data.storage?.busy || qemuBusy())) ||
@@ -267,7 +274,7 @@
 
   function schedule() {
     clearTimeout(timer);
-    if (authorized) timer = setTimeout(refresh, pollMs);
+    if (authorized) timer = setTimeout(refresh, connected() && data.projectControl?.operation ? 900 : pollMs);
   }
 
   function connectionResult(message = '', level = '') {
@@ -1448,7 +1455,8 @@
     if (station.forceStop) actions.firstElementChild.title = 'Chiusura forzata disponibile dopo conferma';
     const description = el('div', 'station-description', station.description?.trim() || '—');
     status.className = 'station-status';
-    item.append(identity, description, status, association(station), effectiveLink(station), actions);
+    item.append(identity, description, status, stationProfile(station, data.pxcProfile, canAct()),
+      association(station), effectiveLink(station), actions);
     jobs.decorate(item, station, index);
     return item;
   }
@@ -1570,7 +1578,7 @@
   function renderStations(keepPosition = true) {
     const query = stationFilter.value.trim().toLowerCase();
     get('clear-filter').hidden = !stationFilter.value;
-    const nextStations = JSON.stringify([windows(), linux(), data.projectId, data.stations.map(stationSnapshot), data.taps,
+    const nextStations = JSON.stringify([windows(), linux(), data.projectId, data.pxcProfile, data.stations.map(stationSnapshot), data.taps,
       data.network?.revision, data.network?.issue, deviceName(), query, managesTaps(), stationFiles(), jobs.version]);
     if (stationSignature !== nextStations) {
       const position = keepPosition && view === 'stations' ? readPosition() : null;
@@ -1596,7 +1604,7 @@
       if (oldId) {
         const replacement = Array.from(get('station-list').children).find(item => item.dataset.station === oldId);
         const focus = oldCommand >= 0 ? replacement?.querySelector('.commands').children[oldCommand] :
-          replacement?.querySelector(old.matches('select') ? '[data-pin]' :
+          replacement?.querySelector(old.matches('[data-profile]') ? '[data-profile]' : old.matches('[data-pin]') ? '[data-pin]' :
             old.matches('.bacnet-light') ? '.bacnet-light' :
             old.matches('.vm-ref .state') ? '.vm-ref .state' : '.station-code');
         if (focus && !focus.disabled) focus.focus({ preventScroll: true });
@@ -1911,6 +1919,7 @@
   function stillValid() {
     if (!confirmation || !canAct()) return false;
     const { command, signature } = confirmation;
+    if (projectControls.handles(command.op)) return projectControls.valid(command, signature);
     if (command.op === 'removeUnofficial')
       return local() && unofficialPack.allowed(data, command.op, command.mode) &&
         signature === unofficialPack.signature(data, endpoint, command.mode);
@@ -1959,6 +1968,7 @@
   });
 
   function execute(command) {
+    if (projectControls.handles(command.op)) return projectControls.run(command);
     if (unofficialPack.ops.has(command.op)) return unofficialPack.run(command, perform);
     if (command.op === 'helperFolder')
       return perform(command, 'Cambio della cartella dati dell’Helper…', 'Cartella dati dell’Helper aggiornata.');
@@ -1975,6 +1985,7 @@
         'Creazione TAP in corso. Controlla la richiesta di Windows' + where + '.', 'Interfaccia TAP creata.'],
       removeTap: [linux() ? 'Rimozione di ' + name + ' da ' + bridgeName() + '…' :
         'Rimozione TAP in corso. Controlla la richiesta di Windows' + where + '.', name + ' rimossa.'],
+      setStationProfile: ['Salvataggio del profilo di ' + code + '…', 'Profilo di ' + code + ' aggiornato.'],
       pin: ['Aggiornamento dell’associazione…', command.mode === 'npcap' ? code + ' associata a Npcap.' :
         name ? name + ' riservata a ' + code + '.' : code + ' in modalità automatica.'],
       start: ['Avvio di ' + code + where + '…', linux() ? 'VM di ' + code + ' avviata sul bridge ' + bridgeName() + '.' :
@@ -2048,6 +2059,17 @@
   });
 
   get('station-list').addEventListener('change', event => {
+    const profile = event.target.closest('[data-profile]');
+    if (profile) {
+      const station = stationById(profile.dataset.profile);
+      if (!station || profile.disabled || !station.canChangeProfile || jobs.blocked(station) ||
+          station.state !== 'stopped' || !selectable(currentProject()) || !canAct()) return;
+      const mode = profile.value;
+      profile.value = station.profileMode;
+      if (mode !== profile.value && ['default', 'siemens', 'pxc'].includes(mode))
+        execute({ op: 'setStationProfile', projectId: data.projectId, stationId: station.id, revision: station.revision, mode });
+      return;
+    }
     const menu = event.target.closest('[data-pin]');
     if (!menu || !selectable(currentProject()) || !canAct()) return;
     const station = stationById(menu.dataset.pin);

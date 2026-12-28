@@ -81,8 +81,9 @@ internal static partial class UnofficialPack
     }
 
     internal static void SetProfile(string mode) => PxcPack.Select(mode);
-    internal static string? PxcLayer(string model, string baseHash, string kernelHash, string stationDisk) =>
-        Affects("PXC", model) && PxcPack.Selected
+    internal static void RequirePxcProfile() => PxcPack.RequireCompatible();
+    internal static string? PxcLayer(string model, string baseHash, string kernelHash, string stationDisk, string? profile = null) =>
+        Affects("PXC", model) && (profile == null ? PxcPack.Selected : profile == "pxc")
             ? PxcPack.VerifiedLayer(baseHash, kernelHash, stationDisk) : null;
 
     internal static void PackFolder(string path) => Folder(path);
@@ -295,6 +296,14 @@ internal static class PxcPack
                 }
                 return;
             }
+            RequireCompatible();
+            if (!Selected) Store(marker, []);
+        }
+    }
+
+    internal static void RequireCompatible()
+    {
+        lock (Gate) {
             Local.Require(Valid(), "Importare prima un Unofficial Pack PXC valido.");
 #if ABT_LINUX
             Compatible(RuntimeStore.BaseHash, RuntimeStore.KernelHash);
@@ -302,7 +311,6 @@ internal static class PxcPack
             Local.Require(Firmware.Installed && Firmware.Current, "Verificare il simulatore Siemens installato.");
             Compatible(Firmware.BaseHash, Local.FileHash(Local.Kernel));
 #endif
-            if (!Selected) Store(marker, []);
         }
     }
 

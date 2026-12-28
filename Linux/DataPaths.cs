@@ -54,7 +54,7 @@ internal static class DataPaths
         return Path.Combine(root,"Disks",id+".qcow2");
     }
 
-    internal static string RegisteredDisk(string id,string token,int tap,string model,out bool creating,out string? firmware)
+    internal static string RegisteredDisk(string id,string token,int tap,string model,out bool creating,out string? firmware,out string? profile)
     {
         var reg=PrivateSettings.Load<Dictionary<string,Row>>(Path.Combine(Current,"stations.json"));
         var row=reg?.GetValueOrDefault(id);
@@ -62,6 +62,7 @@ internal static class DataPaths
             string.Equals(model,lease.Station.Model,StringComparison.OrdinalIgnoreCase),"Prenotazione del disco non confermata.");
         creating=row!.Lease!.Creating;
         firmware=row.Firmware;
+        profile=row.Lease.Profile;
         var file=Disk(id,row!.DiskRoot);
         CheckDirectory(row.DiskRoot??Current,false);
         CheckDirectory(Path.GetDirectoryName(file)!,false);

@@ -188,7 +188,7 @@ const unofficialPack = {
     get('pxc-note').textContent = !local ? 'Per cambiare profilo usa la GUI locale dell’Helper.' :
       !installed && !selected ? 'Importa il pack PXC per scegliere il profilo.' :
       data.pxcBusy ? 'Ferma tutte le PXC, comprese quelle in pausa, per cambiare profilo.' :
-      'Si applica ai prossimi avvii delle PXC di tutti i progetti.';
+      'Si applica alle PXC impostate su Predefinito in tutti i progetti.';
   },
 
   // Solo l’Helper può conoscere la famiglia alla lettura del file di importazione.
@@ -210,8 +210,7 @@ const unofficialPack = {
   request(op, mode, data, endpoint, ask, execute) {
     if (!this.allowed(data, op, mode)) return;
     if (op !== 'removeUnofficial') return execute({ op, mode });
-    const effect = mode === 'PXC' && data.pxcProfile === 'siemens' ? 'Il profilo Siemens resta selezionato. Le PXC attive continueranno a funzionare.' :
-      mode === 'PXC' ? 'Le PXC useranno il profilo Siemens ai prossimi avvii.' :
+    const effect = mode === 'PXC' ? 'Le PXC associate al pack torneranno al profilo predefinito Siemens. Le PXC già attive continueranno a funzionare.' :
       'Le stazioni PXG3 scompariranno dall’elenco finché non importerai di nuovo il pack.';
     ask({ op, mode }, 'Unofficial Pack · ' + mode, 'Rimuovere il pack ' + mode + '?',
       effect + ' I dischi delle stazioni e gli altri pacchetti verranno conservati.',

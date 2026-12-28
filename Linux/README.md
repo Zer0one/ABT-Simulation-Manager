@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.22** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.31**.
+**Linux 0.1.23** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.32**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -26,6 +26,19 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 - Su Debian lo script installa da APT le dipendenze del Manager. La scelta di QEMU rimane separata e gli aggiornamenti mantengono la versione ARM presente.
 - Su altre distribuzioni con systemd prepara prima Bash, curl, certificati CA, OpenSSL, ICU, zlib, libstdc++, tar, coreutils, util-linux, useradd e iproute2. Servono `/usr/bin/7z`, `/usr/bin/qemu-img` e `/usr/bin/qemu-system-arm` con TCG e macchina `virt-2.8`. Queste distribuzioni restano da collaudare.
 - La prima esecuzione scarica il pacchetto del tag Linux indicato nello script e verifica SHA-256. Prima di passare dalla 0.1.3 o da una versione precedente ferma le AS una volta. Dalla 0.1.4 gli aggiornamenti compatibili mantengono le simulazioni attive. Rilanciare lo script sulla stessa versione funzionante lascia i servizi in esecuzione.
+
+## Comandi di progetto e profili delle AS
+
+Nella pagina **Stazioni**, i comandi accanto al filtro agiscono sull’intero progetto selezionato, comprese le righe nascoste dal filtro. Sono disponibili anche da una GUI remota autorizzata. La vista aggregata delle sessioni mantiene i soli comandi individuali.
+
+- **Pausa** sospende le VM in esecuzione e memorizza le sessioni sospese. Le AS che erano già in pausa restano escluse.
+- **Riprendi** controlla solo le sessioni memorizzate. Ignora le AS ferme, quelle già riprese e le nuove sessioni avviate nel frattempo. Se riprendi una AS e la rimetti in pausa nella stessa sessione, il comando collettivo la riprende.
+- **Ferma** chiude le VM in esecuzione e in pausa. Non forza la chiusura in caso di errore.
+- **Riavvia** esegue il reset delle sole VM in esecuzione, con l’intervallo tra gli avvii dell’Helper. Le AS ferme o in pausa restano come sono.
+
+La pausa mantiene impegnate la RAM e le interfacce di rete. Puoi cambiare progetto o chiudere la GUI. L’elenco resta in memoria fino al riavvio dell’Helper. Dopo il solo riavvio dell’Helper le VM sospese si possono riprendere singolarmente. Dopo il riavvio dell’host le VM in pausa restano spente.
+
+La colonna **Profilo** mostra sempre la scelta per la stazione. A PXC ferma, con un pack valido, scegli **Predefinito** per seguire l’impostazione generale oppure fissa **Siemens** o **Unofficial Pack PXC**. L’Helper conserva la preferenza per progetto e AS anche per gli avvii automatici. Il campo è grigio per i PXG3, per le PXC senza pack e quando la VM è attiva o impegnata.
 
 ## Riavvio automatico delle AS
 
@@ -149,11 +162,11 @@ Il servizio `abt-bridge` usa CAP_NET_ADMIN per la gestione del bridge. Le impost
 
 Nella GUI collegata all’Helper locale, apri **Chiavi Siemens → Unofficial Pack**. Premi **Importa** e scegli un file `.abtruntime`. Il Manager riconosce la famiglia e aggiorna solo quella. Nella stessa sezione trovi versione, modelli, **Esporta** e **Rimuovi** per ogni pack installato. Con un Helper remoto puoi consultare l’elenco e il profilo attivo.
 
-Con il profilo **Siemens** puoi importare, aggiornare, esportare o rimuovere il pack PXC anche con le PXC attive. Per cambiare profilo devi fermare tutte le PXC di tutti i progetti, comprese quelle in pausa, e attendere la fine delle operazioni in corso.
+Le PXC in esecuzione con **Siemens** lasciano libero il pack PXC. Per cambiare il profilo generale devi fermare tutte le PXC di tutti i progetti, comprese quelle in pausa, e attendere la fine delle operazioni in corso.
 
 Se le VM usano il pack PXC o PXG3, puoi esportarlo mentre sono attive. Prima di aggiornarlo o rimuoverlo devi fermare le VM che lo utilizzano. Le VM dell’altra famiglia possono restare in funzione. La rimozione conserva i dischi delle stazioni.
 
-**PXC** · Il profilo predefinito è **Siemens**. Dopo l’importazione del pack, con le PXC ferme, puoi scegliere **Unofficial Pack PXC**. L’Helper conserva la scelta per tutti i progetti, anche per gli avvii automatici. Il profilo sperimentale richiede la base e il kernel Siemens compatibili e usa un livello in sola lettura. Rimuovendo il pack torni al profilo Siemens. Se un disco della AS copre l’area del profilo, il Manager blocca l’avvio e conserva il disco.
+**PXC** · Il profilo generale iniziale è **Siemens**. L’impostazione generale riguarda solo le stazioni su **Predefinito**. Se rimuovi il pack, le AS impostate esplicitamente su **Unofficial Pack PXC** tornano a **Predefinito** e il profilo generale torna a Siemens. Le scelte esplicite Siemens restano memorizzate. Il profilo sperimentale richiede la base e il kernel Siemens compatibili e usa un livello in sola lettura. Se un disco della AS copre l’area del profilo, il Manager blocca l’avvio e conserva il disco.
 
 **PXG3.W100-2** · Le stazioni compaiono dopo l’importazione del pack. Il Manager riconosce anche le installazioni PXG3 della versione precedente. Per riusare i dischi esistenti importa la stessa base. Il trasferimento dei singoli PXG3 tramite `.abtsim` rimane escluso. Servono circa 2,1 GiB liberi nella cartella dati, oltre allo spazio per il caricamento e i dischi personali.
 

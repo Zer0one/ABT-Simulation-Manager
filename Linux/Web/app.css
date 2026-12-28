@@ -158,6 +158,22 @@ button.danger:enabled:hover { background:color-mix(in srgb,var(--red) 10%,var(--
 }
 #clear-filter:enabled:hover { color:var(--hi); background:var(--tint) }
 #station-count { min-width:6ch; text-align:right; white-space:nowrap; font-weight:600 }
+#project-controls {
+  display:flex; align-items:center; gap:5px; flex:none;
+  margin-left:6px; padding-left:14px; border-left:1px solid var(--edge)
+}
+#project-progress { color:var(--dim); font-size:12px; font-weight:600; margin-right:4px }
+#project-controls button { padding-inline:9px }
+#project-pause { min-width:74px }
+@container (max-width:760px) {
+  #station-filter-tools { flex-wrap:wrap; width:100%; padding-block:6px 8px }
+  .filter-field { flex:1 }
+  #project-controls { margin-left:auto; padding:0; border:0 }
+}
+@container (max-width:620px) {
+  #project-controls { width:100% }
+  #project-controls button { flex:1; padding-inline:3px }
+}
 .bar,footer {
   padding:12px var(--pad);
   gap:12px;
@@ -307,8 +323,8 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 /* Stazioni e interfacce */
 .row {
   display:grid;
-  grid-template-columns:minmax(128px,.85fr) minmax(146px,2fr) minmax(98px,1fr)
-    minmax(126px,1.18fr) minmax(100px,.95fr) var(--commands-width,clamp(430px,34cqw,524px));
+  grid-template-columns:minmax(128px,1fr) minmax(136px,1.65fr) minmax(98px,.9fr)
+    minmax(166px,1.25fr) minmax(126px,1.18fr) minmax(100px,.95fr) clamp(430px,33cqw,524px);
   align-items:center;
   gap:12px;
   padding:13px var(--pad);
@@ -557,15 +573,19 @@ dialog p { margin-block:14px }
 .target { font-weight:600; color:var(--hi) }
 dialog .actions { margin-top:22px }
 
-@container (1030px < width <= 1148px) {
-  #station-table { --commands-width:272px }
+@container (1080px < width <= 1320px) {
+  #station-table .row {
+    grid-template-columns:minmax(126px,1fr) minmax(114px,1.55fr) minmax(95px,.95fr)
+      minmax(166px,1.28fr) minmax(123px,1.22fr) minmax(94px,.93fr) 248px;
+    gap:9px
+  }
   .commands { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
-@container (max-width:1030px) {
+@container (max-width:1080px) {
   #station-table .row {
-    grid-template-columns:minmax(126px,.85fr) minmax(122px,1.85fr) minmax(96px,1fr)
-      minmax(122px,1.25fr) minmax(98px,1fr);
-    gap:9px
+    grid-template-columns:minmax(124px,1fr) minmax(100px,1.75fr) minmax(92px,.95fr)
+      minmax(166px,1.3fr) minmax(118px,1.25fr) minmax(85px,1fr);
+    gap:8px
   }
   .row:not(.taprow)>.commands { grid-column:1/-1 }
   .head:not(.taprow)>div:last-child { display:none }
@@ -584,15 +604,16 @@ dialog .actions { margin-top:22px }
   .titlebar { grid-template-areas:"identity" "helper" "project"; grid-template-columns:minmax(0,1fr); gap:9px }
   .project select { width:auto }
   .row, .bar, .view-tools, .titlebar, .key-line, .image-models, footer { --pad:12px }
-  #station-filter-tools { width:100%; padding-block:6px 8px }
-  .filter-field { flex:1 }
 }
-@container (max-width:650px) {
-  #station-table .row { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) }
+@container (max-width:800px) {
+  #station-table .row { grid-template-columns:repeat(3,minmax(0,1fr)) }
   #station-table .head { display:none }
   #station-table .narrow { display:block; margin-bottom:3px }
+}
+@container (max-width:580px) {
+  #station-table .row { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) }
   .station-status { grid-column:2; grid-row:1 }
-  .station-description { grid-column:1/-1 }
+  .station-description,.station-profile { grid-column:1/-1 }
 }
 @container (max-width:580px) {
   .row { grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) }
