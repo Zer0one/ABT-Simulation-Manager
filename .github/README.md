@@ -2,14 +2,14 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.32** e **Linux 0.1.23**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.33** e **Linux 0.1.24**.
 
 ## Comandi di progetto e profili delle AS
 
 Nella pagina **Stazioni**, i comandi accanto al filtro agiscono sull’intero progetto selezionato, comprese le righe nascoste dal filtro. Sono disponibili anche da una GUI remota autorizzata. La vista aggregata delle sessioni mantiene i soli comandi individuali.
 
 - **Pausa** sospende le VM in esecuzione e memorizza le sessioni sospese. Le AS che erano già in pausa restano escluse.
-- **Riprendi** controlla solo le sessioni memorizzate. Ignora le AS ferme, quelle già riprese e le nuove sessioni avviate nel frattempo. Se riprendi una AS e la rimetti in pausa nella stessa sessione, il comando collettivo la riprende.
+- **Riprendi** invia il comando a tutte le sessioni memorizzate senza una scansione preliminare. L’AS ferma resta ferma e quella già in esecuzione continua senza errori. Se la spegni e la riavvii, la nuova sessione resta esclusa. Se la riprendi e la rimetti in pausa nella stessa sessione, il comando collettivo la riprende. L’Helper svuota l’elenco anche se una AS non risponde e segnala le AS da verificare singolarmente.
 - **Ferma** chiude le VM in esecuzione e in pausa. Non forza la chiusura in caso di errore.
 - **Riavvia** esegue il reset delle sole VM in esecuzione, con l’intervallo tra gli avvii dell’Helper. Le AS ferme o in pausa restano come sono.
 

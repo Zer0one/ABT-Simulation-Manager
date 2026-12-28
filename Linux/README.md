@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.23** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.32**.
+**Linux 0.1.24** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.33**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -32,7 +32,7 @@ Se sei già root, ometti `sudo`. Puoi anche [leggere lo script](install.sh) e sa
 Nella pagina **Stazioni**, i comandi accanto al filtro agiscono sull’intero progetto selezionato, comprese le righe nascoste dal filtro. Sono disponibili anche da una GUI remota autorizzata. La vista aggregata delle sessioni mantiene i soli comandi individuali.
 
 - **Pausa** sospende le VM in esecuzione e memorizza le sessioni sospese. Le AS che erano già in pausa restano escluse.
-- **Riprendi** controlla solo le sessioni memorizzate. Ignora le AS ferme, quelle già riprese e le nuove sessioni avviate nel frattempo. Se riprendi una AS e la rimetti in pausa nella stessa sessione, il comando collettivo la riprende.
+- **Riprendi** invia il comando a tutte le sessioni memorizzate senza una scansione preliminare. L’AS ferma resta ferma e quella già in esecuzione continua senza errori. Se la spegni e la riavvii, la nuova sessione resta esclusa. Se la riprendi e la rimetti in pausa nella stessa sessione, il comando collettivo la riprende. L’Helper svuota l’elenco anche se una AS non risponde e segnala le AS da verificare singolarmente.
 - **Ferma** chiude le VM in esecuzione e in pausa. Non forza la chiusura in caso di errore.
 - **Riavvia** esegue il reset delle sole VM in esecuzione, con l’intervallo tra gli avvii dell’Helper. Le AS ferme o in pausa restano come sono.
 

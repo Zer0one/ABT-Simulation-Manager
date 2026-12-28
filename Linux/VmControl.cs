@@ -52,7 +52,8 @@ internal sealed class VmControl(string id, VmLease lease)
         Local.Require(op switch {
             "stop" or "forceStop"=>State=="stopped",
             "pause"=>State=="paused",
-            "start" or "resume" or "restart"=>State=="running",
+            "resume"=>State is "running" or "stopped",
+            "start" or "restart"=>State=="running",
             _=>false
         },"Stato inatteso della AS. Verificare la VM prima di riprovare.");
     }

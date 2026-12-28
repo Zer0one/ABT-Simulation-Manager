@@ -33,11 +33,17 @@ void Pack(string op,bool allowed=true,string mode="PXC"){
 }
 bool PackBusy()=>Status().GetProperty("unofficialPacks").EnumerateArray()
     .Single(p=>p.GetProperty("family").GetString()=="PXC").GetProperty("busy").GetBoolean();
-JsonElement Group(string op){
-    var rev=Status().GetProperty("projectControl").GetProperty("revision").GetString();
+JsonElement Group(string op,string? rev=null,int? expectedResumes=null){
+    rev??=Status().GetProperty("projectControl").GetProperty("revision").GetString();
+    VmHost.Calls.Clear();
     Ok(helper.Execute(new(op,project.Id,Revision:rev,Snapshot:project)));
-    return WaitStatus(s=>s.GetProperty("projectControl").GetProperty("operation").ValueKind==JsonValueKind.Null)
-        .GetProperty("projectControl");
+    helper.WaitForGroup();
+    if(op=="resumeProject"){
+        Check(!VmHost.Calls.Any(c=>c.Op=="status" && c.Id!=VmHost.FailResume),"Unexpected VM scan on resume");
+        Check(VmHost.Calls.All(c=>c.Op is "resume" or "status"),"Unexpected command on resume");
+        Check(VmHost.Calls.Count(c=>c.Op=="resume")==expectedResumes,"Wrong number of worker resume calls");
+    }
+    return Status().GetProperty("projectControl");
 }
 JsonElement WaitStatus(Func<JsonElement,bool> ready){
     for(int i=0;i<200;i++){
@@ -46,6 +52,35 @@ JsonElement WaitStatus(Func<JsonElement,bool> ready){
         Thread.Sleep(10);
     }
     throw new TimeoutException("Timed out waiting for operation");
+}
+
+// Il coordinatore deve inoltrare Riprendi per ogni voce originale. È il
+// comando della AS a distinguere una pausa ancora valida da un no-op.
+void CheckResumeDispatch(){
+    var control=new ProjectControl();
+    var gate=new object();
+    var expected=project.Stations.Take(3).Select(s=>s.Id).ToArray();
+    var seen=new List<string>();
+    ProjectControl.Vm Read(Station s)=>new(s,s.Id,expected.Contains(s.Id)?"running":"paused",false);
+    JsonElement Info()=>JsonSerializer.SerializeToElement(control.Status(project,Read),Local.Json);
+    void Await(){
+        while(control.Busy)Check(Monitor.Wait(gate,5000),"Project dispatch timeout");
+    }
+    lock(gate){
+        string? Revision()=>Info().GetProperty("revision").GetString();
+        control.Begin(gate,new("pauseProject",project.Id,Revision:Revision()),project,0,Read,(_,op)=>op=="pause");
+        Await();
+        control.Begin(gate,new("resumeProject",project.Id,Revision:Revision()),project,0,
+            _=>throw new InvalidOperationException("Unexpected status read"),(vm,op)=>{
+                Check(op=="resume" && vm.Session==vm.Station.Id,"Wrong command or session");
+                seen.Add(vm.Station.Id);
+                return vm.Station.Id==expected[2]; // AS1 già ripresa, AS2 ferma, AS3 in pausa.
+            });
+        Await();
+        Check(seen.Count==expected.Length && seen.Order().SequenceEqual(expected.Order()) &&
+            Info().GetProperty("skipped").GetInt32()==2,"Resume did not dispatch the original set");
+    }
+    control.Close();
 }
 
 try {
@@ -123,17 +158,42 @@ try {
     Check(VmHost.Started.Count==4 && VmHost.Started[project.StationKey(project.Stations[0])]=="pxc","Auto profile");
     Act(3,"pause");
     Check(Group("pauseProject").GetProperty("remembered").GetInt32()==3,"Wrong paused set");
+    var pauseRevision=Status().GetProperty("projectControl").GetProperty("revision").GetString();
+    var resume=Cmd(0,"resume");
+    VmHost.Calls.Clear();
+    Ok(helper.Execute(resume));
+    Ok(helper.Execute(resume));
+    Check(VmHost.Calls.Count==1 && VmHost.Calls.Single().Op=="resume","Repeated resume sent another VM command");
+    Check(State(0)=="running","Paused VM did not resume");
     Act(0,"resume");
+    var beforeStop=Cmd(1,"resume");
     Act(1,"stop");
-    var result=Group("resumeProject");
-    Check(result.GetProperty("skipped").GetInt32()==2 && State(0)=="running" && State(1)=="stopped" &&
+    var stopped=Cmd(1,"resume");
+    VmHost.Calls.Clear();
+    Ok(helper.Execute(beforeStop));
+    Ok(helper.Execute(stopped));
+    Ok(helper.Execute(stopped));
+    Check(VmHost.Calls.IsEmpty && State(1)=="stopped","Resume on a stopped VM was not a no-op");
+    var result=Group("resumeProject",pauseRevision,expectedResumes:1);
+    Check(result.GetProperty("total").GetInt32()==3 && result.GetProperty("failed").GetInt32()==0 &&
+          result.GetProperty("skipped").GetInt32()==2 && State(0)=="running" && State(1)=="stopped" &&
           State(2)=="running" && State(3)=="paused","Unexpected resume");
     Group("pauseProject");
     Act(0,"stop");
     Act(0,"start");
     Act(0,"pause");
-    Group("resumeProject");
-    Check(State(0)=="paused","Resumed replacement session");
+    result=Group("resumeProject",expectedResumes:1);
+    Check(result.GetProperty("skipped").GetInt32()==1 && State(0)=="paused","Resumed replacement session");
+    Act(0,"resume");
+    Check(Group("pauseProject").GetProperty("remembered").GetInt32()==2,"Wrong set before failure");
+    VmHost.FailResume=project.StationKey(project.Stations[0]);
+    try { result=Group("resumeProject",expectedResumes:2); }
+    finally { VmHost.FailResume=null; }
+    Check(result.GetProperty("failed").GetInt32()==1 && result.GetProperty("skipped").GetInt32()==0 &&
+        result.GetProperty("remembered").GetInt32()==0 && !result.GetProperty("canResume").GetBoolean() &&
+        State(0)=="paused" && State(2)=="running","Resume error was lost, retried or blocked another AS");
+    CheckResumeDispatch();
+    Console.WriteLine("OK - Idempotent resume, no extra VM scan, failed command reporting and consumed pause set.");
     Group("restartProject");
     Check(State(3)=="paused" && State(0)=="paused" && State(2)=="running","Restarted paused station");
     Group("stopProject");

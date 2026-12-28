@@ -80,9 +80,13 @@ internal static class VmHost {
     sealed record Registered(VmLease Lease);
     public static readonly ConcurrentDictionary<int,VmReply> Active=new();
     public static readonly ConcurrentDictionary<string,string> Started=new();
+    public static readonly ConcurrentQueue<(string? Id,string Op)> Calls=new();
+    public static string? FailResume;
     public static string? CheckTap(BridgeInfo network,string name,bool owned)=>null;
     public static bool Ready(int n)=>true;
     public static VmReply Call(int tap,VmCommand cmd){
+        Calls.Enqueue((cmd.Id,cmd.Op));
+        if(cmd.Op=="resume" && cmd.Id==FailResume)throw new IOException("Simulated VM channel failure");
         var stopped=new VmReply(true,"stopped",0);
         if(cmd.Op=="start"){
             var lease=PrivateSettings.Load<Dictionary<string,Registered>>(Path.Combine(Local.Root,"stations.json"))![cmd.Id!].Lease;
@@ -117,6 +121,17 @@ internal sealed class BacnetMonitor:IDisposable {
     public (string CurrentIp,string SerialNumber,string State,string Detail) Read(params object?[] values)=>("","","","");
 }
 internal sealed partial class Engine {
+    // Attendere il completamento senza chiedere uno status che potrebbe
+    // mascherare interrogazioni ridondanti dei controllori durante Riprendi.
+    internal void WaitForGroup(){
+        lock(gate){
+            var until=Environment.TickCount64+5000;
+            while(projectControl.Busy){
+                if(Environment.TickCount64>=until)throw new TimeoutException("Group operation");
+                Monitor.Wait(gate,100);
+            }
+        }
+    }
     bool qemuBusy=>false;
     string qemuRevision=>"qemu";
     string? QemuIssue()=>null;

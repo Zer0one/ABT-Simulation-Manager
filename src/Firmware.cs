@@ -259,6 +259,7 @@ internal sealed partial class Guest:IDisposable
         if(op=="forceStop"){ForceQuit();return;}
         string previous=State();
         switch(op){
+            case "resume" when previous is "running" or "stopped":return;
             case "start" when previous=="prelaunch":case "resume" when previous=="paused":Execute("cont");break;
             case "pause" when previous=="running":Execute("stop");break;
             case "restart" when previous is "running" or "paused":

@@ -231,7 +231,7 @@ internal static class VmHost
         {
             Validate(cmd);
             if (!Running) {
-                if (cmd.Op is "status" or "stop" or "forceStop") return Stopped;
+                if (cmd.Op is "status" or "stop" or "forceStop" or "resume") return Stopped;
                 Local.Require(cmd.Op == "start","VM non in esecuzione.");
                 var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap,cmd.Model!,out var creating,out var firmware,out var profile);
                 machine = Vm.Start(Local.BaseDisk,RuntimeStore.Kernel,disk,cmd.Model!,

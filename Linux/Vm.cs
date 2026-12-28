@@ -293,7 +293,9 @@ internal sealed class Vm : IDisposable
     void Change(string command,string before,string after)
     {
         lock (gate) {
-            Check(UpdateState()==before,"Stato della VM cambiato. Aggiornare la vista.");
+            string state=UpdateState();
+            if(command=="cont" && state is "running" or "stopped")return;
+            Check(state==before,"Stato della VM cambiato. Aggiornare la vista.");
             Execute(command);
             Check(UpdateState()==after,"QEMU non ha confermato il cambio di stato.");
         }

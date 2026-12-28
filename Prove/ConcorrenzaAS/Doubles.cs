@@ -70,7 +70,7 @@ internal sealed record TapDevice(int Number,string Name,string Guid,string Statu
 internal static class TapDevices {
     public const string InUse="busy";
     static readonly ConcurrentDictionary<int,TapDevice> Devices=new();
-    public static TapDevice[] Scan()=>Devices.Values.ToArray();
+    public static TapDevice[] Scan(){Fixture.Step("scan");return Devices.Values.ToArray();}
     public static void Block(int number)=>Devices[number]=Devices[number] with{Status="blocked",Reason=InUse};
     public static TapDevice Create(int n){
         Fixture.Step("create"+n);

@@ -477,10 +477,11 @@ using(var batch=new Manager(testing:true)){
     JsonElement Control()=>Info(groupProject).GetProperty("projectControl");
     Request GroupCommand(string op)=>new(op,groupProject.Id,Revision:Text(Control(),"revision"),Snapshot:groupProject);
     string StateAt(int i)=>Text(Info(groupProject).GetProperty("stations")[i],"state")!;
-    void Individual(SimulationProject p,int i,string op){
+    Request IndividualCommand(SimulationProject p,int i,string op){
         var row=Info(p).GetProperty("stations")[i];
-        Success(batch.Accept(new(op,p.Id,p.Stations[i].Id,Revision:Text(row,"revision"),Snapshot:p)));
+        return new(op,p.Id,p.Stations[i].Id,Revision:Text(row,"revision"),Snapshot:p);
     }
+    void Individual(SimulationProject p,int i,string op)=>Success(batch.Accept(IndividualCommand(p,i,op)));
     void One(int i,string op)=>Individual(groupProject,i,op);
     async Task<JsonElement> WaitForGroup(){
         for(int i=0;i<200;i++){
@@ -510,8 +511,9 @@ using(var batch=new Manager(testing:true)){
     await Group("pauseProject");
     One(0,"stop"); One(0,"start"); One(0,"pause");
     One(2,"resume"); One(2,"pause");
-    await Group("resumeProject");
-    Check(StateAt(0)=="paused"&&StateAt(2)=="running","Wrong session resumed or paused-again member lost");
+    var replaced=await Group("resumeProject");
+    Check(StateAt(0)=="paused"&&StateAt(2)=="running"&&replaced.GetProperty("skipped").GetInt32()==1
+        &&replaced.GetProperty("remembered").GetInt32()==0,"Wrong session resumed or paused-again member lost");
     var restarted=await Group("restartProject");
     Check(restarted.GetProperty("total").GetInt32()==1&&StateAt(0)=="paused"&&StateAt(3)=="paused","Restart woke paused machine");
     One(0,"resume");
@@ -534,6 +536,58 @@ using(var batch=new Manager(testing:true)){
     Check(changed.GetProperty("skipped").GetInt32()==1&&StateAt(2)=="stopped","Target changed during batch");
     await Group("stopProject");
     Check(Enumerable.Range(0,4).All(i=>StateAt(i)=="stopped")&&!Control().GetProperty("canResume").GetBoolean(),"Project stop incomplete");
+
+    // Riprendi si può ripetere anche se la risposta alla prima richiesta va persa.
+    for(int i=0;i<4;i++)One(i,"start");
+    await Group("pauseProject");
+    var retry=GroupCommand("resumeProject");
+    var continueA=IndividualCommand(groupProject,0,"resume");
+    var continueB=IndividualCommand(groupProject,1,"resume");
+    var singles=new List<string>();
+    Fixture.Step=step=>{if(step.StartsWith("resume-")||step.StartsWith("start-"))singles.Add(step);};
+    try{
+        Success(batch.Accept(continueA));
+        Success(batch.AcceptRemote(continueA));
+        One(0,"resume");
+        One(1,"stop");
+        Success(batch.AcceptRemote(continueB));
+        One(1,"resume");
+    }finally{Fixture.Step=_=>{};}
+    Check(singles.SequenceEqual(new[]{"resume-900001"}),"Redundant resume sent to running or stopped worker");
+    Check(StateAt(0)=="running"&&StateAt(1)=="stopped","Resume replay changed a running or stopped VM");
+
+    // A già ripresa, B spenta, C non raggiungibile, D ancora in pausa.
+    // Non interrogare status dalla GUI durante l'operazione. Running esegue
+    // un unico Reconcile solo dopo il completamento, senza scansione delle TAP.
+    var trace=new System.Collections.Concurrent.ConcurrentQueue<string>();
+    Fixture.Step=step=>{
+        trace.Enqueue(step);
+        if(step=="resume-900003")throw new IOException("Synthetic worker communication error");
+    };
+    try{
+        Success(batch.AcceptRemote(retry));
+        Check(SpinWait.SpinUntil(()=>batch.Running()!=null,5000),"Project resume did not finish");
+    }finally{Fixture.Step=_=>{};}
+    Check(!trace.Contains("scan")&&trace.Where(s=>s.StartsWith("status-")).Order().SequenceEqual(
+        new[]{"status-900001","status-900003","status-900004","status-900005"}),"Unexpected extra inventory or status sweep");
+    Check(trace.Where(s=>s.StartsWith("resume-")||s.StartsWith("start-")).Order().SequenceEqual(
+        new[]{"resume-900003","resume-900004"}),"Wrong worker targets or retries after communication failure");
+    var finished=Control();
+    Check(finished.GetProperty("total").GetInt32()==4&&finished.GetProperty("completed").GetInt32()==4&&
+        finished.GetProperty("skipped").GetInt32()==2&&finished.GetProperty("failed").GetInt32()==1&&
+        Text(finished,"message")!.Contains("AS900003"),"Wrong resume results or missing communication failure");
+    Check(finished.GetProperty("remembered").GetInt32()==0&&!finished.GetProperty("canResume").GetBoolean(),
+        "Failed resume retained project pause");
+    Check(StateAt(0)=="running"&&StateAt(1)=="stopped"&&StateAt(2)=="paused"&&StateAt(3)=="running",
+        "Resume retry or failure changed another station");
+    await Group("pauseProject");
+    One(0,"resume");
+    One(3,"stop");
+    var allSkipped=await Group("resumeProject");
+    Check(allSkipped.GetProperty("skipped").GetInt32()==2&&allSkipped.GetProperty("failed").GetInt32()==0&&
+        allSkipped.GetProperty("remembered").GetInt32()==0&&StateAt(0)=="running"&&StateAt(2)=="paused"&&StateAt(3)=="stopped",
+        "Project resume with only no-ops failed or reactivated an unrelated paused VM");
+    await Group("stopProject");
     Check(Text(Info(other).GetProperty("stations")[0],"state")=="running","Changed another project");
     Individual(other,0,"stop");
 }

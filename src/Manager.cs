@@ -113,8 +113,8 @@ internal sealed partial class Manager:IDisposable
     }
     sealed class StationBusy : Exception {}
     string Key(SimulationProject p,Station a)=>p.StationKey(a,store.Slots.ContainsKey);
-    string Revision(string id,Slot? slot,string state,string model,NetworkOptions network)=>
-        Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap==true}|{(slot?.Active==null?network.Revision:null)}|{slot?.ProfileMode}|{ProfileRevision(model,slot)}");
+    string Revision(string id,Slot? slot,string state,string model,NetworkOptions? network)=>
+        Local.Hash($"{id}|{model}|{slot?.Generation}|{storage.Current}|{slot?.LastRun}|{slot?.Active?.Token}|{slot?.Active?.ForceStop}|{slot?.Pin}|{state}|{slot?.Npcap==true}|{(slot?.Active==null?network?.Revision:null)}|{slot?.ProfileMode}|{ProfileRevision(model,slot)}");
     static string TapRevision(TapDevice? tap)=>Local.Hash($"{tap?.Guid}|{tap?.Name}|{tap?.Status}");
     static bool Alive(int pid,long started){
         if(pid<=0)return false;
@@ -460,7 +460,7 @@ internal sealed partial class Manager:IDisposable
         }
         Local.Require(HelperAccess.Permitted(req.Op),"Operazione non gestita dall’Helper.");
         if(req.Op=="autoStartSet")return SetAutoStart(req.Mode,req.Number);
-        var taps=Inventory();
+        var taps=req.Op is "resume" or "resumeProject" ? [] : Inventory();
         if(req.Op=="createTap"){
             int n=NextNumber(taps);
             changingTaps.Add(n);
@@ -496,12 +496,8 @@ internal sealed partial class Manager:IDisposable
         if(req.Op=="status")return Status(project,stations,taps,remote,viewId);
         if(ProjectControl.Handles(req.Op))
             return projectControl.Begin(gate,req,project,store.AutoStartDelaySeconds,
-                s=>ReadProjectVm(project,s),(s,action)=>{
-                    var id=Key(project,s);
-                    var slot=store.Slots[id];
-                    var rev=Revision(id,slot,current[id],s.Model.ToUpperInvariant(),readNetwork(store));
-                    DispatchStation(new(action,project.Id,s.Id,Revision:rev),project,s,[]);
-                });
+                s=>ReadProjectVm(project,s),(target,action)=>DispatchStation(
+                    new(action,project.Id,target.Station.Id),project,target.Station,[],target.Session) is not false);
         var station=stations.SingleOrDefault(x=>x.Id==req.StationId)??throw new OperatorError("AS non identificata.");
         return DispatchStation(req,project,station,taps);
     }
@@ -512,19 +508,22 @@ internal sealed partial class Manager:IDisposable
             current.GetValueOrDefault(id,"stopped"),pending.ContainsKey(id)||pending.ContainsKey(project.StationKey(station)));
     }
 
-    object? DispatchStation(Request req,SimulationProject project,Station station,List<TapRow> taps){
+    object? DispatchStation(Request req,SimulationProject project,Station station,List<TapRow> taps,string? session=null){
         Local.Require(req.ProjectId==project.Id,"Selezionare il progetto.");
         var id=Key(project,station);
         var canonical=project.StationKey(station);
-        if(pending.ContainsKey(id)||pending.ContainsKey(canonical))throw new StationBusy();
         store.Slots.TryGetValue(id,out var slot);
+        bool busy=pending.ContainsKey(id)||pending.ContainsKey(canonical);
+        if(session!=null && (session!=slot?.Active?.Token || busy))return false;
+        if(busy)throw new StationBusy();
         var state=current.GetValueOrDefault(id,"stopped");
+        if(req.Op=="resume" && (slot?.Active==null || state=="running"))return false;
         string model=station.Model.ToUpperInvariant();
         Local.Require(!PackChanging(model,slot),"Aggiornamento del profilo in corso.");
         if(project!=Recovery&&UnofficialPack.IsCustom(model))
             Local.Require(UnofficialPack.Models().Contains(model),"Unofficial Pack non disponibile.");
-        var network=readNetwork(store);
-        Local.Require(req.Revision==Revision(id,slot,state,model,network),"Stato della AS cambiato. Aggiornare e verificare prima di riprovare.");
+        var network=slot?.Active==null?readNetwork(store):null;
+        Local.Require(session!=null || req.Revision==Revision(id,slot,state,model,network),"Stato della AS cambiato. Aggiornare e verificare prima di riprovare.");
         if(req.Op=="setStationProfile"){
             Local.Require(!project.Version.StartsWith("5.")&&state=="stopped"&&slot?.Active==null&&!(recovery!=null&&slot?.Startup!=null),
                 "Fermare la AS e attendere la fine delle operazioni prima di cambiarne il profilo.");
@@ -557,7 +556,7 @@ internal sealed partial class Manager:IDisposable
     }
 
     object? StationCommand(Request req,SimulationProject project,string id,string state,string model,
-        List<TapRow> taps,NetworkOptions network,Operation op){
+        List<TapRow> taps,NetworkOptions? network,Operation op){
         var slot=op.Slot;
         var station=op.Station;
         if(req.Op is "pause" or "resume" or "restart" or "stop"){
@@ -568,8 +567,9 @@ internal sealed partial class Manager:IDisposable
             var reply=Outside(()=>MonitorWorker.Send(active,new(req.Force?"forceStop":req.Op)));
             if(active.ForceStop!=reply.ForceStop){active.ForceStop=reply.ForceStop;db.Save(store);}
             if(reply.Error!=null)throw new OperatorError(reply.Error);
+            if(req.Op=="resume")Local.Require(reply.State is "running" or "stopped","Ripresa non confermata da QEMU.");
             if(req.Op=="restart"){active.SerialNumber=null;active.CurrentIp=null;active.PrimaryHint=null;active.BootUtc=DateTime.UtcNow.Ticks;}
-            if(req.Op=="stop"){
+            if(req.Op=="stop" || req.Op=="resume" && reply.State=="stopped"){
                 Local.Require(reply.State=="stopped"&&reply.Pid==active.Pid&&!Alive(active.Pid,active.Started),"Attendere la chiusura del processo.");
                 slot.Active=null;
                 current.Remove(id);
@@ -581,7 +581,7 @@ internal sealed partial class Manager:IDisposable
             }
             return null;
         }
-        Local.Require(slot.Active==null,"AS già attiva o in verifica.");
+        if(slot.Active!=null || network==null)throw new OperatorError("AS già attiva o in verifica.");
         if(req.Op=="pin"){
             Local.Require(req.Mode==null||req.Mode=="npcap"&&req.Number==null,"Associazione non valida.");
             if(req.Mode=="npcap")Local.Require(network.DeviceId!=null&&network.Devices.Any(x=>x.Id==network.DeviceId),

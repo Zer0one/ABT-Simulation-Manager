@@ -533,7 +533,7 @@ internal sealed partial class Engine : IDisposable
         if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
         try {
             Local.Require(!closed, "Helper in chiusura.");
-            if(req.Op=="status" || ProjectControl.Handles(req.Op)){
+            if(req.Op=="status" || (ProjectControl.Handles(req.Op) && req.Op!="resumeProject")){
                 RefreshQemu();
                 Reap(concurrent:true);
             }
@@ -631,11 +631,8 @@ internal sealed partial class Engine : IDisposable
         if (req.Op == "status") return Status(project, Inventory(), remote, viewId);
         if (ProjectControl.Handles(req.Op))
             return projectControl.Begin(gate,req,project,autoDelaySeconds,
-                s=>ReadProjectVm(project,s),(s,action)=>{
-                    string key=project.StationKey(s,slots.ContainsKey);
-                    string rev=Revision(key,s,active[key].State);
-                    DispatchStation(new(action,project.Id,s.Id,Revision:rev),null,project,s);
-                });
+                s=>ReadProjectVm(project,s),(target,action)=>DispatchStation(
+                    new(action,project.Id,target.Station.Id),null,project,target.Station,target.Session) is not false);
         var station = project.Stations.SingleOrDefault(s => s.Id == req.StationId) ?? throw new OperatorError("AS non identificata.");
         return DispatchStation(req,transferPath,project,station);
     }
@@ -647,14 +644,20 @@ internal sealed partial class Engine : IDisposable
             operations.ContainsKey(id)||operations.ContainsKey(project.StationKey(station)));
     }
 
-    object? DispatchStation(Request req,string? transferPath,SimulationProject project,Station station)
+    object? DispatchStation(Request req,string? transferPath,SimulationProject project,Station station,string? session=null)
     {
         string id = project.StationKey(station,slots.ContainsKey);
         // Per un archivio Windows precedente, Importa può concludersi con la
         // chiave storica. Prenotarla insieme alla chiave corrente prima dell'I/O.
         var ids = project.LegacyArchiveId==null ? new[]{id} :
             new[]{project.StationKey(station),Local.Hash(project.LegacyArchiveId+"/"+station.Id)}.Distinct().ToArray();
-        if(ids.Any(operations.ContainsKey))throw new OperationBusy();
+        bool busy=ids.Any(operations.ContainsKey);
+        if(session!=null && (session!=slots.GetValueOrDefault(id)?.Lease?.Token || busy))return false;
+        if(busy)throw new OperationBusy();
+        var vm=active.GetValueOrDefault(id);
+        if(req.Op=="resume" && (vm==null || vm.State=="running"))return false;
+        Local.Require(session!=null || req.Revision==Revision(id,station,vm?.State??"stopped"),
+            "Stato della AS cambiato. Aggiornare la vista.");
         foreach(var item in ids)operations.Add(item,req.Op);
         try { return StationCommand(req,transferPath,project,station,id); }
         finally {
@@ -669,7 +672,6 @@ internal sealed partial class Engine : IDisposable
             throw new OperatorError(error);
         var vm = active.GetValueOrDefault(id);
         string state = vm?.State ?? "stopped";
-        Local.Require(req.Revision == Revision(id, station, state), "Stato della AS cambiato. Aggiornare la vista.");
         if (vm != null) {
             Local.Require(req.Op switch {
                 "pause"=>state=="running", "resume"=>state=="paused",

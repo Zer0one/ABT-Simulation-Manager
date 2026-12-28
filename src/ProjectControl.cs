@@ -7,7 +7,7 @@ internal sealed class ProjectControl
     internal sealed record Vm(Station Station, string? Session, string State, bool Busy);
     sealed class Group
     {
-        internal readonly Dictionary<string,string> Paused = new();
+        internal readonly Dictionary<string,Vm> Paused = new();
         internal string? Operation, JobId;
         internal int Completed, Total, Failed, Skipped;
         internal string Message = "";
@@ -20,14 +20,14 @@ internal sealed class ProjectControl
     internal static bool Handles(string command) =>
         command is "pauseProject" or "resumeProject" or "restartProject" or "stopProject";
 
+    // Il primo campo identifica il comando collettivo, il secondo lo stato delle AS.
     static string Revision(string id, Group? group, Vm[] rows) =>
-        Local.Hash(id + "|" + group?.JobId + "|" + string.Join("|", rows.Select(r =>
+        group?.JobId + ":" + Local.Hash(id + "|" + string.Join("|", rows.Select(r =>
             $"{r.Station.Id}/{r.Session}/{r.State}/{r.Busy}")));
 
     static bool Eligible(Vm vm, string action) =>
         !vm.Busy && vm.Session != null && action switch {
             "pause" or "restart" => vm.State=="running",
-            "resume" => vm.State=="paused",
             "stop" => vm.State is "running" or "paused",
             _ => false
         };
@@ -51,24 +51,28 @@ internal sealed class ProjectControl
     }
 
     internal object Begin(object gate, Request request, SimulationProject project, int delaySeconds,
-        Func<Station,Vm> read, Action<Station,string> execute)
+        Func<Station,Vm> read, Func<Vm,string,bool> execute)
     {
         Local.Require(Handles(request.Op) && request.StationId == null && !request.Force &&
             project.Id != SimulationProject.Sessions && request.ProjectId==project.Id,
             "Selezionare un progetto per il comando collettivo.");
-        var rows=project.Stations.Select(read).ToArray();
         var group=groups.GetValueOrDefault(project.Id) ?? new Group();
         Local.Require(group.Operation==null, "Operazione sul progetto già in corso.");
-        Local.Require(request.Revision==Revision(project.Id,group,rows),
-            "Stato del progetto cambiato. Aggiornare la vista e riprovare.");
         string action=request.Op[..^"Project".Length];
         bool resume=action=="resume";
+        // Riprendi si riferisce alla pausa di progetto. I comandi manuali sulle
+        // singole AS non invalidano la lista e non richiedono un nuovo inventario.
+        var rows=resume ? [] : project.Stations.Select(read).ToArray();
+        Local.Require(resume
+            ? group.JobId!=null && request.Revision?.StartsWith(group.JobId+":",StringComparison.Ordinal)==true
+            : request.Revision==Revision(project.Id,group,rows),
+            "Stato del progetto cambiato. Aggiornare la vista e riprovare.");
         Local.Require(action!="pause" || group.Paused.Count==0, "Riprendere prima la pausa di progetto.");
         // Per Riprendi si considera soltanto la lista originale, incluse le
         // sessioni nel frattempo fermate o riprese a mano. Nessun avvio implicito.
         var targets=resume
-            ? rows.Where(v=>group.Paused.ContainsKey(v.Station.Id))
-                .Select(v=>v with {Session=group.Paused[v.Station.Id]}).ToArray()
+            ? project.Stations.Where(s=>group.Paused.ContainsKey(s.Id))
+                .Select(s=>group.Paused[s.Id] with {Station=s}).ToArray()
             : rows.Where(v=>Eligible(v,action)).ToArray();
         Local.Require(resume ? group.Paused.Count>0 : targets.Length>0, "Nessuna AS disponibile per il comando.");
         groups[project.Id]=group;
@@ -92,23 +96,17 @@ internal sealed class ProjectControl
                         if(closing.IsCancellationRequested)break;
                         string id=target.Station.Id;
                         try{
-                            var now=read(target.Station);
-                            if(now.Session!=target.Session || !Eligible(now,action)){
+                            // Il comando individuale è idempotente e protegge l'identità della sessione.
+                            if((!resume && !Eligible(read(target.Station),action)) || !execute(target,action))
                                 group.Skipped++;
-                                if(resume && now.Session==target.Session && (now.Busy || now.State is not ("running" or "stopped")))
-                                    group.Paused[id]=target.Session!;
-                            }else{
-                                // Stessa prenotazione e stessi comandi QMP della singola AS.
-                                // execute rilascia gate durante l'I/O, senza bloccare la GUI.
-                                execute(target.Station,action);
-                                if(action=="pause")group.Paused[id]=target.Session!;
+                            else{
+                                if(action=="pause")group.Paused[id]=target;
                                 if(action=="stop")group.Paused.Remove(id);
                                 delay=action=="restart" && delaySeconds>0 && i+1<targets.Length;
                             }
                         }catch(Exception){
                             group.Failed++;
                             if(failures.Count<4)failures.Add(target.Station.Code);
-                            if(resume)group.Paused[id]=target.Session!;
                         }
                         group.Completed++;
                     }
