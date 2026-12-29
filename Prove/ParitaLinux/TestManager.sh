@@ -167,7 +167,9 @@ def tune(option,value):
  post('qemuTune',mode=option,number=value,revision=previous['revision'])
  current=inv()['qemu']['tuning']
  assert current[option]==bool(value) and current['revision']!=previous['revision']
-assert not any(q['tuning'][k] for k in ('pxcCache','pxcAffinity','pxg3Cache'))
+assert not any(q['tuning'][k] for k in ('pxcCache','pxcAffinity','pxg3Cache','pxg3Affinity'))
+tune('pxg3Affinity',1)
+assert not inv()['qemu']['tuning']['pxcAffinity']
 tune('pxcCache',1)
 tune('pxcAffinity',1)
 tune('pxg3Cache',1)
@@ -369,6 +371,7 @@ assert len(list((root/'Disks').glob('*.qcow2')))==1
 assert not list((root/'Incoming').iterdir())
 print('OK ritorno alla cartella di default e riferimenti ai due dischi',flush=True)
 assert inv()['qemu']['tuning']['pxg3Cache']
+assert inv()['qemu']['tuning']['pxg3Affinity']
 tune('pxcCache',1)
 tune('pxcAffinity',1)
 # Con il namespace PID e i mount privati allestiti sopra, la perdita dei
@@ -413,6 +416,9 @@ two=worker('02')
 ready(lambda:not inv()['autoStart']['busy'])
 assert all(s['state']=='running' for s in inv()['stations'])
 assert inv()['qemu']['tuning']['pxg3Cache']
+assert inv()['qemu']['tuning']['pxg3Affinity']
+tune('pxg3Affinity',0)
+assert inv()['qemu']['tuning']['pxcAffinity']
 assert {tuned(0),tuned(1)}==set(sorted(os.sched_getaffinity(0))[:2])
 print('OK cache e affinità applicate anche agli avvii automatici',flush=True)
 assert inv()['autoStart']==dict(enabled=True,count=2,busy=False,issue=None,delaySeconds=0)

@@ -170,11 +170,12 @@ void CheckQemuTuning(){
     Request Tune(string mode,int number)=>new("qemuTune",Mode:mode,Number:number,
         Revision:Info().GetProperty("revision").GetString());
     VmLease Lease(int i)=>helper.CurrentLease(project.StationKey(project.Stations[i]));
-    void Expect(bool cache,bool affinity,bool pxg){
+    void Expect(bool cache,bool affinity,bool pxg,bool pxgAffinity=false){
         var s=Info();
         Check(s.GetProperty("pxcCache").GetBoolean()==cache &&
               s.GetProperty("pxcAffinity").GetBoolean()==affinity &&
-              s.GetProperty("pxg3Cache").GetBoolean()==pxg,"Unexpected tuning settings");
+              s.GetProperty("pxg3Cache").GetBoolean()==pxg &&
+              s.GetProperty("pxg3Affinity").GetBoolean()==pxgAffinity,"Unexpected tuning settings");
     }
 
     Expect(false,false,false);
@@ -182,7 +183,7 @@ void CheckQemuTuning(){
     var pending=Tune("pxcCache",1);
     Check(helper.Execute(pending,remote:true).Status==403 &&
           helper.Execute(pending with {Protocol=3}).Status==403,"Remote tuning accepted");
-    foreach(var bad in new[]{pending with {Mode="pxg3Affinity"},pending with {Mode=null},
+    foreach(var bad in new[]{pending with {Mode="unknown"},pending with {Mode=null},
         pending with {Number=null},pending with {Number=-1},pending with {Number=2},pending with {Revision=null}})
         Check(!helper.Execute(bad).Ok,"Invalid tuning accepted");
     Ok(helper.Execute(Tune("pxg3Cache",1)));
@@ -191,12 +192,12 @@ void CheckQemuTuning(){
     helper.AddPxgDisk(project,project.Stations[4]);
     Act(4,"start");
     var pxg=Lease(4);
-    Check(pxg is {Cache256:true,CpuSlot:null},"Wrong PXG3 settings");
+    Check(pxg is {Cache256:true,CpuSlot:null,SecondCpuSlot:null},"Wrong PXG3 settings");
     Ok(helper.Execute(Tune("pxcAffinity",1)));
     Act(0,"start");
     Act(0,"pause");
     var first=Lease(0);
-    Check(first is {Cache256:false,CpuSlot:0},"Wrong first PXC settings");
+    Check(first is {Cache256:false,CpuSlot:0,SecondCpuSlot:null},"Wrong first PXC settings");
     Ok(helper.Execute(Tune("pxcCache",1)));
     Ok(helper.Execute(Tune("pxg3Cache",0)));
     Expect(true,true,false);
@@ -205,7 +206,7 @@ void CheckQemuTuning(){
     Check(Lease(1) is {Cache256:true,CpuSlot:1},"Reused paused CPU slot");
     Act(4,"stop");
     Act(4,"start");
-    Check(Lease(4) is {Cache256:false,CpuSlot:null},"PXC settings applied to PXG3");
+    Check(Lease(4) is {Cache256:false,CpuSlot:null,SecondCpuSlot:null},"PXC settings applied to PXG3");
 
     helper.Dispose();
     helper=new Engine();
@@ -219,6 +220,60 @@ void CheckQemuTuning(){
     Act(3,"start");
     Check(Lease(3) is {Cache256:true,CpuSlot:null} && Lease(2).CpuSlot==0,"Cache without affinity");
     Group("stopProject");
+
+    // Migrazione dalla 0.1.27. L'affinità PXC non abilita quella dei PXG3.
+    helper.Dispose();
+    PrivateSettings.Save(Path.Combine(Local.Root,"qemu-tuning.json"),
+        new {pxcCache=true,pxcAffinity=true,pxg3Cache=true});
+    helper=new Engine();
+    Expect(true,true,true);
+    Act(4,"start");
+    Check(Lease(4) is {Cache256:true,CpuSlot:null,SecondCpuSlot:null},"Legacy settings pinned PXG3");
+    Ok(helper.Execute(Tune("pxg3Affinity",1)));
+    Check(Lease(4) is {CpuSlot:null,SecondCpuSlot:null},"Changed running PXG3");
+    Act(4,"stop");
+    Act(0,"start");
+    Act(4,"start");
+    var pinned=Lease(4);
+    Check(Lease(0) is {CpuSlot:0,SecondCpuSlot:null} &&
+          pinned is {Cache256:true,CpuSlot:1,SecondCpuSlot:2},"CPU sharing across PXC and PXG3");
+
+    helper.Dispose();
+    helper=new Engine();
+    WaitStatus(s=>!s.GetProperty("autoStart").GetProperty("busy").GetBoolean());
+    Expect(true,true,true,true);
+    Check(Lease(4)==pinned,"Lost PXG3 CPU pair on Helper restart");
+    Act(1,"start");
+    Act(2,"start");
+    Act(3,"start");
+    Check(Lease(1).CpuSlot==3 && Lease(2).CpuSlot==0 && Lease(3).CpuSlot==1,
+        "CPU sharing ignored PXG3 slot or load");
+    Act(4,"stop");
+    Act(4,"start");
+    Check(Lease(4) is {CpuSlot:2,SecondCpuSlot:1},"Expected least used CPU then first tied CPU");
+    Group("stopProject");
+
+    Ok(helper.Execute(Tune("pxcAffinity",0)));
+    Ok(helper.Execute(Tune("pxg3Cache",0)));
+    Expect(true,false,false,true);
+    Act(0,"start");
+    Check(Lease(0) is {CpuSlot:null,SecondCpuSlot:null},"PXG3 affinity applied to PXC");
+    CpuAffinity.Capacity=1;
+    try {
+        Check(!helper.Execute(Cmd(4,"start")).Ok && State(4)=="stopped" && VmHost.Active.Count==1,
+            "Started a pinned PXG3 on one CPU");
+    } finally { CpuAffinity.Capacity=4; }
+    Act(4,"start");
+    Check(Lease(4) is {Cache256:false,CpuSlot:0,SecondCpuSlot:1},"PXG3 affinity without cache");
+    Ok(helper.Execute(Tune("pxg3Affinity",0)));
+    Check(Lease(4) is {CpuSlot:0,SecondCpuSlot:1},"Unpinned a running PXG3");
+    Act(4,"stop");
+    Act(4,"start");
+    Check(Lease(4) is {CpuSlot:null,SecondCpuSlot:null},"PXG3 affinity not disabled");
+    Group("stopProject");
+    helper.Dispose();
+    helper=new Engine();
+    Expect(true,false,false);
 }
 
 try {

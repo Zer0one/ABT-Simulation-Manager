@@ -1667,6 +1667,7 @@
     const tuning = qemuLocal() && data.qemu.tuning;
     const panel = get('qemu-tuning');
     panel.hidden = !tuning?.revision;
+    get('pxg3-affinity-note').hidden = panel.hidden || typeof tuning.pxg3Affinity === 'boolean';
     panel.querySelectorAll('[data-tuning]').forEach(control => {
       const value = tuning?.[control.dataset.tuning];
       control.disabled = panel.hidden || !canAct() || qemuBusy() || typeof value !== 'boolean';

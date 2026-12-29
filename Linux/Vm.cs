@@ -107,7 +107,7 @@ internal sealed class Vm : IDisposable
 
     public static Vm Start(string baseDisk, string kernel, string disk, string model,
                            string mac, string? tap, string key, bool creating=true, string? firmware=null,string? profile=null,
-                           bool cache256=false,int? cpuSlot=null)
+                           bool cache256=false,int? cpuSlot=null,int? secondCpuSlot=null)
     {
         Check(profile==null || (UnofficialPack.IsCustom(model) ? profile=="pxg3" :
             profile=="siemens" || profile=="pxc" && UnofficialPack.Affects("PXC",model)), "Profilo della AS non valido.");
@@ -139,7 +139,7 @@ internal sealed class Vm : IDisposable
                 ? UnofficialPack.PxcLayer(model,RuntimeStore.BaseHash,RuntimeStore.KernelHash,disk,profile)
                 : null;
             return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra,profileLayer:profileLayer,
-                          cache256:cache256,cpuSlot:extra==null ? cpuSlot : null);
+                          cache256:cache256,cpuSlot:cpuSlot,secondCpuSlot:secondCpuSlot);
         }
         catch (OperatorError) { throw; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SocketException
@@ -164,7 +164,7 @@ internal sealed class Vm : IDisposable
     }
 
     Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key,bool prelaunch=false,
-        ExtraProfile? extra=null, string? profileLayer=null, bool cache256=false,int? cpuSlot=null)
+        ExtraProfile? extra=null, string? profileLayer=null, bool cache256=false,int? cpuSlot=null,int? secondCpuSlot=null)
     {
         static string Escape(string value) => value.Replace(",",",,");
         var temp = Directory.CreateTempSubdirectory("abt-qmp-");
@@ -216,8 +216,9 @@ internal sealed class Vm : IDisposable
                     "Impossibile confermare l'apertura del disco prima dell'avvio.");
                 return;
             }
-            if(cpuSlot is int slot && extra==null)
-                CpuAffinity.Apply(Pid,Execute("query-cpus-fast"),slot);
+            Check(secondCpuSlot.HasValue==(extra!=null && cpuSlot.HasValue),"Prenotazione CPU della AS non valida.");
+            if(cpuSlot is int slot)
+                CpuAffinity.Apply(Pid,Execute("query-cpus-fast"),slot,secondCpuSlot);
             Execute("cont");
             Check(UpdateState()=="running","QEMU non è in esecuzione dopo l’avvio.");
         }
@@ -374,7 +375,7 @@ internal sealed class Vm : IDisposable
             vm.Restart(); Check(vm.State=="running","Riavvio fallito.");
             vm.Stop(); Check(vm.State=="stopped","Arresto fallito.");
             using(var tuned=Start(basis,kernel,layer,"PXC7.E400L","02:00:00:00:00:01",null,key,
-                                  creating:false,cache256:true,cpuSlot:1)){
+                                  creating:false,cache256:true,cpuSlot:CpuAffinity.Capacity>1 ? 1 : 0)){
                 tuned.Pause();
                 tuned.Resume();
                 tuned.Restart();
@@ -418,11 +419,25 @@ internal sealed class Vm : IDisposable
             File.WriteAllBytes(file,new byte[4096]);
         string disk=Path.Combine(path,"pxg3.qcow2");
         Create(null,"create","-q","-f","qcow2","-F","raw","-b",extra.BaseDisk,disk);
-        foreach(bool cache in new[]{false,true}){
+        foreach(bool cache in new[]{false,true})
+        foreach(bool pin in new[]{false,true}){
+            if(pin && CpuAffinity.Capacity<2)continue;
             using var vm=new Vm(extra.BaseDisk,extra.Kernel,disk,extra.Model,"02:00:00:00:00:02",null,"",
-                extra:extra,cache256:cache);
-            Check(vm.Execute("query-cpus-fast").GetArrayLength()==2,"CPU PXG3 inattese.");
+                extra:extra,cache256:cache,cpuSlot:pin?0:null,secondCpuSlot:pin?1:null);
+            void Verify(){
+                var cpus=vm.Execute("query-cpus-fast");
+                Check(cpus.GetArrayLength()==2,"CPU PXG3 inattese.");
+                static string Mask(int tid) => File.ReadLines($"/proc/{tid}/status")
+                    .Single(line=>line.StartsWith("Cpus_allowed_list:")).Split(':')[1].Trim();
+                var all=Mask(Environment.ProcessId);
+                Check(Mask(vm.Pid)==all,"Affinità del thread principale alterata.");
+                var masks=cpus.EnumerateArray().Select(c=>Mask(c.GetProperty("thread-id").GetInt32())).ToArray();
+                Check(pin ? masks.All(s=>int.TryParse(s,out _)) && masks[0]!=masks[1] :
+                    masks.All(s=>s==all),"Verifica affinità PXG3 fallita.");
+            }
+            Verify();
             vm.Restart();
+            Verify();
             vm.Stop();
         }
     }

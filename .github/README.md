@@ -2,9 +2,9 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.35** e **Linux 0.1.27**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.35** e **Linux 0.1.28**.
 
-Su Linux, in **QEMU → Ottimizzazioni**, puoi attivare la cache TCG da 256 MiB separatamente per PXC e PXG3 e l’affinità CPU fissa per le PXC. Le impostazioni valgono per i nuovi processi QEMU. [Uso e dettagli](../Linux/README.md#qemu).
+Su Linux, in **QEMU → Ottimizzazioni**, puoi attivare la cache TCG da 256 MiB e l’affinità CPU fissa separatamente per PXC e PXG3. L’affinità dei PXG3 è disattivata per impostazione predefinita. Le scelte valgono per i nuovi processi QEMU. [Uso e dettagli](../Linux/README.md#qemu).
 
 ## Comandi di progetto e profili delle AS
 

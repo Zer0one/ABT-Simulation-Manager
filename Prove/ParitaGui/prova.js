@@ -3,10 +3,12 @@
 // Eseguire con Node.js e Playwright. ABT_TEST_BROWSER è facoltativo.
 // Browser in un profilo temporaneo, API e archivi sintetici, nessuna AS reale.
 // Con --project esegue solo i test dei comandi di progetto e dei profili per AS.
+// Con --tuning verifica solo le ottimizzazioni QEMU della GUI Linux.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const tuningTests = process.argv.includes('--tuning');
 
 async function check(browser, gui, helper = 'linux', legacy = false, lan = false, forceRemote = false) {
   const page = await browser.newPage({ acceptDownloads: true });
@@ -51,6 +53,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const file = Buffer.from('archive-test');
   if (!legacy) inventory.qemu = {
     selected:'system', revision:'q-1', issue:null, busy:false,
+    tuning:{pxcCache:true,pxcAffinity:false,pxg3Cache:false,pxg3Affinity:false,revision:'t-1'},
     options:[
       {id:'system',label:'APT · /usr/bin',version:'7.2.19',installed:true,available:true,removable:true},
       {id:'apt13',label:'Debian 13 · APT',version:'10.0',available:false,installable:true,removable:false},
@@ -63,7 +66,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     if (!local) inventory.autoStart.delaySeconds = 3;
   }
   let rejectAutoStart = false;
-  let rejectQemu = false, qemuRevision = 1, nextRuntime;
+  let rejectQemu = false, qemuRevision = 1, tuningRevision = 1, nextRuntime;
   const pending = new Map();
   function hold(id) {
     let release;
@@ -131,6 +134,14 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       }
       const enabled = cmd.mode === 'on';
       Object.assign(inventory.autoStart,{enabled,count:enabled ? 1 : 0});
+      return res(null);
+    }
+    if (cmd.op === 'qemuTune') {
+      const t = inventory.qemu.tuning;
+      if (rejectQemu || t.revision !== cmd.revision || typeof t[cmd.mode] !== 'boolean')
+        return route.fulfill({status:409,json:{ok:false,error:'Revisione non valida'}});
+      t[cmd.mode] = cmd.number === 1;
+      t.revision = 't-' + (++tuningRevision);
       return res(null);
     }
     if (cmd.op.startsWith('qemu')) {
@@ -292,11 +303,66 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     const [chooser] = await Promise.all([page.waitForEvent('filechooser'), op('import',id).click()]);
     await chooser.setFiles({ name, mimeType:'application/octet-stream', buffer:file });
   };
+  const checkTuning = async () => {
+    const panel = get('#qemu-tuning'), note = get('#pxg3-affinity-note');
+    const settings = { 'pxc-cache':'pxcCache', 'pxc-affinity':'pxcAffinity',
+      'pxg3-cache':'pxg3Cache', 'pxg3-affinity':'pxg3Affinity' };
+    const cfg = inventory.qemu.tuning, size = page.viewportSize();
+    const checkValues = async () => {
+      for (const [id,mode] of Object.entries(settings)) {
+        assert.equal(await get('#'+id).isChecked(), cfg[mode] === true);
+        assert.equal(await get('#'+id).isEnabled(), typeof cfg[mode] === 'boolean');
+      }
+    };
+    await panel.waitFor();
+    await checkValues();
+    assert.ok(await note.isHidden());
+    for (const width of [320,480,768,1280]) {
+      await page.setViewportSize({width,height:820});
+      assert.ok(await panel.evaluate(n => n.scrollWidth <= n.clientWidth));
+    }
+    await page.setViewportSize(size);
+    for (const id of Object.keys(settings).concat(Object.keys(settings).reverse())) {
+      const mode = settings[id], revision = cfg.revision, number = Number(!cfg[mode]);
+      await get('#'+id).click();
+      assert.deepEqual((await verify('qemuTune')).cmd,
+        {op:'qemuTune',mode,number,revision,connectionId:endpoint.connectionId});
+      await checkValues();
+    }
+    rejectQemu = true;
+    await get('#pxg3-affinity').click();
+    await get('#message').filter({hasText:'Revisione non valida'}).waitFor();
+    await ready();
+    await checkValues();
+    rejectQemu = false;
+    // L’Helper 0.1.27 espone le altre tre opzioni, ma non l’affinità dei PXG3.
+    const count = sent.length;
+    delete cfg.pxg3Affinity;
+    await note.waitFor({timeout:8500});
+    await checkValues();
+    assert.equal(sent.length,count);
+    cfg.pxg3Affinity = false;
+    await note.waitFor({state:'hidden',timeout:8500});
+    await checkValues();
+    sent.length = 0;
+  };
   try {
     if (local && !legacy && !projectTests) for (const state of ['paused','fault','unknown'])
       inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
+    if (tuningTests) {
+      if (local && !legacy) {
+        await get('#qemu-tab').click();
+        await checkTuning();
+      } else {
+        assert.ok(await get('#qemu-tab').isHidden());
+        assert.ok(await get('#qemu-tuning').isHidden());
+      }
+      assert.deepEqual(errors,[]);
+      console.log('OK tuning',legacy ? 'legacy' : forceRemote ? 'remote' : lan ? 'LAN' : 'local');
+      return;
+    }
     if (projectTests) {
       const menu = get('[data-profile=a]'), toggle = get('#project-pause');
       if (legacy) {
@@ -602,6 +668,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       const checkCommand = async (op, deviceId, revision) =>
         assert.deepEqual((await verify(op)).cmd,{op,deviceId,revision,connectionId:endpoint.connectionId});
       await qemuTab.click();
+      await checkTuning();
       assert.match(await current.textContent(),/7\.2\.19.*\/usr\/bin.*Attiva/);
       assert.match(await get('[data-qemu-id=bad]').textContent(),/Macchina non supportata/);
       assert.equal(await get('[data-qemu-id=bad] button').count(),0);
@@ -625,6 +692,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       inventory.qemu.busy = true;
       inventory.qemu.issue = 'Operazione in corso';
       await get('#qemu-issue').filter({hasText:inventory.qemu.issue}).waitFor({timeout:8500});
+      assert.equal(await get('[data-tuning]:enabled').count(),0);
       assert.ok(await install.isDisabled());
       assert.ok(await op('start').isDisabled());
       inventory.qemu.busy = false;
@@ -924,6 +992,11 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   try {
     await check(browser,'Linux');
     await check(browser,'Linux','linux',false,false,true);
+    if (tuningTests) {
+      await check(browser,'Linux','linux',false,true);
+      await check(browser,'Linux','linux',true);
+      return;
+    }
     await check(browser,'src');
     await check(browser,'src','linux',false,true);
     await check(browser,'Linux','windows');

@@ -236,7 +236,7 @@ internal static class VmHost
                 var disk = DataPaths.RegisteredDisk(cmd.Id!,cmd.Token,tap,cmd.Model!,out var lease,out var firmware);
                 machine = Vm.Start(Local.BaseDisk,RuntimeStore.Kernel,disk,cmd.Model!,
                     SimulationProject.VmMac(cmd.Id!),"ABTSimTAP" + Number(tap),cmd.Key!,lease.Creating,firmware,
-                    lease.Profile,lease.Cache256,lease.CpuSlot);
+                    lease.Profile,lease.Cache256,lease.CpuSlot,lease.SecondCpuSlot);
                 token = cmd.Token;
                 id = cmd.Id;
             } else {

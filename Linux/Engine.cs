@@ -769,8 +769,9 @@ internal sealed partial class Engine : IDisposable
                 Local.Require(autoEnabled && !closed,"Avvio automatico disattivato.");
                 Local.Require(slot.Restore?.Bridge==network.DeviceId,"Bridge cambiato. Avviare la AS manualmente.");
             }
+            var cpus=NextCpuSlots(extra);
             var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile,
-                extra ? tuning.Pxg3Cache : tuning.PxcCache, NextCpuSlot(extra));
+                extra ? tuning.Pxg3Cache : tuning.PxcCache,cpus.First,cpus.Second);
             string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
             Save(id,slot with {Code=station.Code,Project=project?.Name??slot.Project,Model=model,Firmware=identity,Lease=lease});
             active.Add(id,new VmControl(id,lease));

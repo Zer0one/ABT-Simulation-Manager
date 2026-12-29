@@ -70,6 +70,9 @@ internal static class UnofficialPack {
     public static void RequirePxcProfile()=>Local.Require(PxcPack.Valid(),"Pack absent");
     public static void SetProfile(string mode)=>PxcProfile=mode;
 }
+internal static class CpuAffinity {
+    internal static int Capacity {get;set;}=4;
+}
 internal static class Vm {
     public static string Arm64=>Path.Combine(Local.Root,"qemu-system-aarch64");
     public static string Fingerprint(string m)=>m;
