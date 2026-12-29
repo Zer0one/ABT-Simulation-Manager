@@ -241,7 +241,8 @@
         </div>
         <div id="station-table" hidden>
           <div class="row head">
-            <div>Stazione</div><div>Descrizione</div><div>VM QEMU</div><div>Profilo</div><div>Associazione</div>
+            <div>Stazione</div><div>Descrizione</div><div>VM QEMU</div><div>Profilo</div>
+            <div id="station-tuning-heading" hidden>Ottimizzazioni</div><div>Associazione</div>
             <div>Collegamento effettivo</div><div>Comandi</div>
           </div>
           <div id="station-list"></div>
@@ -377,6 +378,23 @@
     </footer>
   </div>
   <input type="file" id="station-file" accept=".abtsim" hidden>
+  <dialog id="station-tuning" aria-labelledby="station-tuning-title station-tuning-target" aria-describedby="station-tuning-note">
+    <form method="dialog">
+      <h2 id="station-tuning-title">Ottimizzazioni QEMU</h2>
+      <p class="target" id="station-tuning-target"></p>
+      <div class="tuning-pair">
+        <label>Cache TCG da 256 MiB<select id="station-cache" autofocus></select></label>
+        <label>Affinità CPU fissa<select id="station-affinity"></select></label>
+      </div>
+      <p class="sub" id="station-tuning-note">«Predefinita» segue la scelta della famiglia in QEMU.
+        Le modifiche si applicano al prossimo avvio della VM. Per una VM già attiva usa Ferma e poi Avvia.</p>
+      <p class="warn" id="station-tuning-current" aria-live="polite" hidden></p>
+      <div class="actions">
+        <button id="station-tuning-cancel" value="cancel">Annulla</button>
+        <button id="station-tuning-save" value="save" class="accent" disabled>Salva</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="confirmation" aria-labelledby="confirm-title" aria-describedby="confirm-body">
     <form method="dialog">
       <h2 id="confirm-title"></h2>

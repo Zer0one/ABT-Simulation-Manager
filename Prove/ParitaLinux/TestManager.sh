@@ -74,6 +74,7 @@ with zipfile.ZipFile(package,'w') as archive:
  for f in runtime.iterdir():archive.write(f,f.name)
  for item in items[2:]:archive.writestr(item['name'],b'7.2.0' if item['name']=='qemu/VERSION' else b'QA')
 proj=dict(id='A'*64,name='QA',version='6.1',stations=[dict(id='Dev_'+str(i),code='QA'+str(i),model=model,ip='192.0.2.'+str(i+10),instance=100+i,udpPort=47808) for i in [1,2]])
+proj['legacyArchiveId']='B'*64
 write(root/'gui-project.json',json.dumps(proj))
 # PID 1 del namespace crea il canale d'attivazione, come systemd.
 def listen(number):
@@ -201,9 +202,9 @@ folder('/srv/abt-sim/data',False)
 two=worker('02')
 post(**second)
 assert row(1)['state']=='running' and len(inv()['taps'])==2
-def tuned(i):
+def tuned(i,cache=True):
  proc=Path('/proc')/str(row(i)['pid'])
- assert b'tcg,tb-size=256' in (proc/'cmdline').read_bytes().split(b'\0')
+ assert (b'tcg,tb-size=256' in (proc/'cmdline').read_bytes().split(b'\0'))==cache
  allowed=os.sched_getaffinity(int(proc.name))
  # Alcune versioni di QEMU danno lo stesso nome a tutti i thread.
  assert allowed==os.sched_getaffinity(0)
@@ -223,6 +224,12 @@ post('qemuRemove',ok=False,deviceId=q['selected'],revision=q['revision'])
 assert not select.select([apt],[],[],0)[0]
 action('pause',1)
 assert row(1)['state']=='paused'
+paused=row(1)
+action('setStationTuning',1,mode='off,default')
+assert row(1)['pid']==paused['pid'] and row(1)['state']=='paused'
+assert row(1)['tuning']['runningCache'] and row(1)['tuning']['runningAffinity']
+assert row(1)['tuning']['cache']=='off' and row(1)['tuning']['affinity']=='default'
+action('setStationTuning',1,mode='default,default')
 action('resume',1)
 action('stop',1)
 finish(two)
@@ -265,6 +272,29 @@ upload(data,True,ok=False,old=old)
 assert digest()==saved
 action('reset')
 assert not disk.exists()
+# Le sole preferenze non devono impedire l'importazione della stessa AS
+# esportata da Windows con l'identità storica del progetto.
+action('setStationTuning',mode='on,off')
+legacy=hashlib.sha256((proj['legacyArchiveId']+'/'+row()['id']).encode()).hexdigest().upper()
+legacy_mac='02:'+bytes.fromhex(legacy)[:5].hex(':')
+archive=io.BytesIO()
+with zipfile.ZipFile(io.BytesIO(data)) as src,zipfile.ZipFile(archive,'w') as dst:
+ meta=json.loads(src.read('manifest.json'))
+ meta.update(stationKey=legacy,mac=legacy_mac)
+ raw=json.dumps(meta).encode()
+ layer=src.read('disk.qcow2')
+ dst.writestr('manifest.json',raw)
+ dst.writestr('disk.qcow2',layer)
+ dst.writestr('sha256.txt',hashlib.sha256(raw+layer).hexdigest().upper())
+upload(archive.getvalue()[:-100],ok=False)
+assert row()['tuning']['cache']=='on' and not disk.exists()
+upload(archive.getvalue())
+assert row()['mac'].lower()==legacy_mac and row()['tuning']['affinity']=='off'
+assert set(json.loads((root/'stations.json').read_text()))=={legacy}
+action('reset')
+action('setStationTuning',mode='default,default')
+assert not json.loads((root/'stations.json').read_text())
+print('OK import storico con preferenze per AS, identità e registro atomico',flush=True)
 upload(data)
 assert digest()==saved
 settings=post('accessSet',mode='enabled',deviceId=ip,number=47890,value='192.0.2.3',revision=post('accessInfo')['revision'])
@@ -290,6 +320,8 @@ sys.stdout.buffer.write(r.read())"""
  return sh(*enter,'setpriv','--reuid=abt-sim','--regid=abt-sim','--clear-groups','python3','-c',code,path,mime,
    input=token.encode()+b'\n'+body,stdout=sp.PIPE).stdout
 assert json.loads(remote('import',remote('export'),force=True))['ok']
+request(command('setStationTuning',mode='on,default'))
+assert row()['tuning']['cache']=='on' and row(1)['tuning']['cache']=='default'
 def remote_auto(mode,ok=True,**args):
  body=json.dumps(dict(protocol=3,op='autoStartSet',mode=mode,**args)).encode()
  result=json.loads(wire(body,'/v1/request','application/json'))
@@ -319,6 +351,11 @@ assert os.waitpid(pending,os.WNOHANG)==(0,0)
 one=worker()
 finish(pending)
 assert inv()['autoStart']['count']==1
+assert row()['tuning']['runningCache'] and not row()['tuning']['runningAffinity']
+assert b'tcg,tb-size=256' in Path('/proc',str(row()['pid']),'cmdline').read_bytes().split(b'\0')
+request(command('setStationTuning',mode='default,default'))
+assert row()['tuning']['runningCache'] and not row()['tuning']['defaultCache']
+print('OK opzioni per AS via Helper remoto e processo esistente invariato',flush=True)
 before=(root/'stations.json').read_bytes()
 remote_auto('delay',number=17)
 assert remote_status()==inv()['autoStart']==dict(enabled=True,count=1,busy=False,issue=None,delaySeconds=17)
@@ -392,6 +429,8 @@ action('start')
 two=worker('02')
 action('start',1)
 assert inv()['autoStart']['count']==2
+action('setStationTuning',1,mode='off,default')
+assert row(1)['tuning']['runningCache']
 # Entrambe le VM sintetiche si fermano fuori dal Manager. Il controllore
 # sostitutivo risponde alla verifica senza avviare altre macchine.
 for pid in (one,two):
@@ -419,7 +458,9 @@ assert inv()['qemu']['tuning']['pxg3Cache']
 assert inv()['qemu']['tuning']['pxg3Affinity']
 tune('pxg3Affinity',0)
 assert inv()['qemu']['tuning']['pxcAffinity']
-assert {tuned(0),tuned(1)}==set(sorted(os.sched_getaffinity(0))[:2])
+assert row(0)['tuning']['runningCache'] and not row(1)['tuning']['runningCache']
+assert row(1)['tuning']['runningAffinity'] and row(1)['tuning']['affinity']=='default'
+assert {tuned(0),tuned(1,False)}==set(sorted(os.sched_getaffinity(0))[:2])
 print('OK cache e affinità applicate anche agli avvii automatici',flush=True)
 assert inv()['autoStart']==dict(enabled=True,count=2,busy=False,issue=None,delaySeconds=0)
 action('stop',1)

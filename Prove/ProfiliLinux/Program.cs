@@ -165,13 +165,14 @@ void CheckStartDispatch(){
     control.Close();
 }
 
+JsonElement TuningInfo()=>Status().GetProperty("qemu").GetProperty("tuning");
+Request Tune(string mode,int number)=>new("qemuTune",Mode:mode,Number:number,
+    Revision:TuningInfo().GetProperty("revision").GetString());
+VmLease Lease(int i)=>helper.CurrentLease(project.StationKey(project.Stations[i]));
+
 void CheckQemuTuning(){
-    JsonElement Info()=>Status().GetProperty("qemu").GetProperty("tuning");
-    Request Tune(string mode,int number)=>new("qemuTune",Mode:mode,Number:number,
-        Revision:Info().GetProperty("revision").GetString());
-    VmLease Lease(int i)=>helper.CurrentLease(project.StationKey(project.Stations[i]));
     void Expect(bool cache,bool affinity,bool pxg,bool pxgAffinity=false){
-        var s=Info();
+        var s=TuningInfo();
         Check(s.GetProperty("pxcCache").GetBoolean()==cache &&
               s.GetProperty("pxcAffinity").GetBoolean()==affinity &&
               s.GetProperty("pxg3Cache").GetBoolean()==pxg &&
@@ -274,6 +275,90 @@ void CheckQemuTuning(){
     helper.Dispose();
     helper=new Engine();
     Expect(true,false,false);
+}
+
+void CheckStationTuning(){
+    const string op="setStationTuning";
+    void Expect(int i,string mode,bool cache,bool affinity,bool? runningCache=null,bool? runningAffinity=null){
+        var row=Row(i);
+        var t=row.GetProperty("tuning");
+        Check(row.GetProperty("canChangeTuning").GetBoolean() &&
+              t.GetProperty("cache").GetString()+","+t.GetProperty("affinity").GetString()==mode &&
+              t.GetProperty("defaultCache").GetBoolean()==cache &&
+              t.GetProperty("defaultAffinity").GetBoolean()==affinity &&
+              t.GetProperty("runningCache").Deserialize<bool?>()==runningCache &&
+              t.GetProperty("runningAffinity").Deserialize<bool?>()==runningAffinity,
+              $"Unexpected tuning for {project.Stations[i].Code}: {t}");
+    }
+    void Reload(bool host=false){
+        helper.Dispose();
+        if(host){VmHost.Active.Clear();VmHost.Started.Clear();}
+        helper=new Engine();
+        WaitStatus(s=>!s.GetProperty("autoStart").GetProperty("busy").GetBoolean());
+    }
+    // Il test precedente lascia la sola cache PXC attiva. Prova anche
+    // un'AS senza disco, riserva TAP o profilo esplicito.
+    Act(1,"reset");
+    Expect(1,"default,default",true,false);
+    Expect(4,"default,default",false,false);
+    foreach(var bad in new string?[]{null,"","on","on,","off,invalid","unknown,on","on,off,on"})
+        Check(!helper.Execute(Cmd(1,op,bad)).Ok,"Invalid station tuning accepted");
+    var stale=Cmd(1,op,"on,on");
+    Check(!helper.Execute(stale with {Number=1}).Ok,"Mixed family and station tuning accepted");
+    Ok(helper.Execute(Cmd(1,op,"off,default"),remote:true));
+    Check(!helper.Execute(stale).Ok,"Stale station tuning accepted");
+    Act(4,op,"default,on");
+    Check(Row(1,other).GetProperty("tuning").GetProperty("cache").GetString()=="default",
+        "Tuning override affected a different project");
+    var beforeDefaultChange=Cmd(1,"start");
+    Ok(helper.Execute(Tune("pxcAffinity",1)));
+    Check(!helper.Execute(beforeDefaultChange).Ok,"Stale start ignored changed family defaults");
+    Ok(helper.Execute(Tune("pxg3Cache",1)));
+    Reload();
+    Expect(1,"off,default",true,true);
+    Expect(2,"default,default",true,true);
+    Expect(4,"default,on",true,false);
+    var ids=new[]{1,2,4}.Select(i=>project.Stations[i].Id).ToArray();
+    Check(Group("startAllProject",ids:ids).GetProperty("failed").GetInt32()==0,"Project startup failed");
+    var pxc=Lease(1);
+    var pxg=Lease(4);
+    Check(pxc is {Cache256:false,CpuSlot:not null,SecondCpuSlot:null} &&
+          Lease(2) is {Cache256:true,CpuSlot:not null} &&
+          pxg is {Cache256:true,CpuSlot:not null,SecondCpuSlot:not null} && pxg.CpuSlot!=pxg.SecondCpuSlot,
+          "Project startup did not combine overrides and family defaults");
+
+    var sessions=Ok(helper.Execute(new("status",SimulationProject.Sessions))).GetProperty("stations");
+    var recovery=sessions[0];
+    Check(!recovery.GetProperty("canChangeTuning").GetBoolean() &&
+          !helper.Execute(new(op,SimulationProject.Sessions,recovery.GetProperty("id").GetString(),
+              Revision:recovery.GetProperty("revision").GetString(),Mode:"off,off")).Ok,
+          "Recovery view changed station tuning");
+
+    Act(1,"pause");
+    Act(1,op,"default,off");
+    Expect(1,"default,off",true,true,false,true);
+    Act(1,"resume");
+    Ok(helper.Execute(Cmd(4,op,"off,off"),remote:true));
+    Act(4,"restart");
+    Reload();
+    Expect(1,"default,off",true,true,false,true);
+    Expect(4,"off,off",true,false,true,true);
+    Check(Lease(1)==pxc && Lease(4)==pxg,"Tuning changed an existing VM");
+
+    Reload(host:true);
+    Check(Lease(1) is {Cache256:true,CpuSlot:null} && Lease(2) is {Cache256:true,CpuSlot:not null} &&
+          Lease(4) is {Cache256:false,CpuSlot:null,SecondCpuSlot:null},"Auto start ignored station tuning");
+    Act(1,op,"default,default");
+    Act(4,op,"default,default");
+    Group("stopProject");
+    Reload();
+    Expect(1,"default,default",true,true);
+    Expect(4,"default,default",true,false);
+    Act(1,"start");
+    Act(4,"start");
+    Check(Lease(1) is {Cache256:true,CpuSlot:not null} &&
+          Lease(4) is {Cache256:true,CpuSlot:null,SecondCpuSlot:null},"Family defaults not restored");
+    Group("stopProject");
 }
 
 try {
@@ -426,6 +511,8 @@ try {
     Console.WriteLine("OK - Project start, partial stops, retries, selection, delay and volatile state.");
     CheckQemuTuning();
     Console.WriteLine("OK - QEMU settings, PXC and PXG3 leases, persistence, CPU allocation and reuse.");
+    CheckStationTuning();
+    Console.WriteLine("OK - Per-station tuning, partial overrides, active sessions, auto start and inheritance.");
 } finally {
     helper.Dispose();
     Directory.Delete(Local.Root,true);

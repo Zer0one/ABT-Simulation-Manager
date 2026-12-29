@@ -117,7 +117,7 @@ internal sealed class RemoteClient
             return Task.FromResult(new Answer(false, null, "Riconfigura il collegamento dell’Helper.", 503));
         if (SimulationProject.IsRemote(cmd.ProjectId) || cmd.Op is not ("status" or "start" or "stop" or "pause"
             or "resume" or "restart" or "reset" or "pin" or "export" or "import" or "network" or "createTap" or "removeTap" or "autoStartSet"
-            or "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject"))
+            or "setStationProfile" or "setStationTuning" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject"))
             return Task.FromResult(new Answer(false, null, "Operazione disponibile solo nella GUI locale.", 403));
         return Call(settings.Endpoint, cmd with {
             Protocol = Protocol, ConnectionId = null, User = null, Remember = false,

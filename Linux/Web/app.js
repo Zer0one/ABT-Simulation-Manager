@@ -26,6 +26,10 @@
   const defaultPort = 47890;
   const feedback = get('message');
   const dialog = get('confirmation');
+  const tuningDialog = get('station-tuning');
+  const cacheChoice = get('station-cache');
+  const affinityChoice = get('station-affinity');
+  let tuningDraft = null;
   const tabs = Array.from(document.querySelectorAll('[data-view]'));
   const pollMs = 2500;
 
@@ -222,6 +226,7 @@
     keyEntry.disabled = get('save-key').disabled = readOnly;
     get('clear-key').disabled = readOnly || !(data.image?.configured || data.image?.issue);
     qemuControls();
+    if (tuningDialog.open && !validTuningDraft()) tuningDialog.close('stale');
     if (dialog.open) get('confirm').disabled = !canAct() || confirmation?.command.stationIds?.length === 0;
     networkControls();
   }
@@ -1418,6 +1423,86 @@
     return cell;
   }
 
+  function tuningSummary(t, cache = t.cache, affinity = t.affinity) {
+    const useCache = cache === 'default' ? t.defaultCache : cache === 'on';
+    const useAffinity = affinity === 'default' ? t.defaultAffinity : affinity === 'on';
+    const value = active => active ? 'attiva' : 'disattivata';
+    const describe = (a, b) => 'Cache ' + value(a) + ' · Affinità ' + value(b);
+    const changed = typeof t.runningCache === 'boolean' && typeof t.runningAffinity === 'boolean' &&
+      (t.runningCache !== useCache || t.runningAffinity !== useAffinity);
+    return {
+      label: cache === 'default' && affinity === 'default' ? 'Predefinite' :
+        useCache ? useAffinity ? 'Entrambe attive' : 'Solo cache' : useAffinity ? 'Solo affinità' : 'Disattivate',
+      next: describe(useCache, useAffinity),
+      current: changed ? 'In uso ora · ' + describe(t.runningCache, t.runningAffinity) : ''
+    };
+  }
+
+  function stationTuning(station) {
+    const cell = box(narrow('Ottimizzazioni'));
+    cell.className = 'station-tuning-cell';
+    if (!station.tuning) {
+      cell.append('—');
+      return cell;
+    }
+    const summary = tuningSummary(station.tuning);
+    const trigger = button('stationTuning', summary.label, station.canChangeTuning && !station.recovery);
+    trigger.dataset.stationTuning = station.id;
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.title = ['Prossimo avvio · ' + summary.next, summary.current].filter(Boolean).join('\n');
+    trigger.setAttribute('aria-label', 'Ottimizzazioni di ' + station.code + ' · ' + summary.label + ' · ' + trigger.title);
+    cell.append(trigger);
+    if (summary.current) cell.append(el('div', 'sub warn', 'Dal prossimo avvio'));
+    return cell;
+  }
+
+  function validTuningDraft() {
+    if (!tuningDraft || !linux() || !canAct() || !selectable(currentProject())) return false;
+    const station = stationById(tuningDraft.id);
+    return station?.canChangeTuning && !station.recovery && !jobs.blocked(station) &&
+      endpoint.connectionId === tuningDraft.connection && data.projectId === tuningDraft.projectId &&
+      station.revision === tuningDraft.revision && JSON.stringify(station.tuning) === JSON.stringify(tuningDraft.settings);
+  }
+
+  function updateTuningDraft() {
+    const t = tuningDraft.settings;
+    const current = tuningSummary(t, cacheChoice.value, affinityChoice.value).current;
+    get('station-tuning-current').textContent = current;
+    get('station-tuning-current').hidden = !current;
+    get('station-tuning-save').disabled = cacheChoice.value === t.cache && affinityChoice.value === t.affinity;
+  }
+
+  function editStationTuning(station) {
+    if (!station?.tuning || tuningDialog.open) return;
+    const t = station.tuning;
+    tuningDraft = { id: station.id, settings: t, revision: station.revision,
+      projectId: data.projectId, connection: endpoint?.connectionId };
+    if (!validTuningDraft()) return;
+    get('station-tuning-target').textContent = station.code + ' · ' + station.model;
+    function options(select, selected, active) {
+      select.replaceChildren(new Option('Predefinita (' + (active ? 'attiva' : 'disattivata') + ')', 'default'),
+        new Option('Attiva', 'on'), new Option('Disattivata', 'off'));
+      select.value = selected;
+    }
+    options(cacheChoice, t.cache, t.defaultCache);
+    options(affinityChoice, t.affinity, t.defaultAffinity);
+    updateTuningDraft();
+    tuningDialog.returnValue = '';
+    tuningDialog.showModal();
+  }
+
+  tuningDialog.addEventListener('change', updateTuningDraft);
+  tuningDialog.addEventListener('close', () => {
+    const draft = tuningDraft;
+    const valid = validTuningDraft();
+    tuningDraft = null;
+    if (tuningDialog.returnValue === 'stale' && connected())
+      return announce('Impostazioni cambiate. Riapri le ottimizzazioni della AS.', 'error');
+    if (tuningDialog.returnValue !== 'save' || !valid || get('station-tuning-save').disabled) return;
+    execute({ op: 'setStationTuning', projectId: draft.projectId, stationId: draft.id,
+      revision: draft.revision, mode: cacheChoice.value + ',' + affinityChoice.value });
+  });
+
   function stationRow(station, index) {
     const item = el('div', 'row');
     item.dataset.station = station.id;
@@ -1455,8 +1540,9 @@
     if (station.forceStop) actions.firstElementChild.title = 'Chiusura forzata disponibile dopo conferma';
     const description = el('div', 'station-description', station.description?.trim() || '—');
     status.className = 'station-status';
-    item.append(identity, description, status, stationProfile(station, data.pxcProfile, canAct()),
-      association(station), effectiveLink(station), actions);
+    item.append(identity, description, status, stationProfile(station, data.pxcProfile, canAct()));
+    if (!get('station-tuning-heading').hidden) item.append(stationTuning(station));
+    item.append(association(station), effectiveLink(station), actions);
     jobs.decorate(item, station, index);
     return item;
   }
@@ -1590,6 +1676,9 @@
       const activeProject = selectable(currentProject());
       get('no-project').hidden = activeProject;
       get('station-table').hidden = !activeProject;
+      const showTuning = linux() && data.projectId !== 'sessions' && data.stations.some(s => s.tuning && !s.recovery);
+      get('station-tuning-heading').hidden = !showTuning;
+      get('station-table').classList.toggle('has-tuning', showTuning);
       stationFilter.disabled = !activeProject;
       // Filtra solo la vista. Conteggi di attività e comandi restano riferiti all’inventario completo.
       const visible = query ? data.stations.filter(station =>
@@ -1605,7 +1694,7 @@
         const replacement = Array.from(get('station-list').children).find(item => item.dataset.station === oldId);
         const focus = oldCommand >= 0 ? replacement?.querySelector('.commands').children[oldCommand] :
           replacement?.querySelector(old.matches('[data-profile]') ? '[data-profile]' : old.matches('[data-pin]') ? '[data-pin]' :
-            old.matches('.bacnet-light') ? '.bacnet-light' :
+            old.matches('[data-station-tuning]') ? '[data-station-tuning]' : old.matches('.bacnet-light') ? '.bacnet-light' :
             old.matches('.vm-ref .state') ? '.vm-ref .state' : '.station-code');
         if (focus && !focus.disabled) focus.focus({ preventScroll: true });
       }
@@ -2010,6 +2099,8 @@
       removeTap: [linux() ? 'Rimozione di ' + name + ' da ' + bridgeName() + '…' :
         'Rimozione TAP in corso. Controlla la richiesta di Windows' + where + '.', name + ' rimossa.'],
       setStationProfile: ['Salvataggio del profilo di ' + code + '…', 'Profilo di ' + code + ' aggiornato.'],
+      setStationTuning: ['Salvataggio delle ottimizzazioni di ' + code + '…',
+        'Ottimizzazioni di ' + code + ' salvate per il prossimo avvio.'],
       pin: ['Aggiornamento dell’associazione…', command.mode === 'npcap' ? code + ' associata a Npcap.' :
         name ? name + ' riservata a ' + code + '.' : code + ' in modalità automatica.'],
       start: ['Avvio di ' + code + where + '…', linux() ? 'VM di ' + code + ' avviata sul bridge ' + bridgeName() + '.' :
@@ -2127,6 +2218,7 @@
     const trigger = event.target.closest('[data-op]');
     if (!trigger || trigger.disabled || !canRun(trigger.dataset.op)) return;
     const op = trigger.dataset.op;
+    if (op === 'stationTuning') return editStationTuning(stationById(trigger.dataset.stationTuning));
     if (unofficialPack.ops.has(op)) {
       if (!local()) return;
       if (keyEntry.value) return announce('Concludi prima la modifica alla chiave.', 'error');

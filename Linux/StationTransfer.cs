@@ -23,12 +23,19 @@ internal sealed partial class Engine
             Local.Require(length>0,"Base del simulatore non valida.");
             return (Local.Hash(imageId+"|"+kernel+"|"+model),length);
         });
+        string? moveFrom=null;
         if(req.Op=="import"){
             Local.Require(new FileInfo(file).LinkTarget==null,"Scegliere un archivio AS valido.");
-            if(!slots.ContainsKey(id) && !File.Exists(Disk(id))){
-                id=Outside(()=>StationArchive.ImportKey(file,project,station,id,size));
-                Local.Require(operations.ContainsKey(id) && !slots.ContainsKey(id) && !active.ContainsKey(id),
-                    "L’identità della AS precedente è già in uso.");
+            // Una preferenza salvata prima del primo disco non vincola il MAC.
+            // Spostarla solo dopo la verifica dell'archivio, nello stesso commit.
+            if(slot is { Pin:null, Firmware:null, ProfileMode:null, DiskRoot:null, Restore:null } && !File.Exists(Disk(id))){
+                string target=Outside(()=>StationArchive.ImportKey(file,project,station,id,size));
+                if(target!=id){
+                    Local.Require(operations.ContainsKey(target) && !slots.ContainsKey(target) && !active.ContainsKey(target),
+                        "L’identità della AS precedente è già in uso.");
+                    if(slots.ContainsKey(id))moveFrom=id;
+                    id=target;
+                }
             }
         }
         string path=Disk(id);
@@ -64,7 +71,7 @@ internal sealed partial class Engine
             // ricevuto si trova su un altro volume. Il pin della TAP è invariato.
             CommitLayer(copy,path,exists,()=>Save(id,slot with {
                 Code=station.Code,Project=project.Name,Model=model,Firmware=firmware,Restore=null
-            }));
+            },moveFrom));
         } finally { File.Delete(copy); }
         bacnet.Forget(id);
     }

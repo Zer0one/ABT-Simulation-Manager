@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.28** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.35**.
+**Linux 0.1.29** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.35**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -81,7 +81,14 @@ In **QEMU → Ottimizzazioni** puoi impostare la cache TCG da 256 MiB separatame
 
 Ogni famiglia ha una casella **Affinità CPU fissa** indipendente dalla cache. Se attiva, ogni PXC vincola il proprio thread di emulazione a una CPU logica. Ogni PXG3 assegna i suoi due thread di emulazione a due CPU logiche distinte. L’aggiornamento dalla 0.1.27 lascia disattivata l’affinità PXG3 e mantiene le tre scelte precedenti.
 
-Il Manager preferisce le CPU consentite da Linux che hanno meno thread di emulazione già assegnati. Stazioni diverse possono condividere una CPU. I thread di servizio restano liberi. Se Linux consente una sola CPU, deseleziona l’affinità PXG3 per avviare queste stazioni.
+Il Manager preferisce le CPU consentite da Linux che hanno meno thread di emulazione già assegnati. Stazioni diverse possono condividere una CPU. I thread di servizio restano liberi. Se Linux consente una sola CPU, disattiva l’affinità per i PXG3.
+
+In **Stazioni** apri il pulsante **Ottimizzazioni** della AS. Nel pannello scegli separatamente **Cache TCG da 256 MiB** e **Affinità CPU fissa**, poi premi **Salva**. Ogni selettore offre tre scelte.
+
+- **Predefinita** segue la famiglia PXC o PXG3 anche quando ne cambi le impostazioni. Il valore tra parentesi mostra la scelta attuale della famiglia.
+- **Attiva** e **Disattivata** prevalgono sulla famiglia solo per questa AS in questo progetto.
+
+L’Helper conserva le preferenze anche dopo il riavvio. Le AS esistenti partono con entrambe le scelte su **Predefinita**. La colonna è disponibile nella GUI Linux anche con un Helper Linux remoto aggiornato. Apri un progetto per usarla. Se leggi **Dal prossimo avvio**, nel pannello trovi anche i valori in uso nella VM accesa o in pausa.
 
 La GUI del sistema Linux collegata al proprio Helper salva le opzioni anche quando la apri dal browser di un altro PC. Inizialmente sono tutte disattivate. Valgono dal prossimo avvio manuale, di progetto o automatico. **Riavvia** esegue il reset all’interno dello stesso processo QEMU e ne conserva le impostazioni. Per applicare una modifica a una stazione già in esecuzione usa **Ferma** e poi **Avvia** quando puoi interromperla. Le scritture più recenti, per esempio gli ultimi campioni dei Trend Log, potrebbero andare perse con Ferma.
 

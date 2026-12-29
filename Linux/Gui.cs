@@ -118,7 +118,7 @@ internal sealed class Gui : IDisposable
             return await Send(change);
         }
         Local.Require(cmd.Op is "status" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "pin" or "export" or "import"
-            or "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject",
+            or "setStationProfile" or "setStationTuning" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject",
             "Comando non disponibile.");
         return await Dispatch(cmd,cancel,transfer?new StationHttp(ctx):null,lease);
     }

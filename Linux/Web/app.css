@@ -386,6 +386,14 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 .row .reason { color:var(--caution); font-size:12px; margin-top:4px }
 .narrow { display:none }
 #station-table .head>div:first-child { padding-left:24px }
+#station-tuning-heading { color:var(--hi) }
+.station-tuning-cell button {
+  display:flex; align-items:center; justify-content:space-between; gap:4px;
+  width:100%; padding-inline:8px; text-align:left
+}
+.station-tuning-cell button:enabled { color:var(--hi) }
+.station-tuning-cell button::after { content:'⋯'; font-size:15px; line-height:1 }
+.station-tuning-cell .warn { font-size:11.5px; line-height:1.2; margin-top:4px }
 .station-identity { display:flex; align-items:center; gap:6px; margin-left:-6px }
 .station-ref { min-width:0 }
 .bacnet-ref { flex:0 0 24px }
@@ -602,6 +610,20 @@ dialog::backdrop { background:#09182670 }
 dialog p { margin-block:14px }
 .target { font-weight:600; color:var(--hi) }
 dialog .actions { margin-top:22px }
+#station-tuning { width:508px; max-width:calc(100vw - 22px); box-shadow:0 12px 58px #0005 }
+#station-tuning::backdrop { background:#070e1390 }
+#station-tuning h2 { font-size:18px }
+#station-tuning-target { margin:4px 0 20px; font-size:14px; color:var(--dim) }
+.tuning-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
+.tuning-pair label { display:flex; flex-direction:column; gap:6px; font-size:13px; font-weight:600 }
+.tuning-pair select { width:100% }
+#station-tuning-note { font-size:13px; margin:16px 0 0; line-height:1.55 }
+#station-tuning-current { font-size:13px; margin:12px 0 0; padding:9px 11px; background:var(--warnbg); border-radius:5px }
+#station-tuning .actions { gap:9px; margin-top:20px }
+#station-tuning .actions button { min-width:82px }
+@media (max-width:480px) {
+  .tuning-pair { grid-template-columns:1fr }
+}
 #project-selection {
   max-height:40dvh; overflow:auto; overscroll-behavior:contain;
   border:1px solid var(--edge); border-radius:6px
@@ -667,7 +689,40 @@ dialog .actions { margin-top:22px }
   .tabs button { font-size:12px; padding-inline:0 }
   .tabs { gap:9px }
 }
+/* La colonna aggiuntiva compare solo con un Helper Linux compatibile. */
+#station-table.has-tuning .row {
+  padding-inline:15px; gap:8px;
+  grid-template-columns:minmax(125px,1fr) minmax(120px,1.48fr) minmax(104px,.8fr) var(--profile-width)
+    146px 134px minmax(106px,1fr) minmax(434px,3.8fr)
+}
+#station-table.has-tuning .commands button { font-size:12px; padding-inline:3px }
+@container (max-width:1550px) {
+  #station-table.has-tuning .row {
+    grid-template-columns:minmax(120px,1fr) minmax(115px,1.43fr) 100px var(--profile-width) 140px minmax(117px,1fr) 103px 232px
+  }
+  #station-table.has-tuning .commands { grid-template-columns:repeat(3,minmax(0,1fr)) }
+}
+@container (max-width:1310px) {
+  #station-table.has-tuning .row {
+    grid-template-columns:125px minmax(98px,1.35fr) 105px var(--profile-width) 142px 121px 108px
+  }
+  #station-table.has-tuning .commands { grid-column:1/-1; grid-template-columns:repeat(6,minmax(0,1fr)) }
+  #station-table.has-tuning .head>div:last-child { display:none }
+}
+@container (max-width:1090px) {
+  #station-table.has-tuning .row { grid-template-columns:repeat(4,minmax(0,1fr)) }
+  #station-table.has-tuning .head { display:none }
+  #station-table.has-tuning .narrow { display:block; margin-bottom:4px }
+  #station-table.has-tuning :is(.station-description,.station-profile) { grid-column:span 2 }
+}
+@container (max-width:660px) {
+  #station-table.has-tuning .row { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  #station-table.has-tuning .station-status { grid-column:2; grid-row:1 }
+  #station-table.has-tuning .station-tuning-cell { grid-column:1/-1 }
+  #station-table.has-tuning .commands { grid-template-columns:repeat(3,minmax(0,1fr)) }
+}
 @container (max-width:355px) {
+  #station-table.has-tuning .commands { grid-template-columns:repeat(2,minmax(0,1fr)) }
   .key-line { grid-template-columns:minmax(0,1fr) }
 }
 @container (max-width:280px) {

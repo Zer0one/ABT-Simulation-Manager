@@ -60,6 +60,18 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       {id:'bad',label:'APT',version:null,installed:false,available:false,reason:'Macchina non supportata'}
     ]
   };
+  if (tuningTests && linux && !legacy) {
+    inventory.unofficialModels = ['PXG3.W100-2'];
+    const pxc = { cache:'default',affinity:'default',defaultCache:true,defaultAffinity:false,
+      runningCache:null,runningAffinity:null };
+    Object.assign(station,{model:'PXC7.E400L',canChangeTuning:true,tuning:pxc});
+    Object.assign(inventory.stations[1],{model:'PXG3.W100-2',profile:'pxg3',profileMode:'pxg3',
+      unofficial:true,state:'paused',canStart:false,canChangeTuning:true,
+      tuning:{...pxc,defaultCache:false,runningCache:false,runningAffinity:false}});
+    Object.assign(inventory.stations[2],{model:'PXC7.E400L',canChangeTuning:true,
+      tuning:{...pxc,runningCache:true,runningAffinity:false}});
+    inventory.stations.push({...station,id:'d',code:'AS-LOCKED',canChangeTuning:false,recovery:true});
+  }
   if (!legacy) {
     inventory.autoStart = {enabled:false,count:0,busy:false,issue:null};
     // Il precedente Helper locale supportava già la casella, ma nessun intervallo.
@@ -159,6 +171,15 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     if (pending.has(cmd.stationId)) {
       const error = await pending.get(cmd.stationId);
       if (error) return route.fulfill({status:409,json:{ok:false,error}});
+    }
+    if (cmd.op === 'setStationTuning') {
+      const target = inventory.stations.find(s => s.id === cmd.stationId);
+      if (!target?.canChangeTuning || cmd.revision !== target.revision || rejectQemu)
+        return route.fulfill({status:409,json:{ok:false,error:'Revisione AS non valida'}});
+      const [cache,affinity] = cmd.mode.split(',');
+      Object.assign(target.tuning,{cache,affinity});
+      target.revision += '+';
+      return res(null);
     }
     if (cmd.stationId === 'a' && cmd.op === 'stop')
       Object.assign(station, { state:'stopped', canStart:true, bacnet:'off', serialNumber:null });
@@ -346,12 +367,101 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     await checkValues();
     sent.length = 0;
   };
+  const checkStationTuning = async () => {
+    const trigger = id => get('[data-station-tuning="' + id + '"]');
+    const dialog = get('#station-tuning'), cache = get('#station-cache'), affinity = get('#station-affinity');
+    const save = get('#station-tuning-save'), cancel = get('#station-tuning-cancel');
+    const open = async (id,cacheMode,affinityMode) => {
+      await trigger(id).click();
+      await dialog.waitFor();
+      assert.ok(await save.isDisabled());
+      assert.equal(await cache.inputValue(),cacheMode);
+      assert.equal(await affinity.inputValue(),affinityMode);
+    };
+    const apply = async (id,cacheMode,affinityMode) => {
+      const revision = inventory.stations.find(s => s.id === id).revision, count = sent.length;
+      await cache.selectOption(cacheMode);
+      await affinity.selectOption(affinityMode);
+      await Promise.all([page.waitForResponse(r => r.request().method()==='POST' &&
+        r.request().postDataJSON()?.op === 'setStationTuning'), save.click()]);
+      await dialog.waitFor({state:'hidden'});
+      assert.deepEqual((await verify('setStationTuning')).cmd,{op:'setStationTuning',projectId:'p',stationId:id,
+        mode:cacheMode+','+affinityMode,revision,connectionId:endpoint.connectionId});
+      assert.equal(sent.length,count+1);
+    };
+    if (legacy || !linux) {
+      assert.ok(await get('#station-tuning-heading').isHidden());
+      assert.equal(await get('[data-station-tuning]:enabled').count(),0);
+      return;
+    }
+    const defaults = {...inventory.qemu.tuning};
+    assert.ok(await trigger('d').isDisabled());
+    await open('a','default','default');
+    if (local && !lan) {
+      const size = page.viewportSize();
+      for (const width of [320,480,768,1280,1500,1920]) {
+        await page.setViewportSize({width,height:820});
+        assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1),'Dialogo tagliato a '+width);
+        assert.ok(await page.evaluate(() => [...document.querySelectorAll('#station-table .row')].every(
+          el => el.scrollWidth <= el.clientWidth + 1)),'Riga tagliata a '+width);
+      }
+      await page.setViewportSize(size);
+    }
+    for (const select of [cache,affinity])
+      assert.deepEqual(await select.locator('option').evaluateAll(nodes => nodes.map(n=>n.value).sort()),['default','off','on']);
+    assert.match(await cache.locator('option:checked').innerText(),/\battiva\b/i);
+    assert.match(await affinity.locator('option:checked').innerText(),/disattiva/i);
+    await cache.selectOption('off');
+    await cancel.click();
+    assert.equal(sent.length,0);
+    await open('a','default','default');
+    // Una revisione ricevuta durante la modifica invalida la bozza.
+    await cache.selectOption('off');
+    station.revision += '+';
+    await dialog.waitFor({state:'hidden',timeout:8500});
+    assert.equal(sent.length,0);
+    await open('a','default','default');
+    // Un salvataggio in corso deve bloccare soltanto la riga coinvolta.
+    const release = hold('a');
+    const saved = apply('a','off','default');
+    try {
+      await get('[data-station=a][aria-busy=true]').waitFor();
+      assert.ok(await trigger('a').isDisabled());
+      assert.ok(await trigger('b').isEnabled());
+    } finally {
+      release();
+      await saved;
+    }
+    await open('b','default','default');
+    assert.match(await cache.locator('option:checked').innerText(),/disattiva/i);
+    await apply('b','default','on');
+    await open('c','default','default');
+    await apply('c','off','on');
+    await open('c','off','on');
+    assert.ok(await get('#station-tuning-current').isVisible());
+    assert.deepEqual([inventory.stations[2].tuning.runningCache,inventory.stations[2].tuning.runningAffinity],[true,false]);
+    await apply('c','default','default');
+    await open('c','default','default');
+    await page.keyboard.press('Escape');
+    await open('b','default','on');
+    await cancel.click();
+    await open('a','off','default');
+    rejectQemu = true;
+    await apply('a','on','on');
+    rejectQemu = false;
+    await get('[data-station=a] .reason').filter({hasText:'Revisione AS non valida'}).waitFor();
+    await open('a','off','default');
+    await apply('a','default','default');
+    assert.deepEqual(inventory.qemu.tuning,defaults);
+    sent.length = 0;
+  };
   try {
-    if (local && !legacy && !projectTests) for (const state of ['paused','fault','unknown'])
+    if (local && !legacy && !projectTests && !tuningTests) for (const state of ['paused','fault','unknown'])
       inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
     if (tuningTests) {
+      await checkStationTuning();
       if (local && !legacy) {
         await get('#qemu-tab').click();
         await checkTuning();
@@ -360,7 +470,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
         assert.ok(await get('#qemu-tuning').isHidden());
       }
       assert.deepEqual(errors,[]);
-      console.log('OK tuning',legacy ? 'legacy' : forceRemote ? 'remote' : lan ? 'LAN' : 'local');
+      console.log('OK tuning',helper,legacy ? 'legacy' : !local ? 'remote' : lan ? 'LAN' : 'local');
       return;
     }
     if (projectTests) {
@@ -995,6 +1105,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     if (tuningTests) {
       await check(browser,'Linux','linux',false,true);
       await check(browser,'Linux','linux',true);
+      await check(browser,'Linux','windows');
       return;
     }
     await check(browser,'src');

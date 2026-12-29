@@ -11,7 +11,12 @@ internal sealed partial class Engine : IDisposable
     readonly BacnetMonitor bacnet = new();
     BridgeInfo network = new("br-abt",[],"","In attesa del bridge.",true);
     sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null,
-        string? DiskRoot=null, AutoStation? Restore=null, string? ProfileMode=null);
+        string? DiskRoot=null, AutoStation? Restore=null, string? ProfileMode=null,
+        bool? CacheOverride=null, bool? AffinityOverride=null)
+    {
+        internal bool Empty => Pin==null && Firmware==null && ProfileMode==null &&
+            CacheOverride==null && AffinityOverride==null;
+    }
     sealed record Tap(int Number, string Name, string Status, string? Reason,
         string? Owner, string? Project, bool Fixed, string Revision);
 
@@ -111,13 +116,18 @@ internal sealed partial class Engine : IDisposable
         }
     }
 
-    void Save(string id, Slot slot)
+    void Save(string id, Slot slot, string? moveFrom=null)
     {
         if(!autoEnabled || slot.Firmware==null)slot=slot with {Restore=null};
         var next = new Dictionary<string,Slot>(slots);
-        if (slot.Pin == null && slot.Firmware == null && slot.ProfileMode == null) next.Remove(id);
+        if(moveFrom!=null)next.Remove(moveFrom);
+        if (slot.Empty) next.Remove(id);
         else next[id] = slot;
         PrivateSettings.Save(registry,next);
+        if(moveFrom!=null){
+            slots.Remove(moveFrom);
+            changes[moveFrom]=NewRevision();
+        }
         if (next.ContainsKey(id)) slots[id] = slot;
         else slots.Remove(id);
         if(slot.Restore==null)autoIssues.Remove(id);
@@ -267,7 +277,7 @@ internal sealed partial class Engine : IDisposable
         var next=new Dictionary<string,Slot>(slots);
         foreach(string id in overrides){
             var slot=slots[id] with {ProfileMode=null};
-            if(slot.Pin==null && slot.Firmware==null)next.Remove(id);
+            if(slot.Empty)next.Remove(id);
             else next[id]=slot;
         }
         // Sotto gate, così nessun salvataggio concorrente può perdere una
@@ -404,7 +414,8 @@ internal sealed partial class Engine : IDisposable
         string version=Profile(s.Model,slots.GetValueOrDefault(id)) switch {
             "pxg3"=>packRevision,"pxc"=>keyRevision+pxcRevision,_=>keyRevision
         };
-        return Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{version}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}");
+        var defaults=FamilyTuning(UnofficialPack.IsCustom(s.Model));
+        return Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{version}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}|{defaults.Cache}|{defaults.Affinity}");
     }
 
     bool CanSetProfile(SimulationProject project,Station station,Slot? slot) =>
@@ -486,6 +497,8 @@ internal sealed partial class Engine : IDisposable
                 s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason, operation, unofficial,
                 profile,profileMode=unofficial?"pxg3":slot?.ProfileMode??"default",
                 canChangeProfile=editable && pxcAvailable && CanSetProfile(project,s,slot),
+                tuning=StationTuning(slot,unofficial),
+                canChangeTuning=operation==null && CanTuneStation(project,s,slot),
                 pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
                 mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=lamp.CurrentIp, serialNumber=lamp.SerialNumber,
                 bacnet=lamp.State, bacnetDetail=lamp.Detail,
@@ -695,6 +708,11 @@ internal sealed partial class Engine : IDisposable
 
     object? StationCommand(Request req,string? transferPath,SimulationProject project,Station station,string id)
     {
+        var slot = slots.GetValueOrDefault(id) ?? new Slot(station.Code, project.Name, station.Model, null, null);
+        if(req.Op=="setStationTuning"){
+            SetStationTuning(req,project,station,id,slot);
+            return null;
+        }
         if(req.Op is "start" or "import" && QemuIssue() is string error)
             throw new OperatorError(error);
         var vm = active.GetValueOrDefault(id);
@@ -714,7 +732,6 @@ internal sealed partial class Engine : IDisposable
             Local.Require(req.Op is not ("export" or "import"),"Archivio AS non disponibile per questo profilo sperimentale.");
             if(project.Id!=SimulationProject.Sessions)Local.Require(UnofficialPack.Installed,"Unofficial Pack non disponibile.");
         }
-        var slot = slots.GetValueOrDefault(id) ?? new Slot(station.Code, project.Name, station.Model, null, null);
         switch (req.Op) {
             case "setStationProfile":
                 Local.Require(req.Mode is "default" or "siemens" or "pxc","Profilo di simulazione non valido.");
@@ -769,9 +786,10 @@ internal sealed partial class Engine : IDisposable
                 Local.Require(autoEnabled && !closed,"Avvio automatico disattivato.");
                 Local.Require(slot.Restore?.Bridge==network.DeviceId,"Bridge cambiato. Avviare la AS manualmente.");
             }
-            var cpus=NextCpuSlots(extra);
+            var defaults=FamilyTuning(extra);
+            var cpus=NextCpuSlots(extra,slot.AffinityOverride??defaults.Affinity);
             var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile,
-                extra ? tuning.Pxg3Cache : tuning.PxcCache,cpus.First,cpus.Second);
+                slot.CacheOverride??defaults.Cache,cpus.First,cpus.Second);
             string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
             Save(id,slot with {Code=station.Code,Project=project?.Name??slot.Project,Model=model,Firmware=identity,Lease=lease});
             active.Add(id,new VmControl(id,lease));

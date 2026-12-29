@@ -279,7 +279,7 @@ internal sealed class HelperListener : IAsyncDisposable
                     result = new(false,null,"Versioni del protocollo incompatibili. Aggiorna GUI e Helper.",409);
                 else if (cmd.Op is "hello" or "status" or "pin" or "start" or "stop" or "pause" or "resume" or "restart" or "reset" or "network"
                     or "createTap" or "removeTap" or "autoStartSet"
-                    or "setStationProfile" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject")
+                    or "setStationProfile" or "setStationTuning" or "pauseProject" or "resumeProject" or "stopProject" or "restartProject" or "startProject" or "startAllProject")
                     result = execute(cmd);
                 else result = new(false,null,"Operazione disponibile solo sul PC locale.",403);
             }
