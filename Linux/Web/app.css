@@ -222,9 +222,9 @@ button.danger:enabled:hover { background:color-mix(in srgb,var(--red) 10%,var(--
 #storage-actions p { margin:0 }
 #access summary,#lan summary { cursor:pointer; font-weight:600; color:var(--hi); width:fit-content }
 #access-settings,#lan-settings { margin:8px 0 }
-.connection-fields .access-check,#auto-start .access-check { display:flex; align-items:center; gap:6px; min-height:34px; font-size:13px; color:var(--ink) }
-#access-enabled,#lan-enabled,#auto-start-enabled { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
-#auto-start-enabled { flex:none }
+.connection-fields .access-check,#auto-start .access-check,.tuning-line .access-check { display:flex; align-items:center; gap:6px; min-height:34px; font-size:13px; color:var(--ink) }
+#access-enabled,#lan-enabled,#auto-start-enabled,[data-tuning] { width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
+#auto-start-enabled,[data-tuning] { flex:none }
 #auto-start-delay-form,#auto-start-delay-form > div { display:flex; align-items:center; gap:6px }
 #auto-start-delay-form { flex-wrap:wrap; gap:4px 8px; min-width:0 }
 #auto-start-delay { width:80px }
@@ -540,6 +540,17 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   gap:8px 16px; align-items:center; padding:14px var(--pad); border-bottom:1px solid var(--edge)
 }
 .qemu-line .actions { gap:6px }
+.tuning-line {
+  display:grid; grid-template-columns:6ch 190px minmax(0,1fr); align-items:center;
+  column-gap:16px; padding:6px var(--pad); border-bottom:1px solid var(--edge)
+}
+.tuning-line label { width:fit-content }
+#tuning-note { padding:10px var(--pad) 14px; border-bottom:1px solid var(--edge) }
+@container (max-width:500px) {
+  .tuning-line { grid-template-columns:6ch minmax(0,1fr) }
+  .tuning-line strong { align-self:start; margin-top:7px }
+  .tuning-line > :last-child { grid-column:2 }
+}
 @container (max-width:730px) {
   .qemu-line { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
   .qemu-line .actions { grid-column:1/-1; justify-content:flex-start }

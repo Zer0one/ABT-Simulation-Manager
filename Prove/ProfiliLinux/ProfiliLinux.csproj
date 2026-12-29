@@ -9,6 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../Linux/Engine.cs;../../Linux/VmControl.cs;../../Linux/AutoStart.cs;../../Linux/TapPool.cs" />
+    <Compile Include="../../Linux/QemuTuning.cs" />
     <Compile Include="../../src/SimulationProject.cs;../../src/RemoteProjectCache.cs;../../src/ProjectControl.cs" />
   </ItemGroup>
 </Project>

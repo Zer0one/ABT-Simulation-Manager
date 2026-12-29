@@ -163,7 +163,7 @@
   async function send(command, timeout = 48000) {
     const isKey = command.op === 'keyClear' || command.op === 'keySet';
     if ((isKey || command.op === 'runtime' || unofficialPack.ops.has(command.op) || qemuCommand(command.op) ||
-        command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
+        command.op === 'qemuTune' || command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
       throw new RequestError(409, 'Operazione disponibile solo con l’Helper locale.');
     if (command.op !== 'connectionInfo' && !endpoint)
       throw new RequestError(409, 'Verifica prima la connessione all’Helper.');
@@ -1663,6 +1663,27 @@
   const qemuInstalled = config => config?.selected || config?.options?.some(item => item.installed);
   const isInstalled = item => item.installed || item.id === data.qemu.selected;
 
+  function tuningControls() {
+    const tuning = qemuLocal() && data.qemu.tuning;
+    const panel = get('qemu-tuning');
+    panel.hidden = !tuning?.revision;
+    panel.querySelectorAll('[data-tuning]').forEach(control => {
+      const value = tuning?.[control.dataset.tuning];
+      control.disabled = panel.hidden || !canAct() || qemuBusy() || typeof value !== 'boolean';
+      if (!busy || panel.hidden) control.checked = value === true;
+    });
+  }
+
+  get('qemu-tuning').addEventListener('change', event => {
+    const control = event.target;
+    const mode = control.dataset.tuning;
+    const tuning = data.qemu?.tuning;
+    if (control.disabled || !qemuLocal() || !canAct() || qemuBusy() || !tuning?.revision ||
+        typeof tuning[mode] !== 'boolean' || control.checked === tuning[mode]) return;
+    perform({ op: 'qemuTune', mode, number: Number(control.checked), revision: tuning.revision },
+      'Salvataggio delle ottimizzazioni…', 'Ottimizzazioni salvate per i prossimi avvii.');
+  });
+
   function canApplyQemu(command) {
     const config = data.qemu;
     if (!qemuLocal() || !canAct() || qemuBusy() || !config.revision ||
@@ -1698,6 +1719,7 @@
   }
 
   function qemuControls() {
+    tuningControls();
     const visible = qemuLocal();
     get('qemu-tab').hidden = !visible;
     if (!visible) {

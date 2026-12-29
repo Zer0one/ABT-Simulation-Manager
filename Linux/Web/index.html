@@ -346,6 +346,24 @@
         </div>
         <h2 class="qemu-heading">Versione installata</h2>
         <div id="qemu-installed"></div>
+        <section id="qemu-tuning" aria-labelledby="tuning-heading" hidden>
+          <h2 class="qemu-heading" id="tuning-heading">Ottimizzazioni</h2>
+          <div class="tuning-line" role="group" aria-labelledby="tuning-pxc">
+            <strong id="tuning-pxc">PXC</strong>
+            <label class="access-check"><input type="checkbox" id="pxc-cache" data-tuning="pxcCache"
+              aria-describedby="tuning-note" autocomplete="off" disabled> Cache TCG da 256 MiB</label>
+            <label class="access-check"><input type="checkbox" id="pxc-affinity" data-tuning="pxcAffinity"
+              aria-describedby="tuning-note" autocomplete="off" disabled> Affinità CPU fissa</label>
+          </div>
+          <div class="tuning-line" role="group" aria-labelledby="tuning-pxg3">
+            <strong id="tuning-pxg3">PXG3</strong>
+            <label class="access-check"><input type="checkbox" id="pxg3-cache" data-tuning="pxg3Cache"
+              aria-describedby="tuning-note" autocomplete="off" disabled> Cache TCG da 256 MiB</label>
+            <span class="sub">Affinità CPU libera</span>
+          </div>
+          <p class="sub" id="tuning-note">Senza spunta QEMU usa la cache predefinita. L’affinità fissa assegna il thread di emulazione di ciascuna PXC a una CPU dell’host.
+            Le modifiche si applicano ai nuovi avvii. Per le VM già attive usa <strong>Ferma</strong> e poi <strong>Avvia</strong>.</p>
+        </section>
         <h2 class="qemu-heading">Versioni disponibili</h2>
         <div id="qemu-available"></div>
       </section>

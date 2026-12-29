@@ -106,7 +106,8 @@ internal sealed class Vm : IDisposable
     }
 
     public static Vm Start(string baseDisk, string kernel, string disk, string model,
-                           string mac, string? tap, string key, bool creating=true, string? firmware=null,string? profile=null)
+                           string mac, string? tap, string key, bool creating=true, string? firmware=null,string? profile=null,
+                           bool cache256=false,int? cpuSlot=null)
     {
         Check(profile==null || (UnofficialPack.IsCustom(model) ? profile=="pxg3" :
             profile=="siemens" || profile=="pxc" && UnofficialPack.Affects("PXC",model)), "Profilo della AS non valido.");
@@ -137,7 +138,8 @@ internal sealed class Vm : IDisposable
             string? profileLayer = extra==null && tap!=null && (profile??UnofficialPack.PxcProfile)=="pxc"
                 ? UnofficialPack.PxcLayer(model,RuntimeStore.BaseHash,RuntimeStore.KernelHash,disk,profile)
                 : null;
-            return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra,profileLayer:profileLayer);
+            return new Vm(baseDisk,kernel,disk,model,mac!,tap,key,extra:extra,profileLayer:profileLayer,
+                          cache256:cache256,cpuSlot:extra==null ? cpuSlot : null);
         }
         catch (OperatorError) { throw; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or SocketException
@@ -162,7 +164,7 @@ internal sealed class Vm : IDisposable
     }
 
     Vm(string baseDisk, string kernel, string disk, string model, string mac, string? tap, string key,bool prelaunch=false,
-        ExtraProfile? extra=null, string? profileLayer=null)
+        ExtraProfile? extra=null, string? profileLayer=null, bool cache256=false,int? cpuSlot=null)
     {
         static string Escape(string value) => value.Replace(",",",,");
         var temp = Directory.CreateTempSubdirectory("abt-qmp-");
@@ -172,8 +174,9 @@ internal sealed class Vm : IDisposable
             server.Bind(new UnixDomainSocketEndPoint(endpoint));
             server.Listen(1);
             string qmp="unix:"+Escape(endpoint)+",server=off";
+            const string reduced="tcg,tb-size=256";
             List<string> args = extra!=null ? new(ExtraGuest.Arguments(extra,disk,qmp)) : [
-                "-S","-machine","virt-2.8","-cpu","cortex-a15","-m","512M","-accel","tcg",
+                "-S","-machine","virt-2.8","-cpu","cortex-a15","-m","512M","-accel",cache256?reduced:"tcg",
                 "-nodefaults","-no-user-config","-display","none","-monitor","none","-serial","null",
                 "-qmp",qmp,
                 "-kernel",kernel,"-append","root=/dev/vda console=ttyAMA0,115200 vd_mode=standalone vd_id="+model+" vd_orderinfo="+model,
@@ -194,6 +197,7 @@ internal sealed class Vm : IDisposable
                     "-device","virtio-blk-device,drive=disk0"
                 ]);
             }
+            if(extra!=null && cache256)args.AddRange(["-accel",reduced]);
             if (tap==null) args.AddRange(["-nic","none"]);
             else args.AddRange(["-netdev","tap,id=net0,ifname="+tap+",script=no,downscript=no",
                                 "-device","virtio-net-device,netdev=net0,mac="+mac]);
@@ -212,6 +216,8 @@ internal sealed class Vm : IDisposable
                     "Impossibile confermare l'apertura del disco prima dell'avvio.");
                 return;
             }
+            if(cpuSlot is int slot && extra==null)
+                CpuAffinity.Apply(Pid,Execute("query-cpus-fast"),slot);
             Execute("cont");
             Check(UpdateState()=="running","QEMU non è in esecuzione dopo l’avvio.");
         }
@@ -367,6 +373,15 @@ internal sealed class Vm : IDisposable
             vm.Resume(); Check(vm.State=="running","Ripresa fallita.");
             vm.Restart(); Check(vm.State=="running","Riavvio fallito.");
             vm.Stop(); Check(vm.State=="stopped","Arresto fallito.");
+            using(var tuned=Start(basis,kernel,layer,"PXC7.E400L","02:00:00:00:00:01",null,key,
+                                  creating:false,cache256:true,cpuSlot:1)){
+                tuned.Pause();
+                tuned.Resume();
+                tuned.Restart();
+                Check(tuned.State=="running","Prova delle ottimizzazioni PXC fallita.");
+                tuned.Stop();
+            }
+            if(File.Exists(Arm64))TestArm64(dir.FullName);
             // Stesso percorso dell'import reale, senza usare il runtime installato.
             const string model="PXC7.E400L";
             var archive=Path.Combine(dir.FullName,"test.abtsim");
@@ -391,5 +406,24 @@ internal sealed class Vm : IDisposable
             Check(DiskSize(previous,false)==size,"Mancata conferma del ripristino del disco.");
         }
         finally { dir.Delete(recursive:true); }
+    }
+
+    static void TestArm64(string path)
+    {
+        var extra=new ExtraProfile("PXG3.W100-2",Path.Combine(path,"test.raw"),
+            Path.Combine(path,"arm64.bin"),Path.Combine(path,"test.eeprom"),"","");
+        // AArch64 sintetico: WFI e salto all'istruzione precedente.
+        File.WriteAllBytes(extra.Kernel,[0x7f,0x20,0x03,0xd5,0xff,0xff,0xff,0x17]);
+        foreach(string file in new[]{extra.BaseDisk,extra.Eeprom,extra.Clock})
+            File.WriteAllBytes(file,new byte[4096]);
+        string disk=Path.Combine(path,"pxg3.qcow2");
+        Create(null,"create","-q","-f","qcow2","-F","raw","-b",extra.BaseDisk,disk);
+        foreach(bool cache in new[]{false,true}){
+            using var vm=new Vm(extra.BaseDisk,extra.Kernel,disk,extra.Model,"02:00:00:00:00:02",null,"",
+                extra:extra,cache256:cache);
+            Check(vm.Execute("query-cpus-fast").GetArrayLength()==2,"CPU PXG3 inattese.");
+            vm.Restart();
+            vm.Stop();
+        }
     }
 }

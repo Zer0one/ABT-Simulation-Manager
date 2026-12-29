@@ -95,6 +95,10 @@ internal sealed class Gui : IDisposable
             lease.Forward(true);
             return await Send(new(cmd.Op,Mode:cmd.Mode));
         }
+        if(cmd.Op=="qemuTune"){
+            if(!link.IsLocal)return LocalOnly();
+            return await Send(new(cmd.Op,Mode:cmd.Mode,Number:cmd.Number,Revision:cmd.Revision));
+        }
         if(cmd.Op is "qemuInstall" or "qemuRemove"){
             if(!link.IsLocal)return LocalOnly();
             var pending=Send(new(cmd.Op,DeviceId:cmd.DeviceId,Revision:cmd.Revision));

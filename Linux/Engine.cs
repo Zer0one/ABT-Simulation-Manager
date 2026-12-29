@@ -52,6 +52,7 @@ internal sealed partial class Engine : IDisposable
         DataPaths.VerifyCurrent();
         Directory.CreateDirectory(disks);
         LoadQemu();
+        LoadTuning();
         shared = new(() => {
             var path=Path.Combine(Local.Root,"remote-project.json");
             return File.Exists(path) && new FileInfo(path).LinkTarget == null
@@ -550,6 +551,7 @@ internal sealed partial class Engine : IDisposable
     object? Dispatch(Request req, bool remote,string? transferPath)
     {
         if(req.Op=="autoStartSet")return SetAutoStart(req.Mode,req.Number);
+        if(req.Op=="qemuTune")return TuneQemu(req);
         if(IsQemuCommand(req.Op))return ChangeQemu(req);
         if(req.Op=="helperFolder"){
             Local.Require(!remote && req.Protocol==0 && req.Revision==storageRevision,
@@ -767,7 +769,8 @@ internal sealed partial class Engine : IDisposable
                 Local.Require(autoEnabled && !closed,"Avvio automatico disattivato.");
                 Local.Require(slot.Restore?.Bridge==network.DeviceId,"Bridge cambiato. Avviare la AS manualmente.");
             }
-            var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile);
+            var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile,
+                extra ? tuning.Pxg3Cache : tuning.PxcCache, NextCpuSlot(extra));
             string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
             Save(id,slot with {Code=station.Code,Project=project?.Name??slot.Project,Model=model,Firmware=identity,Lease=lease});
             active.Add(id,new VmControl(id,lease));

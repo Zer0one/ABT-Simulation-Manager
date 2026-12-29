@@ -165,6 +165,62 @@ void CheckStartDispatch(){
     control.Close();
 }
 
+void CheckQemuTuning(){
+    JsonElement Info()=>Status().GetProperty("qemu").GetProperty("tuning");
+    Request Tune(string mode,int number)=>new("qemuTune",Mode:mode,Number:number,
+        Revision:Info().GetProperty("revision").GetString());
+    VmLease Lease(int i)=>helper.CurrentLease(project.StationKey(project.Stations[i]));
+    void Expect(bool cache,bool affinity,bool pxg){
+        var s=Info();
+        Check(s.GetProperty("pxcCache").GetBoolean()==cache &&
+              s.GetProperty("pxcAffinity").GetBoolean()==affinity &&
+              s.GetProperty("pxg3Cache").GetBoolean()==pxg,"Unexpected tuning settings");
+    }
+
+    Expect(false,false,false);
+    Check(Status(remote:true).GetProperty("qemu").ValueKind==JsonValueKind.Null,"Remote QEMU settings");
+    var pending=Tune("pxcCache",1);
+    Check(helper.Execute(pending,remote:true).Status==403 &&
+          helper.Execute(pending with {Protocol=3}).Status==403,"Remote tuning accepted");
+    foreach(var bad in new[]{pending with {Mode="pxg3Affinity"},pending with {Mode=null},
+        pending with {Number=null},pending with {Number=-1},pending with {Number=2},pending with {Revision=null}})
+        Check(!helper.Execute(bad).Ok,"Invalid tuning accepted");
+    Ok(helper.Execute(Tune("pxg3Cache",1)));
+    Check(!helper.Execute(pending).Ok,"Stale tuning accepted");
+    Expect(false,false,true);
+    helper.AddPxgDisk(project,project.Stations[4]);
+    Act(4,"start");
+    var pxg=Lease(4);
+    Check(pxg is {Cache256:true,CpuSlot:null},"Wrong PXG3 settings");
+    Ok(helper.Execute(Tune("pxcAffinity",1)));
+    Act(0,"start");
+    Act(0,"pause");
+    var first=Lease(0);
+    Check(first is {Cache256:false,CpuSlot:0},"Wrong first PXC settings");
+    Ok(helper.Execute(Tune("pxcCache",1)));
+    Ok(helper.Execute(Tune("pxg3Cache",0)));
+    Expect(true,true,false);
+    Check(Lease(0)==first && Lease(4)==pxg,"Changed active or paused VM");
+    Act(1,"start");
+    Check(Lease(1) is {Cache256:true,CpuSlot:1},"Reused paused CPU slot");
+    Act(4,"stop");
+    Act(4,"start");
+    Check(Lease(4) is {Cache256:false,CpuSlot:null},"PXC settings applied to PXG3");
+
+    helper.Dispose();
+    helper=new Engine();
+    WaitStatus(s=>!s.GetProperty("autoStart").GetProperty("busy").GetBoolean());
+    Expect(true,true,false);
+    Check(Lease(0)==first && Lease(1).CpuSlot==1,"Lost active settings on Helper restart");
+    Act(0,"stop");
+    Act(2,"start");
+    Check(Lease(2) is {Cache256:true,CpuSlot:0},"CPU slot was not released");
+    Ok(helper.Execute(Tune("pxcAffinity",0)));
+    Act(3,"start");
+    Check(Lease(3) is {Cache256:true,CpuSlot:null} && Lease(2).CpuSlot==0,"Cache without affinity");
+    Group("stopProject");
+}
+
 try {
     Profile(0,"default","siemens",false);
     Check(!helper.Execute(Cmd(0,"setStationProfile","pxc")).Ok,"Accepted missing pack");
@@ -313,6 +369,8 @@ try {
         State(1)=="stopped" && State(2)=="stopped","Wrong Linux selection or per-station profile");
     Group("stopProject");
     Console.WriteLine("OK - Project start, partial stops, retries, selection, delay and volatile state.");
+    CheckQemuTuning();
+    Console.WriteLine("OK - QEMU settings, PXC and PXG3 leases, persistence, CPU allocation and reuse.");
 } finally {
     helper.Dispose();
     Directory.Delete(Local.Root,true);

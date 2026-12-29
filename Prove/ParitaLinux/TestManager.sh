@@ -162,6 +162,16 @@ assert (installed/'qemu-version.txt').read_text()=='7.2.0'
 assert not select.select([apt],[],[],0)[0]
 q=result['data']['qemu']
 assert q['packageVersion']=='7.2.0' and q==inv()['qemu']
+def tune(option,value):
+ previous=inv()['qemu']['tuning']
+ post('qemuTune',mode=option,number=value,revision=previous['revision'])
+ current=inv()['qemu']['tuning']
+ assert current[option]==bool(value) and current['revision']!=previous['revision']
+assert not any(q['tuning'][k] for k in ('pxcCache','pxcAffinity','pxg3Cache'))
+tune('pxcCache',1)
+tune('pxcAffinity',1)
+tune('pxg3Cache',1)
+assert not select.select([apt],[],[],0)[0]
 if not Path('/usr/bin/qemu-system-arm').exists():
  assert not q.get('selected') and inv()['image']['available']
  choices=[o['id'] for o in q['options'] if o['installable']]
@@ -189,6 +199,23 @@ folder('/srv/abt-sim/data',False)
 two=worker('02')
 post(**second)
 assert row(1)['state']=='running' and len(inv()['taps'])==2
+def tuned(i):
+ proc=Path('/proc')/str(row(i)['pid'])
+ assert b'tcg,tb-size=256' in (proc/'cmdline').read_bytes().split(b'\0')
+ allowed=os.sched_getaffinity(int(proc.name))
+ # Alcune versioni di QEMU danno lo stesso nome a tutti i thread.
+ assert allowed==os.sched_getaffinity(0)
+ if len(allowed)==1:return min(allowed)
+ pinned=[]
+ for t in (proc/'task').iterdir():
+  try: mask=os.sched_getaffinity(int(t.name))
+  except ProcessLookupError:continue
+  if mask!=allowed:pinned.append(mask)
+ assert len(pinned)==1 and len(pinned[0])==1 and pinned[0]<=allowed
+ return next(iter(pinned[0]))
+assert tuned(1)==sorted(os.sched_getaffinity(0))[1%len(os.sched_getaffinity(0))]
+tune('pxcCache',0)
+tune('pxcAffinity',0)
 assert not any(c['removable'] for c in inv()['qemu']['options'])
 post('qemuRemove',ok=False,deviceId=q['selected'],revision=q['revision'])
 assert not select.select([apt],[],[],0)[0]
@@ -202,6 +229,8 @@ assert os.waitpid(pending,os.WNOHANG)==(0,0)
 one=worker()
 finish(pending)
 assert len(inv()['taps'])==2 and row()['state']=='running'
+assert tuned(0)==min(os.sched_getaffinity(0))
+print('OK cache TCG e affinità prenotate prima di avvii concorrenti',flush=True)
 post('autoStartSet',mode='on')
 assert inv()['autoStart']['count']==1
 action('pause')
@@ -339,6 +368,9 @@ os.waitpid(one,0)
 assert len(list((root/'Disks').glob('*.qcow2')))==1
 assert not list((root/'Incoming').iterdir())
 print('OK ritorno alla cartella di default e riferimenti ai due dischi',flush=True)
+assert inv()['qemu']['tuning']['pxg3Cache']
+tune('pxcCache',1)
+tune('pxcAffinity',1)
 # Con il namespace PID e i mount privati allestiti sopra, la perdita dei
 # controllori coinvolge solo i processi sintetici avviati da questa prova.
 def start_helper():
@@ -380,6 +412,9 @@ assert select.select([listeners['02']],[],[],5)[0]
 two=worker('02')
 ready(lambda:not inv()['autoStart']['busy'])
 assert all(s['state']=='running' for s in inv()['stations'])
+assert inv()['qemu']['tuning']['pxg3Cache']
+assert {tuned(0),tuned(1)}==set(sorted(os.sched_getaffinity(0))[:2])
+print('OK cache e affinità applicate anche agli avvii automatici',flush=True)
 assert inv()['autoStart']==dict(enabled=True,count=2,busy=False,issue=None,delaySeconds=0)
 action('stop',1)
 finish(two)

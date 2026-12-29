@@ -71,7 +71,7 @@ internal static class UnofficialPack {
     public static void SetProfile(string mode)=>PxcProfile=mode;
 }
 internal static class Vm {
-    public const string Arm64="missing";
+    public static string Arm64=>Path.Combine(Local.Root,"qemu-system-aarch64");
     public static string Fingerprint(string m)=>m;
 }
 internal sealed record VmCommand(string Op,string Token,string? Id=null,string? Model=null,string? Key=null);
@@ -121,6 +121,14 @@ internal sealed class BacnetMonitor:IDisposable {
     public (string CurrentIp,string SerialNumber,string State,string Detail) Read(params object?[] values)=>("","","","");
 }
 internal sealed partial class Engine {
+    // Un disco esistente evita la creazione della EEPROM con qemu-io.
+    internal void AddPxgDisk(SimulationProject project,Station station){
+        string id=project.StationKey(station);
+        File.WriteAllText(Vm.Arm64,"fixture");
+        File.WriteAllText(Disk(id),"fixture");
+        Save(id,new(station.Code,project.Name,station.Model,null,Vm.Fingerprint(UnofficialPack.Get(station.Model))));
+    }
+    internal VmLease CurrentLease(string id)=>slots[id].Lease??throw new InvalidOperationException("No lease");
     // Attendere il completamento senza chiedere uno status che potrebbe
     // mascherare interrogazioni ridondanti dei controllori durante Riprendi.
     internal void WaitForGroup(){
@@ -135,8 +143,8 @@ internal sealed partial class Engine {
     bool qemuBusy=>false;
     string qemuRevision=>"qemu";
     string? QemuIssue()=>null;
-    object QemuInfo()=>new();
-    bool IsQemuCommand(string op)=>false;
+    object QemuInfo()=>new {tuning=TuningInfo()};
+    bool IsQemuCommand(string op)=>op=="qemuTune";
     void LoadQemu(){}
     void RefreshQemu(){}
     object ChangeQemu(Request r)=>throw new NotSupportedException();

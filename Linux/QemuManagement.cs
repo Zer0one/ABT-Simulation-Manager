@@ -8,7 +8,7 @@ internal sealed partial class Engine
     Task<QemuChoice[]>? qemuScan;
     long qemuExpires;
 
-    static bool IsQemuCommand(string op)=>op is "qemuInstall" or "qemuRemove";
+    static bool IsQemuCommand(string op)=>op is "qemuInstall" or "qemuRemove" or "qemuTune";
 
     void LoadQemu()
     {
@@ -46,7 +46,7 @@ internal sealed partial class Engine
             qemuOptions.Select(c=>c with {Removable=false,Installable=false}).ToArray();
         string? packageVersion=models.Length>0?RuntimeStore.QemuVersion:null;
         return new {selected,options,issue=QemuIssue(),busy=qemuBusy,
-            revision=qemuRevision,packageVersion,
+            revision=qemuRevision,packageVersion,tuning=TuningInfo(),
             recommendedId=selected==null?QemuMatch.Suggest(packageVersion,options,null):null};
     }
 
