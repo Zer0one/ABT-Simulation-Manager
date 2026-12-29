@@ -15,7 +15,7 @@ function stationProfile(station, defaultProfile, enabled) {
   const selected = station.profile || (/^PXG3/i.test(station.model) ? 'pxg3' : pxc && defaultProfile);
   const editable = pxc && station.canChangeProfile === true && !station.recovery && station.state === 'stopped';
   if (editable) {
-    menu.add(new Option('Predefinito · ' + (defaultProfile === 'pxc' ? 'PXC' : 'Siemens'), 'default'));
+    menu.add(new Option('Predefinito · ' + (labels[defaultProfile] || labels.siemens), 'default'));
     menu.add(new Option(labels.siemens, 'siemens'));
     menu.add(new Option(labels.pxc, 'pxc'));
     menu.value = station.profileMode || 'default';

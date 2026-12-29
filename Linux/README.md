@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.25** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.34**.
+**Linux 0.1.26** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.35**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -40,7 +40,7 @@ Nella pagina **Stazioni**, i comandi accanto al filtro agiscono sull’intero pr
 
 La pausa mantiene impegnate la RAM e le interfacce di rete. Puoi cambiare progetto o chiudere la GUI. L’elenco resta in memoria fino al riavvio dell’Helper. Dopo il solo riavvio dell’Helper le VM sospese si possono riprendere singolarmente. Dopo il riavvio dell’host le VM in pausa restano spente.
 
-La colonna **Profilo** mostra sempre la scelta per la stazione. A PXC ferma, con un pack valido, scegli **Predefinito** per seguire l’impostazione generale oppure fissa **Siemens** o **Unofficial Pack PXC**. L’Helper conserva la preferenza per progetto e AS anche per gli avvii automatici. Il campo è grigio per i PXG3, per le PXC senza pack e quando la VM è attiva o impegnata.
+Nella colonna **Profilo**, a PXC ferma e con un pack valido, la voce **Predefinito · Siemens** o **Predefinito · Unofficial Pack PXC** segue il profilo generale in **Chiavi Siemens**. Per fissare il profilo di una singola AS, scegli **Siemens** o **Unofficial Pack PXC**. L’Helper conserva la preferenza per progetto e AS anche per gli avvii automatici. Il campo è grigio per i PXG3, per le PXC senza pack e quando la VM è attiva o impegnata.
 
 ## Riavvio automatico delle AS
 

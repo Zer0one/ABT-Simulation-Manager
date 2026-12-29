@@ -2,7 +2,7 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.34** e **Linux 0.1.25**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.35** e **Linux 0.1.26**.
 
 ## Comandi di progetto e profili delle AS
 
@@ -17,7 +17,7 @@ Nella pagina **Stazioni**, i comandi accanto al filtro agiscono sull’intero pr
 
 La pausa mantiene impegnate la RAM e le interfacce di rete. Puoi cambiare progetto o chiudere la GUI. L’elenco resta in memoria fino al riavvio dell’Helper. Dopo il solo riavvio dell’Helper le VM sospese si possono riprendere singolarmente. Dopo il riavvio dell’host le VM in pausa restano spente.
 
-La colonna **Profilo** mostra sempre la scelta per la stazione. A PXC ferma, con un pack valido, scegli **Predefinito** per seguire l’impostazione generale oppure fissa **Siemens** o **Unofficial Pack PXC**. L’Helper conserva la preferenza per progetto e AS anche per gli avvii automatici. Il campo è grigio per i PXG3, per le PXC senza pack e quando la VM è attiva o impegnata.
+Nella colonna **Profilo**, a PXC ferma e con un pack valido, la voce **Predefinito · Siemens** o **Predefinito · Unofficial Pack PXC** segue il profilo generale in **Chiavi Siemens**. Per fissare il profilo di una singola AS, scegli **Siemens** o **Unofficial Pack PXC**. L’Helper conserva la preferenza per progetto e AS anche per gli avvii automatici. Il campo è grigio per i PXG3, per le PXC senza pack e quando la VM è attiva o impegnata.
 
 ## Riavvio automatico delle AS
 

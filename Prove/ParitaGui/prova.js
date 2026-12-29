@@ -311,15 +311,30 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
           return (await verify(name)).cmd;
         };
         assert.equal(await menu.inputValue(),'default');
-        assert.match(await menu.locator('option:checked').innerText(),/Predefinito.*Siemens/);
+        assert.equal(await menu.locator('option:checked').innerText(),'Predefinito · Siemens');
+        inventory.pxcProfile = station.profile = 'pxc';
+        await menu.locator('option:checked').filter({hasText:'Predefinito · Unofficial Pack PXC'})
+          .waitFor({state:'attached',timeout:8500});
+        assert.equal(await menu.inputValue(),'default');
+        assert.deepEqual(await menu.locator('option').allTextContents(),
+          ['Predefinito · Unofficial Pack PXC','Siemens','Unofficial Pack PXC']);
         assert.ok(await get('[data-profile=b]').isDisabled());
         assert.match(await get('[data-profile=b] option:checked').innerText(),/PXG3/);
         assert.ok(await get('[data-profile=c]').isDisabled());
-        assert.match(await get('[data-profile=c] option:checked').innerText(),/PXC/);
+        assert.equal(await get('[data-profile=c] option:checked').innerText(),'Unofficial Pack PXC');
         if (local) {
           const previous = page.viewportSize();
-          for (const width of [320,390,600,768,860,1024,1130,1280,1380,1440,1920]) {
+          for (const width of [320,390,600,768,860,930,1024,1130,1245,1280,1380,1440,1540,1920]) {
             await page.setViewportSize({width,height:900});
+            const fits = await menu.evaluate(el => {
+              const sample = el.cloneNode(true);
+              sample.style.cssText = 'position:fixed;visibility:hidden;width:auto;max-width:none';
+              el.after(sample);
+              const fits = el.offsetWidth >= sample.offsetWidth;
+              sample.remove();
+              return fits;
+            });
+            assert.ok(fits,gui+' profilo troncato a '+width);
             const clipped = await page.evaluate(() => [...document.querySelectorAll(
               'body, main, .view-tools, #station-filter-tools, #project-controls, #station-table .row, .commands button'
             )].filter(el=>el.scrollWidth>el.clientWidth+1).map(el=>el.id||el.className||el.tagName));
@@ -336,6 +351,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
           }
           await page.setViewportSize(previous);
         }
+        inventory.pxcProfile = station.profile = 'siemens';
         for (const choice of ['pxc','siemens','default']) {
           await menu.selectOption(choice);
           await page.waitForFunction(value=>document.querySelector('[data-profile=a]:enabled')?.value === value,choice);

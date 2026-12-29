@@ -15,6 +15,7 @@
   --red:light-dark(#a02629,#ffb6b6);
   --rose:light-dark(#fff1f1,#4b2429);
   --pad:20px;
+  --profile-width:232px;
   font:14px/1.42 "Segoe UI",system-ui,sans-serif;
   color:var(--ink);
   background:var(--bg);
@@ -372,7 +373,7 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 .row {
   display:grid;
   grid-template-columns:minmax(128px,1fr) minmax(136px,1.65fr) minmax(98px,.9fr)
-    minmax(166px,1.25fr) minmax(126px,1.18fr) minmax(100px,.95fr) clamp(430px,33cqw,524px);
+    minmax(var(--profile-width),1.25fr) minmax(126px,1.18fr) minmax(100px,.95fr) clamp(430px,33cqw,524px);
   align-items:center;
   gap:12px;
   padding:13px var(--pad);
@@ -614,18 +615,18 @@ dialog .actions { margin-top:22px }
 #project-selection input { flex:none; width:16px; height:16px; min-height:0; margin:0; accent-color:var(--hi) }
 #project-selection .sub { display:block }
 
-@container (1080px < width <= 1320px) {
+@container (1190px < width <= 1480px) {
   #station-table .row {
     grid-template-columns:minmax(126px,1fr) minmax(114px,1.55fr) minmax(95px,.95fr)
-      minmax(166px,1.28fr) minmax(123px,1.22fr) minmax(94px,.93fr) 248px;
+      minmax(var(--profile-width),1.28fr) minmax(123px,1.22fr) minmax(94px,.93fr) 248px;
     gap:9px
   }
   .commands { grid-template-columns:repeat(3,minmax(0,1fr)) }
 }
-@container (max-width:1080px) {
+@container (max-width:1190px) {
   #station-table .row {
     grid-template-columns:minmax(124px,1fr) minmax(100px,1.75fr) minmax(92px,.95fr)
-      minmax(166px,1.3fr) minmax(118px,1.25fr) minmax(85px,1fr);
+      minmax(var(--profile-width),1.3fr) minmax(118px,1.25fr) minmax(85px,1fr);
     gap:8px
   }
   .row:not(.taprow)>.commands { grid-column:1/-1 }
@@ -647,8 +648,8 @@ dialog .actions { margin-top:22px }
   .project select { width:clamp(180px,54cqw,340px) }
   .row, .bar, .view-tools, .titlebar, .key-line, .image-models, #catalog, footer { --pad:12px }
 }
-@container (max-width:800px) {
-  #station-table .row { grid-template-columns:repeat(3,minmax(0,1fr)) }
+@container (max-width:890px) {
+  #station-table .row { grid-template-columns:minmax(var(--profile-width),1fr) repeat(2,minmax(0,1fr)) }
   #station-table .head { display:none }
   #station-table .narrow { display:block; margin-bottom:3px }
 }
@@ -679,6 +680,7 @@ dialog .actions { margin-top:22px }
   .commands { grid-template-columns:repeat(2,minmax(0,1fr)) }
 }
 @media (pointer:coarse) {
+  :root { --profile-width:272px }
   :is(button,select,input) { min-height:44px }
   select,.key-field input,#folder-path,#station-filter,.connection-fields :is(input,select) { font-size:16px }
   #clear-filter { width:42px }
