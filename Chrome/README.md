@@ -6,15 +6,15 @@ L’estensione per Chrome cambia il testo nell’albero **Equipments** di Graphi
 |---|---|
 | Descrizione | Humidity evaluation |
 | Nome | HuEval |
-| Nome e descrizione | HuEval · Humidity evaluation |
+| Nome [Descrizione] | HuEval [Humidity evaluation] |
 
 Con l’interruttore spento, Equipments torna alla vista originale. Riaccendendolo ritrovi la modalità precedente. Le scelte si applicano subito alle schede già aperte con l’estensione e alle aperture successive sullo stesso profilo Chrome. Alla prima installazione è selezionata **Descrizione**.
 
-Quando manca `shortName`, la riga conserva il testo originale. Se più punti hanno lo stesso nome, passa il mouse sull’etichetta per leggere anche la descrizione oppure usa **Nome e descrizione**.
+Quando manca `shortName`, la riga conserva il testo originale. Se più punti hanno lo stesso nome, passa il mouse sull’etichetta per leggere anche la descrizione oppure usa **Nome [Descrizione]**. Se la descrizione manca o coincide con il nome, compare solo il nome.
 
 ## Installazione
 
-1. Scarica [FinLabels-1.0.0.zip](https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/chrome-v1.0.0/FinLabels-1.0.0.zip) ed estrailo in una cartella permanente. Dal sorgente puoi usare direttamente `Chrome/FinLabels`.
+1. Scarica [FinLabels-1.0.1.zip](https://github.com/Zer0one/ABT-Simulation-Manager/releases/download/chrome-v1.0.1/FinLabels-1.0.1.zip) ed estrailo in una cartella permanente. Dal sorgente puoi usare direttamente `Chrome/FinLabels`.
 2. Apri `chrome://extensions/` e attiva **Modalità sviluppatore**. Seleziona **Carica estensione non pacchettizzata** e indica la cartella contenente `manifest.json`. Mantieni accessibile quella cartella. Chrome 159 richiede che la modalità sviluppatore resti attiva per usare la copia locale.
 3. Apri Graphics Builder. Se avevi già una scheda aperta prima dell’installazione, salva il lavoro e ricaricala una volta.
 

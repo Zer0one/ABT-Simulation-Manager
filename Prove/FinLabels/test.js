@@ -140,6 +140,10 @@ function treeFixture() {
   };
 }
 
+test("Il popup mostra Nome [Descrizione] mantenendo la preferenza both", () => {
+  assert.match(source("popup.html"), /value="both"><span>Nome \[Descrizione\]<small>HuEval \[Humidity evaluation\]<\/small>/);
+});
+
 test("Etichette e tooltip reversibili, incluse righe caricate dopo la scelta", () => {
   const tree = treeFixture();
   const first = tree.add("Temp", "Room 1");
@@ -151,7 +155,10 @@ test("Etichette e tooltip reversibili, incluse righe caricate dopo la scelta", (
   assert.equal(first.title, "Temp · Room 1");
   assert.equal(second.title, "Temp · Room 2");
   tree.mode("both");
-  assert.equal(first.firstChild.data, "Temp · Room 1");
+  assert.equal(first.firstChild.data, "Temp [Room 1]");
+  assert.equal(first.title, "Temp [Room 1]");
+  assert.equal(second.firstChild.data, "Temp [Room 2]");
+  assert.equal(tree.add("Temp", "Room 3").firstChild.data, "Temp [Room 3]");
   tree.mode("both", false);
   assert.equal(first.firstChild, originalNode);
   assert.equal(first.firstChild.data, "Room 1");
@@ -168,4 +175,5 @@ test("Nome assente, vuoto o identico alla descrizione", () => {
   assert.equal(tree.add(undefined, "Config Points").firstChild.data, "Config Points");
   assert.equal(tree.add("  ", "Site").firstChild.data, "Site");
   assert.equal(tree.add("Unit", "Unit").firstChild.data, "Unit");
+  assert.equal(tree.add("Unit", "").firstChild.data, "Unit");
 });

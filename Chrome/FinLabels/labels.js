@@ -30,7 +30,9 @@
     const name = mode === "description" ? "" : tag(record, "shortName");
     if (!name && !old) return;
     const description = name ? tag(record, "navName") || original : original;
-    const combined = description && name !== description ? name + " · " + description : name;
+    const combined = description && name !== description
+      ? mode === "both" ? name + " [" + description + "]" : name + " · " + description
+      : name;
     const next = name ? (mode === "name" ? name : combined) : original;
 
     if (name) {
