@@ -450,9 +450,13 @@ function startNetworkSignature(network, device) {
   return [network?.mode, network?.deviceId, device?.name || network?.deviceName, device?.up, network?.issue, config];
 }
 
+// Solo i comandi di esecuzione possono essere accodati sull'ultimo stato noto.
+// Ripristino, archivi e modifiche di configurazione richiedono dati aggiornati.
+const queueableStationOps = new Set(['start', 'stop', 'restart', 'pause', 'resume']);
+
 // Le due GUI condividono la coda. Lasciare libere connessioni HTTP/1.1 per
 // l'inventario e la navigazione anche durante trasferimenti lunghi.
-function createStationOperations({ connection, project, ready, stationById, confirmationSignature,
+function createStationOperations({ connection, project, ready, canQueue, stationById, confirmationSignature,
   send, refresh, announce, failed, changed, vmStatus }) {
   const limit = 4;
   const jobs = new Map();
@@ -518,15 +522,16 @@ function createStationOperations({ connection, project, ready, stationById, conf
 
   function run(command, progress, completed) {
     const station = stationById(command.stationId);
-    if (!ready() || command.projectId !== project() || !station || blocked(station) ||
+    const immediate = ready();
+    if ((!immediate && !canQueue(command.op)) || command.projectId !== project() || !station || blocked(station) ||
         command.revision !== station.revision) return;
     const id = key(station.id);
     const job = { key: id, connection: connection(), id: station.id, op: command.op,
       signature: confirmationSignature(station, command.op), command, progress, completed, queued: true };
     errors.delete(id);
     jobs.set(id, job);
-    if (jobs.size <= limit) dispatch(job);
-    else announce(station.code + ' in attesa di un posto libero.');
+    if (immediate && jobs.size <= limit) dispatch(job);
+    else announce(station.code + (immediate ? ' in attesa di un posto libero.' : ' in attesa di verifica.'));
     version++;
     changed();
   }

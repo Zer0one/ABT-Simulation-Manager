@@ -22,6 +22,21 @@ string State(int i)=>Row(i).GetProperty("state").GetString()!;
 Request Cmd(int index,string op,string? mode=null)=>new(op,project.Id,project.Stations[index].Id,
     Revision:Row(index).GetProperty("revision").GetString(),Snapshot:project,Mode:mode);
 void Act(int index,string op,string? mode=null)=>Ok(helper.Execute(Cmd(index,op,mode)));
+Task<Answer> Contended(Request command){
+    using var requested=new ManualResetEventSlim();
+    lock(helper.TestGate){
+        var task=Task.Factory.StartNew(()=>{requested.Set();return helper.Execute(command);},
+            TaskCreationOptions.LongRunning);
+        Check(requested.Wait(2000),"Missing "+command.Op);
+        var blocked=Task.Factory.StartNew(()=>helper.Execute(new("status",project.Id,Snapshot:project),remote:true),
+            TaskCreationOptions.LongRunning).Result;
+        Check(blocked.Status==409 && JsonSerializer.SerializeToElement(blocked.Data).GetProperty("helperBusy").GetBoolean(),
+            "Unmarked status contention");
+        // Per Ferma superare anche il limite precedente di tre secondi.
+        Check(!task.Wait(command.Op=="start"?100:2800),command.Op+" rejected during inventory contention");
+        return task;
+    }
+}
 void Profile(int i,string mode,string current,bool editable){
     var row=Row(i);
     Check(row.GetProperty("profileMode").GetString()==mode && row.GetProperty("profile").GetString()==current &&
@@ -419,18 +434,7 @@ try {
     using(var entered=new ManualResetEventSlim())
     using(var release=new ManualResetEventSlim()){
         BridgeControl.BeforeQuery=()=>{entered.Set();Check(release.Wait(5000),"Bridge timeout");};
-        using var requested=new ManualResetEventSlim();
-        Task<Answer> task;
-        lock(helper.TestGate){
-            task=Task.Factory.StartNew(()=>{requested.Set();return helper.Execute(start);},
-                TaskCreationOptions.LongRunning);
-            Check(requested.Wait(2000),"Missing start");
-            var blocked=Task.Factory.StartNew(()=>helper.Execute(new("status",project.Id,Snapshot:project),remote:true),
-                TaskCreationOptions.LongRunning).Result;
-            Check(blocked.Status==409 && JsonSerializer.SerializeToElement(blocked.Data).GetProperty("helperBusy").GetBoolean(),
-                "Unmarked status contention");
-            Check(!task.Wait(100),"Start rejected during brief inventory contention");
-        }
+        var task=Contended(start);
         try{
             Check(entered.Wait(5000),"Pending startup");
             Pack("removeUnofficial",false);
@@ -450,7 +454,8 @@ try {
     helper=new Engine();
     Profile(0,"pxc","pxc",false);
     Check(State(0)=="paused" && PackBusy(),"Lost active reservation");
-    Act(0,"stop");
+    Ok(Contended(Cmd(0,"stop")).GetAwaiter().GetResult());
+    Check(State(0)=="stopped","Stop after inventory contention failed");
     Pack("setPxcProfile",true,"pxc");
     Profile(2,"default","pxc",true);
     Act(1,"start");

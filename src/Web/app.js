@@ -115,7 +115,10 @@
   const connected = () => mode === 'up' && authorized;
   const canAct = () => connected() && !busy;
   const canBrowse = () => catalogReady && authorized && !busy;
-  const canRun = op => projectOps.has(op) ? canBrowse() : canAct();
+  const waitingForStations = () => mode === 'waiting' && authorized && !busy && Boolean(lastCheck) &&
+    selected === data.projectId && selectable(currentProject());
+  const canQueue = op => queueableStationOps.has(op) && waitingForStations();
+  const canRun = op => projectOps.has(op) ? canBrowse() : canAct() || canQueue(op);
   const local = () => endpoint?.mode === 'local';
   const remote = () => endpoint?.mode === 'remote';
   const selectable = project => Boolean(project && (project.kind !== 'remote' || (local() && project.available === true)));
@@ -127,7 +130,7 @@
     b.type = 'button';
     b.dataset.op = op;
     b.dataset.blocked = String(!active);
-    b.disabled = !active || !canAct();
+    b.disabled = !active || !canRun(op);
     return b;
   }
 
@@ -155,7 +158,7 @@
     connection: () => endpoint?.connectionId,
     project: () => data.projectId,
     ready: () => canAct() && selectable(currentProject()),
-    stationById, confirmationSignature, send, refresh, announce, failed, vmStatus: createVmStatus(el, withTip),
+    canQueue, stationById, confirmationSignature, send, refresh, announce, failed, vmStatus: createVmStatus(el, withTip),
     changed() {
       renderStations();
       synchronizeControls();
@@ -255,7 +258,7 @@
           (item.dataset.op === 'clear-key' && keyState === 'saving');
       }
     });
-    if (dialog.open) get('confirm').disabled = !canAct() || confirmation?.command.stationIds?.length === 0;
+    if (dialog.open) get('confirm').disabled = !canRun(confirmation?.command.op) || confirmation?.command.stationIds?.length === 0;
     folderPath.readOnly = !canBrowse();
     networkControls();
     folderControls();
@@ -277,7 +280,8 @@
     const last = lastCheck ? 'Ultimo stato noto alle ' + lastCheck + '. ' : '';
     if (!isOnline) {
       updateBacnet();
-      const notice = catalogReady ? reason + ' Progetti disponibili sul PC della GUI. Comandi dell’Helper disabilitati.' :
+      const notice = waitingForStations() ? last + 'Puoi mettere in coda i comandi delle altre AS.' :
+        catalogReady ? reason + ' Progetti disponibili sul PC della GUI. Comandi dell’Helper disabilitati.' :
         reason + ' ' + last + 'Comandi disabilitati.';
       if (stale.textContent !== notice) stale.textContent = notice;
       if (newMode === 'down' || !authorized) {
@@ -316,7 +320,8 @@
 
   function schedule() {
     clearTimeout(timer);
-    if (authorized) timer = setTimeout(refresh, connected() && data.projectControl?.operation ? 900 : pollMs);
+    const fast = (mode === 'waiting' && jobs.active()) || (connected() && data.projectControl?.operation);
+    if (authorized) timer = setTimeout(refresh, fast ? 900 : pollMs);
   }
 
   function connectionResult(message = '', level = '') {
@@ -2046,7 +2051,7 @@
   }
 
   function stillValid() {
-    if (!confirmation || !canAct()) return false;
+    if (!confirmation || !canRun(confirmation.command.op)) return false;
     const { command, signature } = confirmation;
     if (projectControls.handles(command.op)) return projectControls.valid(command, signature);
     if (command.op === 'removeUnofficial')
@@ -2070,7 +2075,7 @@
   }
 
   function ask(command, target, title, description, confirmLabel, signature) {
-    if (dialog.open || !canAct()) return;
+    if (dialog.open || !canRun(command.op)) return;
     confirmation = { command, signature };
     get('confirm-title').textContent = title;
     get('confirm-target').textContent = remote() ? target + ' · Helper ' + endpoint.ip + ':' + endpoint.port : target;
@@ -2131,7 +2136,7 @@
   }
 
   function stationCommand(op, station) {
-    if (!station || jobs.blocked(station) || !selectable(currentProject()) || !canAct()) return;
+    if (!station || jobs.blocked(station) || !selectable(currentProject()) || !canRun(op)) return;
     if (station.state === 'fault' && op !== 'stop') return;
     if (station.recovery && ['start', 'reset', 'export', 'import'].includes(op)) return;
     const command = { op, projectId: data.projectId, stationId: station.id, revision: station.revision };

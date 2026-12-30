@@ -86,6 +86,21 @@ void During(Request command,string step,Action inspect,bool fail=false){
     }
 }
 
+Task<Answer> Contended(Request command){
+    using var requested=new ManualResetEventSlim();
+    lock(manager.TestGate){
+        var task=Task.Factory.StartNew(()=>{requested.Set();return manager.AcceptRemote(command);},
+            TaskCreationOptions.LongRunning);
+        Check(requested.Wait(2000),"Missing "+command.Op);
+        var blocked=Task.Factory.StartNew(()=>manager.Accept(status),TaskCreationOptions.LongRunning).Result;
+        Check(blocked.Status==409 && JsonSerializer.SerializeToElement(blocked.Data).GetProperty("helperBusy").GetBoolean(),
+            "Unmarked status contention");
+        // Per Riavvia superare anche il limite precedente di tre secondi.
+        Check(!task.Wait(command.Op=="start"?100:2800),command.Op+" rejected during inventory contention");
+        return task;
+    }
+}
+
 During(importPxc,"pack-PXC",()=>{
     Check(!manager.Accept(Cmd(Rows(),0,"start")).Ok,"PXC started during import");
     Check(!manager.Accept(new("helperFolder")).Ok&&manager.Running()==null,"Unsafe storage move or shutdown");
@@ -109,23 +124,13 @@ During(first,"disk",()=>{
     Check(manager.AcceptRemote(first).Status==409,"Duplicate start");
     Check(manager.Accept(new("helperFolder")).Status==409&&manager.Running()==null,"Unsafe settings or shutdown");
     Check(!manager.Accept(second with{Op="pin",Number=1}).Ok,"Pending TAP could be pinned");
-    // L'inventario segnala la contesa, il secondo Avvia resta in attesa.
-    using var requested=new ManualResetEventSlim();
-    Task<Answer> launch;
-    lock(manager.TestGate){
-        launch=Task.Factory.StartNew(()=>{requested.Set();return manager.AcceptRemote(second);},
-            TaskCreationOptions.LongRunning);
-        Check(requested.Wait(2000),"Missing second start");
-        var blocked=Task.Factory.StartNew(()=>manager.Accept(status),TaskCreationOptions.LongRunning).Result;
-        Check(blocked.Status==409 && JsonSerializer.SerializeToElement(blocked.Data).GetProperty("helperBusy").GetBoolean(),
-            "Unmarked status contention");
-        Check(!launch.Wait(100),"Second start rejected during brief inventory contention");
-    }
-    Success(launch.GetAwaiter().GetResult());
+    Success(Contended(second).GetAwaiter().GetResult());
     rows=Rows();
     Check(Tap(rows[1])==2&&Text(rows[1],"state")=="running","Concurrent start failed");
 });
 Check(Tap(Rows()[0])==1&&Tap(Rows()[1])==2,"Lost reservation");
+Success(await Contended(Cmd(Rows(),1,"restart")));
+Check(Text(Rows()[1],"state")=="running","Restart after inventory contention failed");
 During(importPack,"pack-PXG3",()=>{
     Success(manager.Accept(Cmd(Rows(),0,"pause")));
     Success(manager.Accept(Cmd(Rows(),0,"resume")));

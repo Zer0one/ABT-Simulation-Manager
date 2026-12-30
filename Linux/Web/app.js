@@ -100,7 +100,10 @@
   const connected = () => mode === 'up' && authorized;
   const canAct = () => connected() && !busy;
   const canBrowse = () => catalogReady && authorized && !busy;
-  const canRun = op => op === 'project' ? canBrowse() : canAct() && !(op === 'start' && qemuBusy());
+  const waitingForStations = () => mode === 'waiting' && authorized && !busy && Boolean(lastCheck) &&
+    selected === data.projectId && selectable(currentProject());
+  const canQueue = op => queueableStationOps.has(op) && waitingForStations();
+  const canRun = op => op === 'project' ? canBrowse() : (canAct() || canQueue(op)) && !(op === 'start' && qemuBusy());
   const local = () => endpoint?.mode === 'local';
   const remote = () => endpoint?.mode === 'remote';
   const selectable = project => Boolean(project && (project.kind !== 'remote' || (local() && project.available === true)));
@@ -140,7 +143,7 @@
     connection: () => endpoint?.connectionId,
     project: () => data.projectId,
     ready: () => canAct() && selectable(currentProject()),
-    stationById, confirmationSignature, send, refresh, announce, failed, vmStatus: createVmStatus(el, withTip),
+    canQueue, stationById, confirmationSignature, send, refresh, announce, failed, vmStatus: createVmStatus(el, withTip),
     changed() {
       renderStations();
       synchronizeControls();
@@ -234,7 +237,7 @@
     get('clear-key').disabled = readOnly || !(data.image?.configured || data.image?.issue);
     qemuControls();
     if (tuningDialog.open && !validTuningDraft()) tuningDialog.close('stale');
-    if (dialog.open) get('confirm').disabled = !canAct() || confirmation?.command.stationIds?.length === 0;
+    if (dialog.open) get('confirm').disabled = !canRun(confirmation?.command.op) || confirmation?.command.stationIds?.length === 0;
     networkControls();
   }
 
@@ -254,7 +257,8 @@
     const last = lastCheck ? 'Ultimo stato noto alle ' + lastCheck + '. ' : '';
     if (!isOnline) {
       updateBacnet();
-      const notice = catalogReady ? reason + ' Progetti disponibili sul PC della GUI. Comandi dell’Helper disabilitati.' :
+      const notice = waitingForStations() ? last + 'Puoi mettere in coda i comandi delle altre AS.' :
+        catalogReady ? reason + ' Progetti disponibili sul PC della GUI. Comandi dell’Helper disabilitati.' :
         reason + ' ' + last + 'Comandi disabilitati.';
       if (stale.textContent !== notice) stale.textContent = notice;
       if (newMode === 'down' || !authorized) {
@@ -292,7 +296,8 @@
 
   function schedule() {
     clearTimeout(timer);
-    if (authorized) timer = setTimeout(refresh, connected() && data.projectControl?.operation ? 900 : pollMs);
+    const fast = (mode === 'waiting' && jobs.active()) || (connected() && data.projectControl?.operation);
+    if (authorized) timer = setTimeout(refresh, fast ? 900 : pollMs);
   }
 
   function connectionResult(message = '', level = '') {
@@ -2070,7 +2075,7 @@
   }
 
   function stillValid() {
-    if (!confirmation || !canAct()) return false;
+    if (!confirmation || !canRun(confirmation.command.op)) return false;
     const { command, signature } = confirmation;
     if (projectControls.handles(command.op)) return projectControls.valid(command, signature);
     if (command.op === 'removeUnofficial')
@@ -2097,7 +2102,7 @@
   }
 
   function ask(command, target, title, description, confirmLabel, signature, imported = false) {
-    if (dialog.open || !canAct()) return;
+    if (dialog.open || !canRun(command.op)) return;
     confirmation = { command, signature, imported };
     get('confirm-title').textContent = title;
     get('confirm-target').textContent = remote() ? target + ' · Helper ' + endpoint.ip + ':' + endpoint.port : target;

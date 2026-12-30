@@ -28,17 +28,26 @@ async function checkBurst({page, get, op, ready, hold, sent, inventory, endpoint
     }
   };
   inventory.projects.push({...inventory.projects[0],id:'other',name:'Altro progetto'});
-  const queue = async () => {
+  const open = async (running = '', paused = '') => {
     inventory.projectId = 'p';
     inventory.pxcProfile = 'siemens';
     inventory.stations = ids.map((id,i) => ({...station, id, code:'AS-0' + i, model:'PXC7.E400L',
       mac:'02:BB:01:02:03:0' + i, ip:'192.0.2.' + (10 + i), instance:71000 + i,
       revision:id + '-1', profile:'siemens', profileMode:'default'}));
     inventory.taps = ids.map((id,i) => ({number:i+1,name:'ABTSimTAP0' + (i+1),revision:'tap-' + id,status:'free'}));
+    for (const id of running + paused) {
+      const i = ids.indexOf(id);
+      const state = paused.includes(id) ? 'paused' : 'running';
+      Object.assign(inventory.stations[i],{state,canStart:false,tap:i+1});
+      Object.assign(inventory.taps[i],{status:state === 'paused' ? 'paused' : 'used',owner:inventory.stations[i].code});
+    }
     Object.assign(network,structuredClone(initialNetwork));
     sent.length = 0;
     await page.goto('https://gui.invalid/?burst=' + mock.reads + '#synthetic');
     await ready();
+  };
+  const queue = async () => {
+    await open();
     const release = Object.fromEntries(ids.slice(0,4).map(id => [id,hold(id)]));
     for (const id of ids) await op('start',id).click();
     for (const id of ids.slice(4)) assert.equal(await state(id).innerText(),'In attesa…');
@@ -54,6 +63,55 @@ async function checkBurst({page, get, op, ready, hold, sent, inventory, endpoint
       assert.equal(cmd.revision,cmd.stationId + '-1');
     }
   };
+
+  // Una contesa prima di qualsiasi invio non deve bloccare i comandi sulle
+  // altre AS. Si può confermare Ferma e Riavvia anche con la lettura sospesa.
+  for (const disconnected of [false,true]) {
+    await open('bcde','f');
+    const diskOps = ['reset','import','export'];
+    for (const action of diskOps) assert.ok(await op(action).isEnabled());
+    const busy = hold('status');
+    const mark = mock.reads;
+    await get('#asm-helper').click();
+    await get('#refresh').click();
+    await wait(() => mock.reads > mark,'Aggiornamento manuale');
+    await get('#asm-helper').click();
+    busy('helper');
+    const resume = hold('status');
+    await get('#helper-status').filter({hasText:'Helper occupato'}).waitFor();
+    for (const action of diskOps) assert.ok(await op(action).isDisabled());
+    const commands = {c:'stop',d:'restart',a:'start',b:'pause',e:'stop',f:'resume'};
+    for (const [id,action] of Object.entries(commands)) {
+      const button = op(action,id);
+      assert.ok(await button.isEnabled(),action + ' disabilitato durante la contesa');
+      await button.click();
+      if (action === 'stop' || action === 'restart') {
+        await get('#confirm').waitFor();
+        assert.equal(await get('#confirm').innerText(),action === 'stop' ? 'Ferma' : 'Riavvia');
+        await get('#confirm').click();
+      }
+      await state(id).filter({hasText:'In attesa…'}).waitFor();
+      assert.ok(await button.isDisabled());
+    }
+    await wait(() => mock.reads > mark + 1,'Lettura di verifica');
+    assert.deepEqual(requests(),[]);
+    inventory.stations[4].revision = 'e-2';
+    resume(disconnected ? 'offline' : undefined);
+    if (disconnected) {
+      await get('#asm-helper[data-mode="down"]').waitFor();
+      await get('#asm-helper').click();
+      await get('#refresh').click();
+    }
+    await ready();
+    assert.deepEqual(sent.map(({cmd}) => cmd.stationId + ':' + cmd.op).sort(),
+      disconnected ? [] : ['a:start','b:pause','c:stop','d:restart','f:resume']);
+    if (!disconnected) {
+      assert.equal(await state('b').innerText(),'In pausa');
+      assert.equal(await state('c').innerText(),'Ferma');
+      assert.equal(await state('e').innerText(),'In esecuzione');
+      assert.equal(await state('f').innerText(),'In esecuzione');
+    }
+  }
 
   // La lettura avviata dopo A si sovrappone alla fine di B, C e D. La prima
   // risposta è di contesa, la seconda porta le TAP aggiornate. Nessun comando
@@ -317,11 +375,13 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       const error = await pending.get(cmd.stationId);
       if (error) return route.fulfill({status:409,json:{ok:false,error}});
     }
-    if (burstTests && cmd.op === 'start') {
+    if (burstTests && ['start','stop','pause','restart','resume'].includes(cmd.op)) {
       const i = inventory.stations.findIndex(s => s.id === cmd.stationId);
       const vm = inventory.stations[i], tap = inventory.taps[i];
-      Object.assign(vm,{state:'running',canStart:false,tap:tap.number,revision:vm.id + '-run'});
-      Object.assign(tap,{status:'used',owner:vm.code,revision:'used-' + vm.id});
+      const stop = cmd.op === 'stop', pause = cmd.op === 'pause';
+      Object.assign(vm,{state:stop ? 'stopped' : pause ? 'paused' : 'running', canStart:stop,
+        tap:stop ? null : tap.number, revision:vm.id + '-' + cmd.op});
+      Object.assign(tap,{status:stop ? 'free' : pause ? 'paused' : 'used',owner:stop ? null : vm.code,revision:vm.revision});
       if (linux) network.revision += vm.id;
       if (cmd.stationId === mock.loseReply) return route.abort('failed');
     }

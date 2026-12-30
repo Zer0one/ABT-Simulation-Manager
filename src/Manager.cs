@@ -95,8 +95,9 @@ internal sealed partial class Manager:IDisposable
         Interlocked.Exchange(ref lastPing,Environment.TickCount64);
         bool entered=false;
         try{
-            // Una sola richiesta di Avvia può attendere l'inventario già in corso.
-            Monitor.TryEnter(gate,input.Op=="start"?3000:500,ref entered);
+            // Attendere la fine della contesa senza reinviare il comando della VM.
+            int waitMs=input.Op is "start" or "stop" or "restart" or "pause" or "resume"?10000:500;
+            Monitor.TryEnter(gate,waitMs,ref entered);
             if(!entered)return new(false,input.Op=="status"?new {helperBusy=true}:null,
                 "Helper occupato. Riprovare dopo l’aggiornamento.",409);
             Local.Require(!disposed,"Helper in chiusura.");
