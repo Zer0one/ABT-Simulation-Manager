@@ -11,6 +11,7 @@ internal sealed record ExtraProfile(string Model, string BaseDisk, string Kernel
     string BaseHash, string KernelHash)
 {
     internal string Clock => Path.Combine(Path.GetDirectoryName(BaseDisk)!, UnofficialPack.ClockName);
+    internal bool HasFinModule { get; init; }
 }
 
 // Profilo definito nel Manager. Il file non può fornire argomenti, percorsi
@@ -31,6 +32,10 @@ internal static partial class UnofficialPack
     const string Invalid = "Unofficial Pack non valido, incompleto o incompatibile con questa versione.";
     static readonly string[] PackageFiles = [Index, Image, ClockName, Disk];
     static readonly string[] PrivateFiles = [.. PackageFiles, Blank];
+    // Il pack 1.1 estende il formato del 1.0. Base, kernel e identità dei dischi
+    // restano invariati. Il modulo opzionale ha dimensione e impronta prefissate.
+    static readonly string[] FinPackageFiles = [Index, FinCatalog.FileName, Image, ClockName, Disk];
+    static readonly string[] FinPrivateFiles = [.. FinPackageFiles, Blank];
     static readonly object Gate = new();
     static readonly JsonSerializerOptions Json = new() {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 2,
@@ -97,17 +102,23 @@ internal static partial class UnofficialPack
         } catch (JsonException) { throw new OperatorError(Invalid); }
     }
 
-    static long[] Stamp(string dir)
+    static long[] Stamp(string dir) => Stamp(dir, out _);
+
+    static long[] Stamp(string dir, out bool withFin)
     {
         Folder(dir);
-        Check(Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName)
-            .ToHashSet(StringComparer.Ordinal).SetEquals(PrivateFiles));
-        return PrivateFiles.Select(name => {
+        var names = Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName)
+            .ToHashSet(StringComparer.Ordinal);
+        withFin = names.Contains(FinCatalog.FileName);
+        var files = withFin ? FinPrivateFiles : PrivateFiles;
+        Check(names.SetEquals(files));
+        return files.Select(name => {
             var file = new FileInfo(Path.Combine(dir, name));
             Regular(file.FullName);
             Check(name switch {
                 Disk => file.Length == DiskLength, Image => file.Length == KernelLength,
                 ClockName => file.Length == ClockLength,
+                FinCatalog.FileName => file.Length == FinCatalog.ModuleLength,
                 Blank => file.Length == MiB, _ => file.Length is > 0 and <= 4096
             });
             return file.LastWriteTimeUtc.Ticks;
@@ -116,13 +127,17 @@ internal static partial class UnofficialPack
 
     static Snapshot Inspect(string dir, bool verify)
     {
-        var times = Stamp(dir);
+        var times = Stamp(dir, out bool withFin);
         using var index = File.OpenRead(Path.Combine(dir, Index));
         var m = ReadIndex(index, index.Length);
         var p = new ExtraProfile(Model, Path.Combine(dir, Disk), Path.Combine(dir, Image),
-            Path.Combine(dir, Blank), m.BaseHash, m.KernelHash);
+            Path.Combine(dir, Blank), m.BaseHash, m.KernelHash) { HasFinModule = withFin };
         Check(File.ReadAllBytes(p.Eeprom).AsSpan().IndexOfAnyExcept((byte)0) < 0);
         if (verify) {
+            if (withFin) {
+                using var module = File.OpenRead(Path.Combine(dir, FinCatalog.FileName));
+                Transfer(module, Stream.Null, FinCatalog.ModuleLength, FinCatalog.ModuleDigest);
+            }
             using var disk = File.OpenRead(p.BaseDisk);
             using var kernel = File.OpenRead(p.Kernel);
             using var clock = File.OpenRead(p.Clock);
@@ -162,7 +177,7 @@ internal static partial class UnofficialPack
     // directory centrale prima di farla allocare a ZipArchive.
     static int CheckContainer(FileStream file, int? count = null)
     {
-        Check(file.Length is >= 22 and <= DiskLength + KernelLength + ClockLength + 2 * MiB);
+        Check(file.Length >= 22);
         Span<byte> end = stackalloc byte[22];
         file.Position = file.Length - end.Length;
         file.ReadExactly(end);
@@ -172,7 +187,10 @@ internal static partial class UnofficialPack
         Check(BinaryPrimitives.ReadUInt32LittleEndian(end) == 0x06054b50 &&
             BinaryPrimitives.ReadUInt32LittleEndian(end[4..]) == 0 &&
             BinaryPrimitives.ReadUInt16LittleEndian(end[8..]) == entries &&
-            (entries == PackageFiles.Length || entries == 2) && (count == null || entries == count) &&
+            (entries == PackageFiles.Length || entries == FinPackageFiles.Length || entries == 2) &&
+            (count == null || entries == count) &&
+            file.Length <= DiskLength + KernelLength + ClockLength + 2 * MiB +
+                (entries == FinPackageFiles.Length ? FinCatalog.ModuleLength : 0) &&
             size <= 4096 && offset + size == file.Length - end.Length &&
             BinaryPrimitives.ReadUInt16LittleEndian(end[20..]) == 0);
         file.Position = 0;
@@ -182,26 +200,39 @@ internal static partial class UnofficialPack
     static (long Length, string Digest) Payload(string name, Manifest m) => name switch {
         Image => (KernelLength, m.KernelHash),
         ClockName => (ClockLength, ClockDigest),
+        FinCatalog.FileName => (FinCatalog.ModuleLength, FinCatalog.ModuleDigest),
         Disk => (DiskLength, m.BaseHash),
         _ => throw new OperatorError(Invalid)
     };
 
-    static void Extract(FileStream input, string dir)
+    static string[] PxgFiles(int count)
     {
-        CheckContainer(input, PackageFiles.Length);
-        using var zip = new ZipArchive(input, ZipArchiveMode.Read);
-        var expected = new HashSet<string>(PackageFiles, StringComparer.Ordinal);
+        Check(count == PackageFiles.Length || count == FinPackageFiles.Length);
+        return count == FinPackageFiles.Length ? FinPackageFiles : PackageFiles;
+    }
+
+    static void CheckPxgEntries(ZipArchive zip, string[] files)
+    {
+        var expected = new HashSet<string>(files, StringComparer.Ordinal);
         Check(zip.Entries.Count == expected.Count);
         foreach (var e in zip.Entries) {
             int kind = (e.ExternalAttributes >> 28) & 15;
             Check((kind is 0 or 8) &&
                 (e.ExternalAttributes & (int)(FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0 &&
                 expected.Remove(e.FullName));
+            if (e.FullName == FinCatalog.FileName) Check(e.Length == FinCatalog.ModuleLength);
         }
+    }
+
+    static void Extract(FileStream input, string dir, string[] files)
+    {
+        CheckContainer(input, files.Length);
+        using var zip = new ZipArchive(input, ZipArchiveMode.Read);
+        CheckPxgEntries(zip, files);
         var index = zip.GetEntry(Index)!;
         Manifest m;
         using (var stream = index.Open()) m = ReadIndex(stream, index.Length);
-        foreach (var name in PackageFiles.Skip(1)) {
+        foreach (var name in files.Skip(1)) {
             var e = zip.GetEntry(name)!;
             var (length, digest) = Payload(name, m);
             Check(e.Length == length);
@@ -292,29 +323,30 @@ internal static partial class UnofficialPack
     static void Discard(string dir)
     {
         Folder(dir);
-        foreach (var name in PrivateFiles) {
+        foreach (var name in FinPrivateFiles) {
             string path = Path.Combine(dir, name);
             if (File.Exists(path)) { Regular(path); File.Delete(path); }
         }
         Directory.Delete(dir);
     }
 
-    static void Install(string dest, Action<string> write, bool replace = false)
+    static void Install(string dest, Action<string> write, bool withFin, bool replace = false)
     {
         Local.Require(replace || !Path.Exists(dest), "Unofficial Pack già presente.");
         var parent = Path.GetDirectoryName(dest)!;
         Directory.CreateDirectory(parent);
         Folder(parent);
-        Local.Require(new DriveInfo(parent).AvailableFreeSpace >= DiskLength + KernelLength + ClockLength + 2 * MiB,
+        Local.Require(new DriveInfo(parent).AvailableFreeSpace >= DiskLength + KernelLength + ClockLength + 2 * MiB +
+            (withFin ? FinCatalog.ModuleLength : 0),
             "Spazio insufficiente per installare l’Unofficial Pack nella cartella dati dell’Helper.");
         var stage = Path.Combine(parent, ".unofficial-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         try {
             Folder(stage);
             write(stage);
-            Inspect(stage, verify: false);
+            Check(Inspect(stage, verify: false).Value.HasFinModule == withFin);
             lock (Gate) {
-                Publish(stage, dest, replace, PrivateFiles);
+                Publish(stage, dest, replace, FinPrivateFiles);
                 cache = null;
             }
         } finally {
@@ -328,7 +360,8 @@ internal static partial class UnofficialPack
         Regular(archive);
         try {
             using var stream = File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
-            Install(Root, stage => Extract(stream, stage), replace: true);
+            var files = PxgFiles(CheckContainer(stream));
+            Install(Root, stage => Extract(stream, stage, files), files.Length == FinPackageFiles.Length, replace: true);
         } catch (Exception e) when (e is InvalidDataException or EndOfStreamException) {
             throw new OperatorError(Invalid);
         }
@@ -347,7 +380,8 @@ internal static partial class UnofficialPack
                 created = true;
                 using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true)) {
                     using (var index = zip.CreateEntry(Index).Open()) JsonSerializer.Serialize(index, m, Json);
-                    foreach (var name in PackageFiles.Skip(1)) {
+                    var files = p.HasFinModule ? FinPackageFiles : PackageFiles;
+                    foreach (var name in files.Skip(1)) {
                         var (length, digest) = Payload(name, m);
                         using var data = File.OpenRead(Path.Combine(Path.GetDirectoryName(p.BaseDisk)!, name));
                         using var entry = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
@@ -371,7 +405,7 @@ internal static partial class UnofficialPack
             Local.Require(Directory.Exists(dir), "Unofficial Pack assente.");
             Folder(dir);
             foreach (var file in Directory.EnumerateFileSystemEntries(dir)) {
-                Check(PrivateFiles.Contains(Path.GetFileName(file), StringComparer.Ordinal));
+                Check(FinPrivateFiles.Contains(Path.GetFileName(file), StringComparer.Ordinal));
                 Regular(file);
             }
             string removed = dir + ".removed-" + Guid.NewGuid().ToString("N");
@@ -385,12 +419,17 @@ internal static partial class UnofficialPack
     {
         var original = Inspect(source, verify: false);
         Install(destination, dir => {
-            foreach (var name in PrivateFiles) File.Copy(Path.Combine(source, name), Path.Combine(dir, name));
+            var files = original.Value.HasFinModule ? FinPrivateFiles : PrivateFiles;
+            foreach (var name in files) File.Copy(Path.Combine(source, name), Path.Combine(dir, name));
             var copy = Inspect(dir, verify: true);
             Check(copy.Value.BaseHash == original.Value.BaseHash && original.Times.SequenceEqual(Stamp(source)));
-        });
+        }, original.Value.HasFinModule);
     }
 
-    internal static bool SameDeployment(string source, string destination) =>
-        Inspect(source, verify: true).Value.BaseHash == Inspect(destination, verify: true).Value.BaseHash;
+    internal static bool SameDeployment(string source, string destination)
+    {
+        var left = Inspect(source, verify: true).Value;
+        var right = Inspect(destination, verify: true).Value;
+        return left.BaseHash == right.BaseHash && left.HasFinModule == right.HasFinModule;
+    }
 }

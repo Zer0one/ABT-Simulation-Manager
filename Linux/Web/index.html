@@ -362,10 +362,14 @@
               aria-describedby="tuning-note" autocomplete="off" disabled> Cache TCG da 256 MiB</label>
             <label class="access-check"><input type="checkbox" id="pxg3-affinity" data-tuning="pxg3Affinity"
               aria-describedby="tuning-note" autocomplete="off" disabled> Affinità CPU fissa</label>
+            <label class="access-check"><input type="checkbox" id="pxg3-fin-cache" data-tuning="pxg3FinCache"
+              aria-describedby="tuning-note" autocomplete="off" disabled> Cache componenti FIN</label>
           </div>
           <p class="sub" id="tuning-note"><span class="warn" id="pxg3-affinity-note" hidden>Per impostare l’affinità dei PXG3 aggiorna l’Helper alla versione 0.1.28 o successiva. </span>
-            Ogni opzione è indipendente. Senza spunte QEMU usa la cache predefinita e lascia libera l’affinità.
+            <span class="warn" id="pxg3-fin-note" hidden>Per attivare la cache FIN importa l’Unofficial Pack PXG3 con il modulo FIN. </span>
+            Ogni opzione è indipendente. Senza spunte QEMU usa la cache TCG predefinita e lascia libera l’affinità.
             L’affinità fissa assegna il thread di emulazione di ogni PXC a una CPU dell’host e i due thread di ogni PXG3 a due CPU distinte.
+            La cache FIN riutilizza il catalogo dei componenti quando riapri il Graphics Builder nella stessa sessione.
             Le modifiche si applicano ai nuovi avvii. Per le VM già attive usa <strong>Ferma</strong> e poi <strong>Avvia</strong>.</p>
         </section>
         <h2 class="qemu-heading">Versioni disponibili</h2>
@@ -380,13 +384,15 @@
   <input type="file" id="station-file" accept=".abtsim" hidden>
   <dialog id="station-tuning" aria-labelledby="station-tuning-title station-tuning-target" aria-describedby="station-tuning-note">
     <form method="dialog">
-      <h2 id="station-tuning-title">Ottimizzazioni QEMU</h2>
+      <h2 id="station-tuning-title">Ottimizzazioni</h2>
       <p class="target" id="station-tuning-target"></p>
       <div class="tuning-pair">
         <label>Cache TCG da 256 MiB<select id="station-cache" autofocus></select></label>
         <label>Affinità CPU fissa<select id="station-affinity"></select></label>
+        <label hidden>Cache componenti FIN<select id="station-fin-cache"></select></label>
       </div>
-      <p class="sub" id="station-tuning-note">«Predefinita» segue la scelta della famiglia in QEMU.
+      <p class="sub" id="station-tuning-note"><span class="warn" id="station-fin-note" hidden>Per attivare la cache FIN importa l’Unofficial Pack PXG3 con il modulo FIN. </span>
+        «Predefinita» segue la scelta della famiglia sull’Helper.
         Le modifiche si applicano al prossimo avvio della VM. Per una VM già attiva usa Ferma e poi Avvia.</p>
       <p class="warn" id="station-tuning-current" aria-live="polite" hidden></p>
       <div class="actions">

@@ -24,7 +24,7 @@ internal static partial class UnofficialPack
         if (Directory.Exists(PxcPack.Root))
             result.Add(new("PXC", "1.0", PxcPack.Models, pxcBusy, PxcPack.Valid()));
         if (Installed)
-            result.Add(new("PXG3", "1.0", [Model], pxgBusy, Models().Length != 0));
+            result.Add(new("PXG3", FinCatalog.Available ? "1.1" : "1.0", [Model], pxgBusy, Models().Length != 0));
         return result.ToArray();
     }
 
@@ -38,6 +38,7 @@ internal static partial class UnofficialPack
             using var input = File.OpenRead(file);
             int count = CheckContainer(input);
             using var zip = new ZipArchive(input, ZipArchiveMode.Read);
+            if (count != 2) CheckPxgEntries(zip, PxgFiles(count));
             var entry = zip.GetEntry(Index) ?? throw new OperatorError(Invalid);
             using var s = entry.Open();
             if (count == 2) {

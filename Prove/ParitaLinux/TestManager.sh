@@ -168,7 +168,8 @@ def tune(option,value):
  post('qemuTune',mode=option,number=value,revision=previous['revision'])
  current=inv()['qemu']['tuning']
  assert current[option]==bool(value) and current['revision']!=previous['revision']
-assert not any(q['tuning'][k] for k in ('pxcCache','pxcAffinity','pxg3Cache','pxg3Affinity'))
+assert not any(q['tuning'][k] for k in ('pxcCache','pxcAffinity','pxg3Cache','pxg3Affinity','pxg3FinCache','finCacheAvailable'))
+post('qemuTune',mode='pxg3FinCache',number=1,revision=q['tuning']['revision'],ok=False)
 tune('pxg3Affinity',1)
 assert not inv()['qemu']['tuning']['pxcAffinity']
 tune('pxcCache',1)
@@ -188,6 +189,8 @@ assert image['available'] and not image.get('canExport'),image.get('issue')
 post('keySet',imageId=image['id'],revision=image['revision'],value=key)
 assert inv()['image']['configured']
 assert len(inv()['taps'])==0
+assert row()['tuning'].get('finCache') is None
+action('setStationTuning',mode='default,default,on',ok=False)
 # Teniamo in attesa il primo avvio lasciando il socket in ascolto senza worker.
 first,second=command('start'),command('start',1)
 pending=begin(lambda:post(**first))

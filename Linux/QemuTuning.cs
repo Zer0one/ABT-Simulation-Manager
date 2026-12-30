@@ -2,13 +2,18 @@ namespace AbtSim;
 
 internal sealed partial class Engine
 {
-    sealed record Tuning(bool PxcCache=false, bool PxcAffinity=false, bool Pxg3Cache=false, bool Pxg3Affinity=false);
+    sealed record Tuning(bool PxcCache=false, bool PxcAffinity=false, bool Pxg3Cache=false, bool Pxg3Affinity=false,
+        bool Pxg3FinCache=false);
     static string TuningFile => Path.Combine(Local.Root,"qemu-tuning.json");
     Tuning tuning=new();
     string tuningRevision=NewRevision();
 
     void LoadTuning() => tuning=PrivateSettings.Load<Tuning>(TuningFile) ?? new();
-    object TuningInfo() => new {tuning.PxcCache,tuning.PxcAffinity,tuning.Pxg3Cache,tuning.Pxg3Affinity,revision=tuningRevision};
+    object TuningInfo() => new {tuning.PxcCache,tuning.PxcAffinity,tuning.Pxg3Cache,tuning.Pxg3Affinity,
+        tuning.Pxg3FinCache,finCacheAvailable=FinCatalog.Available,revision=tuningRevision};
+
+    void RequireFinCache() => Local.Require(packWrite!="PXG3" && FinCatalog.Available,
+        "Per attivare la cache FIN importa l’Unofficial Pack PXG3 con il modulo FIN.");
 
     object TuneQemu(Request req)
     {
@@ -16,11 +21,13 @@ internal sealed partial class Engine
         Local.Require(req.Revision==tuningRevision,"Ottimizzazioni QEMU cambiate. Aggiorna la vista.");
         Local.Require(req.Number is 0 or 1,"Selezione non valida.");
         bool value=req.Number==1;
+        if(req.Mode=="pxg3FinCache" && value)RequireFinCache();
         var next=req.Mode switch {
             "pxcCache" => tuning with {PxcCache=value},
             "pxcAffinity" => tuning with {PxcAffinity=value},
             "pxg3Cache" => tuning with {Pxg3Cache=value},
             "pxg3Affinity" => tuning with {Pxg3Affinity=value},
+            "pxg3FinCache" => tuning with {Pxg3FinCache=value},
             _ => throw new OperatorError("Ottimizzazione QEMU non disponibile.")
         };
         if(next!=tuning){
@@ -31,8 +38,8 @@ internal sealed partial class Engine
         return new {tuning=TuningInfo()};
     }
 
-    (bool Cache,bool Affinity) FamilyTuning(bool extra) =>
-        extra ? (tuning.Pxg3Cache,tuning.Pxg3Affinity) : (tuning.PxcCache,tuning.PxcAffinity);
+    (bool Cache,bool Affinity,bool FinCache) FamilyTuning(bool extra) =>
+        extra ? (tuning.Pxg3Cache,tuning.Pxg3Affinity,tuning.Pxg3FinCache) : (tuning.PxcCache,tuning.PxcAffinity,false);
 
     static string Choice(bool? value) => value switch {true=>"on", false=>"off", null=>"default"};
 
@@ -41,14 +48,18 @@ internal sealed partial class Engine
         _=>throw new OperatorError("Ottimizzazione della AS non valida.")
     };
 
-    object StationTuning(Slot? slot,bool extra)
+    object StationTuning(Slot? slot,bool extra,bool hasFinModule)
     {
         var defaults=FamilyTuning(extra);
         return new {
             cache=Choice(slot?.CacheOverride),affinity=Choice(slot?.AffinityOverride),
             defaultCache=defaults.Cache,defaultAffinity=defaults.Affinity,
             runningCache=slot?.Lease?.Cache256,
-            runningAffinity=slot?.Lease is { } lease ? lease.CpuSlot.HasValue : (bool?)null
+            runningAffinity=slot?.Lease is { } lease ? lease.CpuSlot.HasValue : (bool?)null,
+            finCache=extra?Choice(slot?.FinCacheOverride):null,
+            defaultFinCache=extra?defaults.FinCache:(bool?)null,
+            runningFinCache=extra?slot?.Lease?.FinCache:null,
+            finCacheAvailable=extra?hasFinModule:(bool?)null
         };
     }
 
@@ -58,17 +69,23 @@ internal sealed partial class Engine
         (slot?.Firmware==null || string.Equals(slot.Model,station.Model,StringComparison.OrdinalIgnoreCase)) &&
         !qemuBusy && !ChangingPack(project.StationKey(station,slots.ContainsKey),station.Model);
 
-    // Le due preferenze riguardano il prossimo processo. La prenotazione in
+    // Le preferenze riguardano il prossimo processo. La prenotazione in
     // uso, comprese le CPU della VM in pausa, resta invariata fino a Ferma.
     void SetStationTuning(Request req,SimulationProject project,Station station,string id,Slot slot)
     {
         Local.Require(CanTuneStation(project,station,slot),
             "Ottimizzazioni non modificabili per questa AS.");
-        if(req.Number!=null || req.Mode is not {Length: <=15} mode || mode.Split(',') is not [var cache,var affinity])
+        if(req.Number!=null || req.Mode is not {Length: <=23} mode)
             throw new OperatorError("Specificare cache e affinità della AS.");
+        var choices=mode.Split(',');
+        bool extra=UnofficialPack.IsCustom(station.Model);
+        Local.Require(choices.Length==2 || choices.Length==3 && extra,"Ottimizzazioni della AS non valide.");
+        // Le GUI precedenti inviano solo cache TCG e affinità.
+        bool? fin=!extra?null:choices.Length==3?Override(choices[2]):slot.FinCacheOverride;
+        if(fin==true && slot.FinCacheOverride!=true)RequireFinCache();
         var next=slot with {
             Model=slot.Firmware==null?station.Model:slot.Model,
-            CacheOverride=Override(cache),AffinityOverride=Override(affinity)
+            CacheOverride=Override(choices[0]),AffinityOverride=Override(choices[1]),FinCacheOverride=fin
         };
         if(next!=slot)Save(id,next);
     }

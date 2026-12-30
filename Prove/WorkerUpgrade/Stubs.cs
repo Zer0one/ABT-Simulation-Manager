@@ -35,6 +35,11 @@ internal static class Vault {internal const bool Present=true;}
 internal static class UnofficialPack
 {
     internal static bool IsCustom(string model)=>model.Equals("PXG3.W100-2",StringComparison.OrdinalIgnoreCase);
+    internal static string Get(string model)=>throw new NotSupportedException();
+}
+internal static class FinCatalog
+{
+    internal static void Prepare(string model,string disk,bool enabled)=>throw new NotSupportedException();
 }
 internal static class Firmware
 {

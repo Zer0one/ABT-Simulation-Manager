@@ -180,7 +180,7 @@
 
   async function send(command, timeout = 48000) {
     const isKey = command.op === 'keyGet' || command.op === 'keySet';
-    if ((isKey || runtimeOps.has(command.op) || command.op === 'helperFolder' || command.op.startsWith('access')) && !local())
+    if ((isKey || runtimeOps.has(command.op) || command.op === 'helperFolder' || command.op === 'qemuTune' || command.op.startsWith('access')) && !local())
       throw new RequestError(409, 'Operazione disponibile solo con l’Helper locale.');
     if (command.op !== 'connectionInfo' && (endpoint || !['lanInfo', 'lanSet'].includes(command.op))) {
       if (!endpoint) throw new RequestError(409, 'Verifica prima la connessione all’Helper.');
@@ -225,8 +225,14 @@
     lanControls();
     helperControls();
     unofficialPack.controls(get, data, local(), canAct());
+    const tuning = local() && data.qemu?.tuning;
+    const fin = get('pxg3-fin-cache');
+    get('qemu-tuning').hidden = !tuning?.revision || typeof tuning.pxg3FinCache !== 'boolean';
+    get('fin-cache-pack').hidden = tuning?.finCacheAvailable === true;
+    fin.checked = tuning?.pxg3FinCache === true;
+    fin.disabled = !tuning?.revision || !canAct() || data.unofficialTransfer || (!tuning.finCacheAvailable && !fin.checked);
     projectControls.update();
-    document.querySelectorAll('main [data-op], [data-pin], [data-profile], #key-list input').forEach(item => {
+    document.querySelectorAll('main [data-op], [data-pin], [data-profile], [data-fin-cache], #key-list input').forEach(item => {
       // Un inventario temporaneamente occupato non cancella la modifica in corso.
       if (item.id === 'asm-key-entry') {
         item.readOnly = !canAct() || keyState === 'saving';
@@ -1512,6 +1518,33 @@
     return cell;
   }
 
+  function profileCell(station) {
+    const cell = stationProfile(station, data.pxcProfile, canAct());
+    const t = station.tuning;
+    if (!t?.finCache || !/^PXG3/i.test(station.model)) return cell;
+    const label = value => value ? 'attiva' : 'disattivata';
+    const menu = el('select');
+    menu.dataset.finCache = station.id;
+    menu.setAttribute('aria-label', 'Cache componenti FIN di ' + station.code);
+    menu.add(new Option('FIN · Predefinita (' + label(t.defaultFinCache && t.finCacheAvailable) + ')', 'default'));
+    menu.add(new Option('FIN · Attiva', 'on'));
+    menu.add(new Option('FIN · Disattivata', 'off'));
+    menu.value = t.finCache;
+    menu.options[1].disabled = !t.finCacheAvailable;
+    const editable = station.canChangeTuning && (t.finCacheAvailable || t.finCache === 'on' || t.defaultFinCache);
+    menu.dataset.blocked = String(!editable);
+    menu.disabled = !editable || !canAct();
+    menu.title = t.finCacheAvailable ? 'Cache componenti FIN dal prossimo Avvia.' :
+      'Per attivarla importa l’Unofficial Pack PXG3 con il modulo FIN.';
+    cell.append(menu);
+    const next = t.finCacheAvailable && (t.finCache === 'default' ? t.defaultFinCache : t.finCache === 'on');
+    if (!t.finCacheAvailable && (t.finCache === 'on' || (t.finCache === 'default' && t.defaultFinCache)))
+      cell.append(sub('Cache FIN non disponibile con il pack attuale.'));
+    else if (typeof t.runningFinCache === 'boolean' && t.runningFinCache !== next)
+      cell.append(sub('Cache FIN ora ' + label(t.runningFinCache) + ' · Modifica al prossimo Avvia'));
+    return cell;
+  }
+
   function stationRow(station, index) {
     const item = el('div', 'row');
     item.dataset.station = station.id;
@@ -1546,7 +1579,7 @@
     if (station.forceStop) actions.firstElementChild.title = 'Chiusura forzata disponibile dopo conferma';
     const description = el('div', 'station-description', station.description?.trim() || '—');
     status.className = 'station-status';
-    item.append(identity, description, status, stationProfile(station, data.pxcProfile, canAct()),
+    item.append(identity, description, status, profileCell(station),
       association(station), effectiveLink(station), actions);
     jobs.decorate(item, station, index);
     return item;
@@ -1696,6 +1729,7 @@
         const replacement = Array.from(get('station-list').children).find(item => item.dataset.station === oldId);
         const focus = oldCommand >= 0 ? replacement?.querySelector('.commands').children[oldCommand] :
           replacement?.querySelector(old.matches('[data-profile]') ? '[data-profile]' : old.matches('[data-pin]') ? '[data-pin]' :
+            old.matches('[data-fin-cache]') ? '[data-fin-cache]' :
             old.matches('.bacnet-light') ? '.bacnet-light' :
             old.matches('.vm-ref .state') ? '.vm-ref .state' : '.station-code');
         if (focus && !focus.disabled) focus.focus({ preventScroll: true });
@@ -2057,6 +2091,8 @@
       removeTap: [linux() ? 'Rimozione di ' + name + ' da ' + bridgeName() + '…' :
         'Rimozione TAP in corso. Controlla la richiesta di Windows' + where + '.', name + ' rimossa.'],
       setStationProfile: ['Salvataggio del profilo di ' + code + '…', 'Profilo di ' + code + ' aggiornato.'],
+      setStationTuning: ['Salvataggio delle ottimizzazioni di ' + code + '…',
+        'Ottimizzazioni di ' + code + ' salvate per i prossimi avvii.'],
       pin: ['Aggiornamento dell’associazione…', command.mode === 'npcap' ? code + ' associata a Npcap.' :
         name ? name + ' riservata a ' + code + '.' : code + ' in modalità automatica.'],
       start: ['Avvio di ' + code + where + '…', linux() ? 'VM di ' + code + ' avviata sul bridge ' + bridgeName() + '.' :
@@ -2127,6 +2163,20 @@
   });
 
   get('station-list').addEventListener('change', event => {
+    const fin = event.target.closest('[data-fin-cache]');
+    if (fin) {
+      const station = stationById(fin.dataset.finCache);
+      const t = station?.tuning;
+      if (!t?.finCache || fin.disabled || !station.canChangeTuning || jobs.blocked(station) ||
+          !selectable(currentProject()) || !canAct()) return;
+      const choice = fin.value;
+      fin.value = t.finCache;
+      if (choice === t.finCache || !['default', 'on', 'off'].includes(choice) || (choice === 'on' && !t.finCacheAvailable)) return;
+      // Con un Helper Linux conserva anche le scelte TCG e affinità della stazione.
+      execute({ op: 'setStationTuning', projectId: data.projectId, stationId: station.id,
+        revision: station.revision, mode: [t.cache || 'default', t.affinity || 'default', choice].join(',') });
+      return;
+    }
     const profile = event.target.closest('[data-profile]');
     if (profile) {
       const station = stationById(profile.dataset.profile);
@@ -2155,6 +2205,17 @@
       command.mode = 'npcap';
     } else if (choice) command.number = Number(choice);
     execute(command);
+  });
+
+  get('pxg3-fin-cache').addEventListener('change', event => {
+    const tuning = data.qemu?.tuning;
+    const fin = event.target;
+    const enabled = fin.checked;
+    fin.checked = tuning?.pxg3FinCache === true;
+    if (!local() || !canAct() || fin.disabled || !tuning?.revision || enabled === fin.checked) return;
+    if (keyState !== 'clean') return announce('Concludi prima la modifica alla chiave.', 'error');
+    perform({ op: 'qemuTune', mode: 'pxg3FinCache', number: Number(enabled), revision: tuning.revision },
+      'Salvataggio delle ottimizzazioni…', 'Ottimizzazioni salvate per i prossimi avvii.');
   });
 
   get('pxc-profile').addEventListener('change', event => {

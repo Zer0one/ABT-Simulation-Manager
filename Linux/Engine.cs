@@ -12,10 +12,10 @@ internal sealed partial class Engine : IDisposable
     BridgeInfo network = new("br-abt",[],"","In attesa del bridge.",true);
     sealed record Slot(string Code, string Project, string Model, int? Pin, string? Firmware, VmLease? Lease=null,
         string? DiskRoot=null, AutoStation? Restore=null, string? ProfileMode=null,
-        bool? CacheOverride=null, bool? AffinityOverride=null)
+        bool? CacheOverride=null, bool? AffinityOverride=null, bool? FinCacheOverride=null)
     {
         internal bool Empty => Pin==null && Firmware==null && ProfileMode==null &&
-            CacheOverride==null && AffinityOverride==null;
+            CacheOverride==null && AffinityOverride==null && FinCacheOverride==null;
     }
     sealed record Tap(int Number, string Name, string Status, string? Reason,
         string? Owner, string? Project, bool Fixed, string Revision);
@@ -415,7 +415,7 @@ internal sealed partial class Engine : IDisposable
             "pxg3"=>packRevision,"pxc"=>keyRevision+pxcRevision,_=>keyRevision
         };
         var defaults=FamilyTuning(UnofficialPack.IsCustom(s.Model));
-        return Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{version}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}|{defaults.Cache}|{defaults.Affinity}");
+        return Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{version}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}|{defaults.Cache}|{defaults.Affinity}|{defaults.FinCache}");
     }
 
     bool CanSetProfile(SimulationProject project,Station station,Slot? slot) =>
@@ -472,6 +472,7 @@ internal sealed partial class Engine : IDisposable
         bool recovery = project?.Id == SimulationProject.Sessions;
         List<Station> stations = project?.Stations ?? [];
         var unofficialModels=UnofficialPack.Models();
+        bool hasFinModule=unofficialModels.Length!=0 && FinCatalog.Available;
         bool pxcBusy=PackInUse("PXC",all:true), pxgBusy=PackInUse("PXG3");
         string pxcProfile=PxcDefault;
         var unofficialPacks=UnofficialPack.Inventory(PackInUse("PXC"),pxgBusy);
@@ -497,7 +498,7 @@ internal sealed partial class Engine : IDisposable
                 s.Id, s.Code, s.Description, s.Model, s.Instance, s.Ip, state, reason, operation, unofficial,
                 profile,profileMode=unofficial?"pxg3":slot?.ProfileMode??"default",
                 canChangeProfile=editable && pxcAvailable && CanSetProfile(project,s,slot),
-                tuning=StationTuning(slot,unofficial),
+                tuning=StationTuning(slot,unofficial,hasFinModule),
                 canChangeTuning=operation==null && CanTuneStation(project,s,slot),
                 pin=slot?.Pin, tap=vm?.Tap, link=vm == null ? null : Name(vm.Tap), pid=vm?.Pid,
                 mac=SimulationProject.VmMac(id).ToUpperInvariant(), currentIp=lamp.CurrentIp, serialNumber=lamp.SerialNumber,
@@ -789,7 +790,8 @@ internal sealed partial class Engine : IDisposable
             var defaults=FamilyTuning(extra);
             var cpus=NextCpuSlots(extra,slot.AffinityOverride??defaults.Affinity);
             var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile,
-                slot.CacheOverride??defaults.Cache,cpus.First,cpus.Second);
+                slot.CacheOverride??defaults.Cache,cpus.First,cpus.Second,
+                extra && (slot.FinCacheOverride??defaults.FinCache) && FinCatalog.Available);
             string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
             Save(id,slot with {Code=station.Code,Project=project?.Name??slot.Project,Model=model,Firmware=identity,Lease=lease});
             active.Add(id,new VmControl(id,lease));

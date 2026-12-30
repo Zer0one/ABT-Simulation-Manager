@@ -5,6 +5,7 @@ internal sealed class ManagerState
     public bool AutoStart{get;set;}
     public int AutoStartDelaySeconds{get;set;}=3;
     public bool DefaultNpcap{get;set;}
+    public bool Pxg3FinCache{get;set;}
     public string? NetworkDevice{get;set;}
     public string? NetworkName{get;set;}
     public string? DiskRoot{get;set;}
@@ -20,6 +21,7 @@ internal sealed class Slot
     public string Model{get;set;}="";
     // null segue il profilo generale dell'Helper, anche per gli avvii automatici.
     public string? ProfileMode{get;set;}
+    public bool? FinCacheOverride{get;set;}
     public string? LastRun{get;set;}
     public int? Pin{get;set;}
     public bool Npcap{get;set;}
@@ -35,6 +37,7 @@ internal sealed record AutoStartPlan(string Generation,string? Ip,int? Instance,
 internal sealed class Session
 {
     public string? Profile{get;set;}
+    public bool FinCache{get;set;}
     public string Token{get;set;}=Guid.NewGuid().ToString("N");
     public int? Tap{get;set;}
     public string? NetworkName{get;set;}

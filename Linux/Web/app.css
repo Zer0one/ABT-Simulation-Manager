@@ -549,15 +549,15 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
 }
 .qemu-line .actions { gap:6px }
 .tuning-line {
-  display:grid; grid-template-columns:6ch 190px minmax(0,1fr); align-items:center;
+  display:grid; grid-template-columns:6ch 190px 160px minmax(0,1fr); align-items:center;
   column-gap:16px; padding:6px var(--pad); border-bottom:1px solid var(--edge)
 }
 .tuning-line label { width:fit-content }
 #tuning-note { padding:10px var(--pad) 14px; border-bottom:1px solid var(--edge) }
-@container (max-width:500px) {
+@container (max-width:650px) {
   .tuning-line { grid-template-columns:6ch minmax(0,1fr) }
   .tuning-line strong { align-self:start; margin-top:7px }
-  .tuning-line > :last-child { grid-column:2 }
+  .tuning-line label { grid-column:2 }
 }
 @container (max-width:730px) {
   .qemu-line { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
@@ -616,6 +616,7 @@ dialog .actions { margin-top:22px }
 #station-tuning-target { margin:4px 0 20px; font-size:14px; color:var(--dim) }
 .tuning-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px }
 .tuning-pair label { display:flex; flex-direction:column; gap:6px; font-size:13px; font-weight:600 }
+.tuning-pair label:last-child { grid-column:1/-1 }
 .tuning-pair select { width:100% }
 #station-tuning-note { font-size:13px; margin:16px 0 0; line-height:1.55 }
 #station-tuning-current { font-size:13px; margin:12px 0 0; padding:9px 11px; background:var(--warnbg); border-radius:5px }

@@ -136,6 +136,10 @@ internal sealed class GuiLink
                 var answer=await projects.Dispatch(req,SendStation,local:LocalStart);
                 return connection==id ? answer : new(false,null,"Connessione modificata. Aggiornare la pagina.",409);
             }
+            if(req.Op=="qemuTune"){
+                Local.Require(!test&&LocalStart,"Operazione disponibile solo nella GUI locale.");
+                return await Forward(new Request(req.Op,Mode:req.Mode,Number:req.Number,Revision:req.Revision));
+            }
             if(req.Op=="autoStartSet"){
                 Local.Require(!test,"GUI di prova in sola lettura.");
                 return await Forward(new Request(req.Op,Mode:req.Mode,Number:req.Number));

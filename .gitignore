@@ -52,6 +52,8 @@
 !/Prove/TapLinux/TestPool.sh
 !/Prove/ParitaGui/prova.js
 !/Prove/FinLabels/test.js
+!/Prove/FinCache/catalog.js
+!/Prove/FinCache/test.js
 !/Prove/ParitaLinux/TestManager.sh
 !/Prove/ParitaLinux/TestBacnet.sh
 !/Prove/ParitaLinux/TestQemu.sh

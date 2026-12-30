@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.29** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.35**.
+**Linux 0.1.30** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.36**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -201,6 +201,14 @@ systemctl list-units 'abt-vm@*.service'
 ```
 
 Riavviare la GUI o l’Helper lascia attive le simulazioni. L’account dedicato è `abt-sim` e i programmi sono in `/opt/abt-sim`. A stazioni ferme salva `/var/lib/abt-sim`, l’eventuale cartella dati personalizzata e i percorsi dei dischi precedenti. Proteggi separatamente la configurazione in `/etc/abt-sim`.
+
+## Cache componenti FIN
+
+Per il PXG3.W100-2 simulato, aggiorna prima il Manager e poi importa l’Unofficial Pack PXG3 1.1 privato. Per sostituire il pack devono essere fermi i PXG3 interessati. Il pack precedente resta compatibile con la cache disattivata. Il nuovo modulo è opzionale e non richiede un’estensione nel browser.
+
+In **QEMU → Ottimizzazioni → PXG3**, spunta **Cache componenti FIN**. In **Stazioni → Ottimizzazioni** puoi ereditare la scelta o cambiarla per la singola WS. Il valore iniziale è disattivato. Per applicare la modifica a una WS attiva usa **Ferma** e poi **Avvia**. Al cambio di modalità serve spazio libero per una copia temporanea del disco differenziale. L’Helper controlla il modulo e il disco prima della sostituzione. Se la versione del modulo è sconosciuta, interrompe l’avvio e conserva il disco.
+
+Apri Builder con **Edit** dalla finestra operatore in HTTPS. Il PXG3 serve la variante del Builder che mantiene in memoria il catalogo dei componenti per 120 secondi dalla prima richiesta. Finché resti nella stessa pagina, con lo stesso progetto, utente e lingua, il Builder può riutilizzare il catalogo. I modelli vengono riletti e l’identità viene verificata prima del riuso. Le aperture dirette seguono il percorso ordinario. La cache non accelera il primo accesso o la normale navigazione tra grafiche. Se un altro operatore cambia le librerie, ricarica la pagina operatore senza aspettare la scadenza.
 
 ## Compilazione del pacchetto Linux
 

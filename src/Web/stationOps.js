@@ -297,6 +297,7 @@ function createVmStatus(el, withTip) {
     reset: ['Ripristino…', 'Eliminazione del disco della AS.'],
     pin: ['Associazione…', 'Modifica del collegamento di rete.'],
     setStationProfile: ['Profilo…', 'Salvataggio del profilo della AS.'],
+    setStationTuning: ['Ottimizzazioni…', 'Salvataggio delle ottimizzazioni della AS.'],
     import: ['Importazione…', 'Lettura del disco da archivio.'],
     export: ['Esportazione…', 'Salvataggio del disco in archivio.'],
     queued: ['In attesa…', 'Comando in coda.'],
@@ -385,7 +386,7 @@ function createStationOperations({ connection, project, ready, stationById, conf
       row.dataset.operation = op;
       row.setAttribute('aria-busy', 'true');
       status.replaceChildren(indicator);
-      row.querySelectorAll('[data-op], [data-pin], [data-profile]').forEach(control => {
+      row.querySelectorAll('[data-op], [data-pin], [data-profile], [data-fin-cache]').forEach(control => {
         control.dataset.blocked = 'true';
         control.disabled = true;
       });

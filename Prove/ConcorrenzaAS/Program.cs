@@ -451,8 +451,30 @@ using(var packs=new Manager(testing:true)){
         var row=Success(packs.Accept(status with{Snapshot=catalog})).GetProperty("stations")[2];
         return new(op,catalog.Id,candidate.Id,Revision:Text(row,"revision"),Snapshot:catalog);
     }
+    JsonElement GlobalTuning()=>Success(packs.Accept(status)).GetProperty("qemu").GetProperty("tuning");
+    JsonElement GatewayTuning()=>Success(packs.Accept(status with{Snapshot=catalog})).GetProperty("stations")[2].GetProperty("tuning");
+    Request Tune(string choice)=>Gateway("setStationTuning") with{Mode="default,default,"+choice};
+    var enable=new Request("qemuTune",Mode:"pxg3FinCache",Number:1,Revision:Text(GlobalTuning(),"revision"));
+    Check(!GlobalTuning().GetProperty("pxg3FinCache").GetBoolean()&&Text(GatewayTuning(),"finCache")=="default","Unexpected FIN defaults");
+    Check(!packs.Accept(enable).Ok&&!packs.Accept(Tune("on")).Ok,"Enabled FIN with legacy pack");
+    FinCatalog.Module=true;
+    var staleFin=Tune("on");
+    Check(!packs.AcceptRemote(enable).Ok,"Remote global tuning allowed");
+    Success(packs.Accept(enable));
+    Check(!packs.Accept(enable).Ok&&!packs.Accept(staleFin).Ok,"Stale tuning accepted");
+    Check(!packs.Accept(Tune("on") with{Mode="off,on,on"}).Ok,"Unsupported TCG/affinity options accepted");
+    var pxcRows=Success(packs.Accept(status)).GetProperty("stations");
+    Check(!packs.Accept(Cmd(pxcRows,0,"setStationTuning") with{Mode="default,default,on"}).Ok,"FIN on PXC");
     Success(packs.Accept(Gateway("start")));
+    Check(GatewayTuning().GetProperty("runningFinCache").GetBoolean(),"Missing global FIN option on launch");
     Success(packs.Accept(Gateway("pause")));
+    Success(packs.AcceptRemote(Tune("off")));
+    Check(GatewayTuning().GetProperty("runningFinCache").GetBoolean()&&Text(GatewayTuning(),"finCache")=="off",
+        "Changed FIN in paused VM before a new launch");
+    using(var reload=new Manager(testing:true)){
+        var saved=Success(reload.Accept(status with{Snapshot=catalog})).GetProperty("stations")[2].GetProperty("tuning");
+        Check(Text(saved,"finCache")=="off"&&saved.GetProperty("defaultFinCache").GetBoolean(),"Lost FIN settings");
+    }
     Check(!packs.Accept(removePxg).Ok&&!packs.Accept(importPack).Ok,"Paused PXG3 pack modified");
     Success(packs.Accept(importPxc));
     Success(packs.Accept(selectOfficial));
@@ -461,8 +483,17 @@ using(var packs=new Manager(testing:true)){
     var snap=Success(packs.Accept(status with{Snapshot=catalog}));
     Check(Text(snap,"pxcProfile")=="siemens"&&Text(snap.GetProperty("stations")[2],"state")=="paused","Removing PXC changed PXG3 VM or retained profile");
     Success(packs.Accept(Gateway("stop")));
+    Success(packs.Accept(Gateway("start")));
+    Check(!GatewayTuning().GetProperty("runningFinCache").GetBoolean(),"Ignored FIN override");
+    Success(packs.Accept(Gateway("stop")));
+    Success(packs.Accept(Tune("default")));
+    FinCatalog.Module=false;
+    Success(packs.Accept(Gateway("start")));
+    Check(!GatewayTuning().GetProperty("runningFinCache").GetBoolean(),"FIN still active after downgrade");
+    Success(packs.Accept(Gateway("stop")));
     Success(packs.Accept(removePxg));
 }
+Console.WriteLine("OK - Windows FIN defaults, overrides, revisions, persistence, pending changes and downgrade.");
 Console.WriteLine("OK - Windows independent pack families, pending, running, paused and profile switch guards.");
 
 // Il gruppo segue la sessione QEMU e il progetto originale, anche cambiando GUI.

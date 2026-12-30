@@ -29,6 +29,7 @@
   const tuningDialog = get('station-tuning');
   const cacheChoice = get('station-cache');
   const affinityChoice = get('station-affinity');
+  const finChoice = get('station-fin-cache');
   let tuningDraft = null;
   const tabs = Array.from(document.querySelectorAll('[data-view]'));
   const pollMs = 2500;
@@ -1423,18 +1424,29 @@
     return cell;
   }
 
-  function tuningSummary(t, cache = t.cache, affinity = t.affinity) {
-    const useCache = cache === 'default' ? t.defaultCache : cache === 'on';
-    const useAffinity = affinity === 'default' ? t.defaultAffinity : affinity === 'on';
-    const value = active => active ? 'attiva' : 'disattivata';
-    const describe = (a, b) => 'Cache ' + value(a) + ' · Affinità ' + value(b);
-    const changed = typeof t.runningCache === 'boolean' && typeof t.runningAffinity === 'boolean' &&
-      (t.runningCache !== useCache || t.runningAffinity !== useAffinity);
+  function tuningSummary(t, cache = t.cache, affinity = t.affinity, fin = t.finCache) {
+    const options = [];
+    function add(name, short, choice, fallback, running, available = true) {
+      if (typeof choice !== 'string') return;
+      const active = available && (choice === 'default' ? fallback : choice === 'on');
+      options.push({ name, short, choice, active, running, available });
+    }
+    if (t.cache) add('Cache TCG', 'TCG', cache, t.defaultCache, t.runningCache);
+    if (t.affinity) add('Affinità CPU', 'CPU', affinity, t.defaultAffinity, t.runningAffinity);
+    if (t.finCache) add('Cache FIN', 'FIN', fin, t.defaultFinCache, t.runningFinCache, !!t.finCacheAvailable);
+    const describe = current => options.map(o => o.name + ' ' + (
+      !current && !o.available ? 'non disponibile' : (current ? o.running : o.active) ? 'attiva' : 'disattivata'
+    )).join(' · ');
+    const changed = options.some(o => typeof o.running === 'boolean' && o.running !== o.active);
+    const active = options.filter(o => o.active);
+    let label;
+    if (options.every(o => o.choice === 'default')) label = 'Predefinite';
+    else if (!active.length) label = 'Disattivate';
+    else if (t.finCache) label = active.length === 3 ? 'Tutte attive' : active.map(o => o.short).join(' + ');
+    else if (active.length === 2) label = 'Entrambe attive';
+    else label = active[0].short === 'TCG' ? 'Solo cache' : 'Solo affinità';
     return {
-      label: cache === 'default' && affinity === 'default' ? 'Predefinite' :
-        useCache ? useAffinity ? 'Entrambe attive' : 'Solo cache' : useAffinity ? 'Solo affinità' : 'Disattivate',
-      next: describe(useCache, useAffinity),
-      current: changed ? 'In uso ora · ' + describe(t.runningCache, t.runningAffinity) : ''
+      label, next: describe(false), current: changed ? 'In uso ora · ' + describe(true) : ''
     };
   }
 
@@ -1457,7 +1469,7 @@
   }
 
   function validTuningDraft() {
-    if (!tuningDraft || !linux() || !canAct() || !selectable(currentProject())) return false;
+    if (!tuningDraft || !canAct() || !selectable(currentProject())) return false;
     const station = stationById(tuningDraft.id);
     return station?.canChangeTuning && !station.recovery && !jobs.blocked(station) &&
       endpoint.connectionId === tuningDraft.connection && data.projectId === tuningDraft.projectId &&
@@ -1466,10 +1478,11 @@
 
   function updateTuningDraft() {
     const t = tuningDraft.settings;
-    const current = tuningSummary(t, cacheChoice.value, affinityChoice.value).current;
+    const current = tuningSummary(t, cacheChoice.value, affinityChoice.value, finChoice.value).current;
     get('station-tuning-current').textContent = current;
     get('station-tuning-current').hidden = !current;
-    get('station-tuning-save').disabled = cacheChoice.value === t.cache && affinityChoice.value === t.affinity;
+    get('station-tuning-save').disabled = cacheChoice.value === (t.cache ?? 'default') &&
+      affinityChoice.value === (t.affinity ?? 'default') && finChoice.value === (t.finCache ?? 'default');
   }
 
   function editStationTuning(station) {
@@ -1480,12 +1493,16 @@
     if (!validTuningDraft()) return;
     get('station-tuning-target').textContent = station.code + ' · ' + station.model;
     function options(select, selected, active) {
+      select.parentElement.hidden = typeof selected !== 'string';
       select.replaceChildren(new Option('Predefinita (' + (active ? 'attiva' : 'disattivata') + ')', 'default'),
         new Option('Attiva', 'on'), new Option('Disattivata', 'off'));
-      select.value = selected;
+      select.value = selected ?? 'default';
     }
     options(cacheChoice, t.cache, t.defaultCache);
     options(affinityChoice, t.affinity, t.defaultAffinity);
+    options(finChoice, t.finCache, t.defaultFinCache && t.finCacheAvailable);
+    finChoice.options[1].disabled = !t.finCacheAvailable;
+    get('station-fin-note').hidden = !t.finCache || t.finCacheAvailable;
     updateTuningDraft();
     tuningDialog.returnValue = '';
     tuningDialog.showModal();
@@ -1499,8 +1516,10 @@
     if (tuningDialog.returnValue === 'stale' && connected())
       return announce('Impostazioni cambiate. Riapri le ottimizzazioni della AS.', 'error');
     if (tuningDialog.returnValue !== 'save' || !valid || get('station-tuning-save').disabled) return;
+    const choices = [cacheChoice.value, affinityChoice.value];
+    if (draft.settings.finCache) choices.push(finChoice.value);
     execute({ op: 'setStationTuning', projectId: draft.projectId, stationId: draft.id,
-      revision: draft.revision, mode: cacheChoice.value + ',' + affinityChoice.value });
+      revision: draft.revision, mode: choices.join(',') });
   });
 
   function stationRow(station, index) {
@@ -1676,7 +1695,7 @@
       const activeProject = selectable(currentProject());
       get('no-project').hidden = activeProject;
       get('station-table').hidden = !activeProject;
-      const showTuning = linux() && data.projectId !== 'sessions' && data.stations.some(s => s.tuning && !s.recovery);
+      const showTuning = data.projectId !== 'sessions' && data.stations.some(s => s.tuning && !s.recovery);
       get('station-tuning-heading').hidden = !showTuning;
       get('station-table').classList.toggle('has-tuning', showTuning);
       stationFilter.disabled = !activeProject;
@@ -1757,9 +1776,12 @@
     const panel = get('qemu-tuning');
     panel.hidden = !tuning?.revision;
     get('pxg3-affinity-note').hidden = panel.hidden || typeof tuning.pxg3Affinity === 'boolean';
+    get('pxg3-fin-cache').parentElement.hidden = typeof tuning?.pxg3FinCache !== 'boolean';
+    get('pxg3-fin-note').hidden = panel.hidden || typeof tuning.pxg3FinCache !== 'boolean' || tuning.finCacheAvailable;
     panel.querySelectorAll('[data-tuning]').forEach(control => {
       const value = tuning?.[control.dataset.tuning];
-      control.disabled = panel.hidden || !canAct() || qemuBusy() || typeof value !== 'boolean';
+      control.disabled = panel.hidden || !canAct() || qemuBusy() || typeof value !== 'boolean' ||
+        (control.dataset.tuning === 'pxg3FinCache' && !tuning.finCacheAvailable && !value);
       if (!busy || panel.hidden) control.checked = value === true;
     });
   }
