@@ -17,6 +17,10 @@
   const helperCode = get('helper-code');
   const helperResult = get('connection-result');
   const autoStartControls = createAutoStartControls(get, perform);
+  const finDurationControls = createFinDurationControls(get, (...args) => {
+    if (keyState !== 'clean') return announce('Concludi prima la modifica alla chiave.', 'error');
+    return perform(...args);
+  });
   const access = get('access');
   const accessEnabled = get('access-enabled');
   const accessIp = get('access-ip');
@@ -231,6 +235,7 @@
     get('fin-cache-pack').hidden = tuning?.finCacheAvailable === true;
     fin.checked = tuning?.pxg3FinCache === true;
     fin.disabled = !tuning?.revision || !canAct() || data.unofficialTransfer || (!tuning.finCacheAvailable && !fin.checked);
+    finDurationControls(endpoint?.connectionId, tuning, !canAct() || data.unofficialTransfer);
     projectControls.update();
     document.querySelectorAll('main [data-op], [data-pin], [data-profile], [data-fin-cache], #key-list input').forEach(item => {
       // Un inventario temporaneamente occupato non cancella la modifica in corso.
@@ -1534,7 +1539,8 @@
     const editable = station.canChangeTuning && (t.finCacheAvailable || t.finCache === 'on' || t.defaultFinCache);
     menu.dataset.blocked = String(!editable);
     menu.disabled = !editable || !canAct();
-    menu.title = t.finCacheAvailable ? 'Cache componenti FIN dal prossimo Avvia.' :
+    menu.title = t.finCacheAvailable ? 'Cache componenti FIN dal prossimo Avvia' +
+      (t.finCacheMinutes ? ' · ' + t.finCacheMinutes + ' min' : '') :
       'Per attivarla importa l’Unofficial Pack PXG3 con il modulo FIN.';
     cell.append(menu);
     const next = t.finCacheAvailable && (t.finCache === 'default' ? t.defaultFinCache : t.finCache === 'on');
@@ -1542,6 +1548,8 @@
       cell.append(sub('Cache FIN non disponibile con il pack attuale.'));
     else if (typeof t.runningFinCache === 'boolean' && t.runningFinCache !== next)
       cell.append(sub('Cache FIN ora ' + label(t.runningFinCache) + ' · Modifica al prossimo Avvia'));
+    else if (next && t.runningFinCacheMinutes && t.finCacheMinutes && t.runningFinCacheMinutes !== t.finCacheMinutes)
+      cell.append(sub('FIN ora ' + t.runningFinCacheMinutes + ' min · ' + t.finCacheMinutes + ' min al prossimo Avvia'));
     return cell;
   }
 

@@ -107,7 +107,8 @@ internal sealed class Vm : IDisposable
 
     public static Vm Start(string baseDisk, string kernel, string disk, string model,
                            string mac, string? tap, string key, bool creating=true, string? firmware=null,string? profile=null,
-                           bool cache256=false,int? cpuSlot=null,int? secondCpuSlot=null,bool finCache=false)
+                           bool cache256=false,int? cpuSlot=null,int? secondCpuSlot=null,bool finCache=false,
+                           int finCacheMinutes=FinCatalog.DefaultMinutes)
     {
         Check(profile==null || (UnofficialPack.IsCustom(model) ? profile=="pxg3" :
             profile=="siemens" || profile=="pxc" && UnofficialPack.Affects("PXC",model)), "Profilo della AS non valido.");
@@ -133,7 +134,7 @@ internal sealed class Vm : IDisposable
               Path.GetFullPath(disk)!=Path.GetFullPath(baseDisk),"Percorso disco non valido.");
         try {
             Prepare(baseDisk,disk,creating,extra,mac!);
-            if(extra!=null)FinCatalog.Prepare(extra,disk,finCache);
+            if(extra!=null)FinCatalog.Prepare(extra,disk,finCache,finCacheMinutes);
             // Il controllore parte anche al ripristino automatico. I controlli
             // degli archivi e le prove senza TAP usano sempre la base originale.
             string? profileLayer = extra==null && tap!=null && (profile??UnofficialPack.PxcProfile)=="pxc"

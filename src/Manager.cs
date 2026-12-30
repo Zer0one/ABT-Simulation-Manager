@@ -299,7 +299,9 @@ internal sealed partial class Manager:IDisposable
                 mac,currentIp,serialNumber=slot?.Active?.SerialNumber,pid,profile,profileMode,canChangeProfile,
                 tuning=UnofficialPack.IsCustom(model)?new{
                     finCache=slot?.FinCacheOverride switch{true=>"on",false=>"off",null=>"default"},
-                    defaultFinCache=store.Pxg3FinCache,runningFinCache=slot?.Active?.FinCache,finCacheAvailable
+                    defaultFinCache=store.Pxg3FinCache,runningFinCache=slot?.Active?.FinCache,finCacheAvailable,
+                    finCacheMinutes=store.Pxg3FinCacheMinutes,
+                    runningFinCacheMinutes=slot?.Active is {FinCache:true} live ? live.FinCacheMinutes : (int?)null
                 }:null,
                 canChangeTuning=operation==null&&CanTuneStation(p!,model,slot),
                 bacnet=lamp.State,bacnetDetail=lamp.Detail,
@@ -319,7 +321,7 @@ internal sealed partial class Manager:IDisposable
         if(remote)shared.Publish(p);
         return new{hasSessions,projectId=viewId??p?.Id,stations=rows,taps,network,models,image,storage=info,unofficialModels,unofficialBusy,unofficialInstalled=UnofficialPack.Installed,
             unofficialPacks,pxcProfile,
-            qemu=remote?null:new{tuning=new{store.Pxg3FinCache,finCacheAvailable,revision=FinRevision}},
+            qemu=remote?null:new{tuning=new{store.Pxg3FinCache,store.Pxg3FinCacheMinutes,finCacheAvailable,revision=FinRevision}},
             pxcBusy,unofficialTransfer=packTransfer,
             projectControl=projectControl.Status(p,s=>ReadProjectVm(p!,s,startRevisions.GetValueOrDefault(s.Id))),
             autoStart=AutoStartInfo(),remoteProject=remote?null:shared.Description()};
@@ -361,7 +363,7 @@ internal sealed partial class Manager:IDisposable
     bool PackChanging(string model,Slot? slot)=>packWrite!=null&&UnofficialPack.Affects(packWrite,model)
         &&(packWrite!="PXC"||changingDefault||Profile(model,slot)=="pxc"||slot!=null&&clearingProfiles?.Contains(slot)==true);
 
-    string FinRevision=>Local.Hash($"{storage.Current}|{packRevisions.GetValueOrDefault("PXG3")}|{store.Pxg3FinCache}");
+    string FinRevision=>Local.Hash($"{storage.Current}|{packRevisions.GetValueOrDefault("PXG3")}|{store.Pxg3FinCache}|{store.Pxg3FinCacheMinutes}");
     bool CanTuneStation(SimulationProject project,string model,Slot? slot)=>
         project!=Recovery&&!project.Version.StartsWith("5.")&&UnofficialPack.IsCustom(model)&&!PackChanging(model,slot)
         &&(slot?.FirmwareId==null||string.Equals(slot.Model,model,StringComparison.OrdinalIgnoreCase));
@@ -369,15 +371,20 @@ internal sealed partial class Manager:IDisposable
         "Per attivare la cache FIN importa l’Unofficial Pack PXG3 con il modulo FIN.");
 
     object? SetFinDefault(Request req){
-        Local.Require(req.Mode=="pxg3FinCache"&&req.Number is 0 or 1,"Ottimizzazione non valida.");
         Local.Require(req.Revision==FinRevision,"Ottimizzazioni cambiate. Aggiorna la vista.");
-        bool enabled=req.Number==1;
-        if(enabled)RequireFinCache();
-        bool previous=store.Pxg3FinCache;
-        if(previous==enabled)return null;
-        store.Pxg3FinCache=enabled;
+        var previous=(store.Pxg3FinCache,store.Pxg3FinCacheMinutes);
+        if(req.Mode=="pxg3FinCacheMinutes"){
+            Local.Require(req.Number is >=1 and <=FinCatalog.MaxMinutes,
+                $"Inserire una durata FIN da 1 a {FinCatalog.MaxMinutes} minuti.");
+            store.Pxg3FinCacheMinutes=req.Number!.Value;
+        }else{
+            Local.Require(req.Mode=="pxg3FinCache"&&req.Number is 0 or 1,"Ottimizzazione non valida.");
+            if(req.Number==1)RequireFinCache();
+            store.Pxg3FinCache=req.Number==1;
+        }
+        if(previous==(store.Pxg3FinCache,store.Pxg3FinCacheMinutes))return null;
         try{db.Save(store);}
-        catch{store.Pxg3FinCache=previous;throw;}
+        catch{(store.Pxg3FinCache,store.Pxg3FinCacheMinutes)=previous;throw;}
         return null;
     }
 
@@ -843,12 +850,13 @@ internal sealed partial class Manager:IDisposable
     void Start(Slot slot,string id,TapDevice? device,Station station,LanDevice? lan=null){
         var session=new Session{Profile=Profile(slot.Model,slot),Tap=device?.Number,DeviceId=lan?.Id??device!.Guid,Npcap=lan!=null,NetworkName=lan?.Name,Ip=station.Ip,Instance=station.Instance,UdpPort=station.UdpPort};
         session.FinCache=UnofficialPack.IsCustom(slot.Model)&&(slot.FinCacheOverride??store.Pxg3FinCache)&&FinCatalog.Available;
+        session.FinCacheMinutes=store.Pxg3FinCacheMinutes;
         slot.LastRun=session.Token;
         using var worker=Outside(()=>VmProcess.StartMonitor(session));
         slot.Active=session;
         try{
             db.Save(store); // no launch request before this reservation is durable
-            var res=Outside(()=>MonitorWorker.Send(session,new("start",id,slot.Generation,slot.FirmwareId,session.Tap,session.DeviceId,slot.Model,session.Npcap,slot.DiskRoot,session.Profile,session.FinCache)));
+            var res=Outside(()=>MonitorWorker.Send(session,new("start",id,slot.Generation,slot.FirmwareId,session.Tap,session.DeviceId,slot.Model,session.Npcap,slot.DiskRoot,session.Profile,session.FinCache,session.FinCacheMinutes)));
             if(res.Error!=null)throw new OperatorError(res.Error);
             session.Pid=res.Pid;session.Started=res.Started;
             if(res.State=="running")slot.Startup=PlanFor(slot,res.State);

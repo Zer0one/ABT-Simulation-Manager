@@ -280,6 +280,49 @@ function createAutoStartControls(get, perform) {
   };
 }
 
+// La durata vale anche quando solo alcune WS hanno la cache attiva.
+function createFinDurationControls(get, perform) {
+  const form = get('fin-duration-form');
+  const input = get('pxg3-fin-minutes');
+  const apply = get('fin-duration-apply');
+  let helperId, saved, revision;
+  let edited = false;
+
+  function validate() {
+    const valid = input.validity.valid && Number.isInteger(input.valueAsNumber);
+    get('fin-duration-range').hidden = input.disabled || valid;
+    apply.disabled = input.disabled || !valid || input.valueAsNumber === saved;
+  }
+
+  input.addEventListener('input', () => {
+    edited = input.valueAsNumber !== saved;
+    validate();
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    validate();
+    if (apply.disabled) return;
+    perform({ op: 'qemuTune', mode: 'pxg3FinCacheMinutes', number: input.valueAsNumber, revision },
+      'Salvataggio della durata della cache FIN…', 'Durata della cache FIN salvata per i prossimi avvii.');
+  });
+
+  return (connectionId, tuning, blocked) => {
+    if (connectionId !== helperId) {
+      helperId = connectionId;
+      edited = false;
+    }
+    revision = tuning?.revision;
+    saved = tuning?.pxg3FinCacheMinutes;
+    form.hidden = !revision || !Number.isInteger(saved);
+    input.disabled = form.hidden || blocked;
+    if (!form.hidden) {
+      if (input.valueAsNumber === saved) edited = false;
+      if (!edited && input.value !== String(saved)) input.value = String(saved);
+    }
+    validate();
+  };
+}
+
 function createVmStatus(el, withTip) {
   const states = {
     stopped: ['Ferma', 'vm-stopped', 'La VM è spenta.'],

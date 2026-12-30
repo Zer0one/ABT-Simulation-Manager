@@ -39,7 +39,8 @@ internal static class UnofficialPack
 }
 internal static class FinCatalog
 {
-    internal static void Prepare(string model,string disk,bool enabled)=>throw new NotSupportedException();
+    internal const int DefaultMinutes=2;
+    internal static void Prepare(string model,string disk,bool enabled,int minutes)=>throw new NotSupportedException();
 }
 internal static class Firmware
 {

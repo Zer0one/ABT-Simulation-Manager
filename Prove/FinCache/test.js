@@ -52,7 +52,7 @@ function editor() {
   };
 }
 
-function session() {
+function session(loader = load) {
   const calls = [], timers = new Map(), events = new Map();
   const state = { project: "desigo", user: "private-user", language: "it", version: 1, elapsed: 0, wall: 10000 };
   const home = {
@@ -77,7 +77,7 @@ function session() {
     vm.runInContext("(" + editor.toString() + ")()", realm);
     return async () => {
       const start = calls.length;
-      await load.runInContext(realm);
+      await loader.runInContext(realm);
       // The initial digest may still be pending after the native grids were delivered.
       await turn();
       await Promise.allSettled(pending);
@@ -118,12 +118,17 @@ test("Prima apertura originale, riuso con utente verificato, modelli sempre aggi
   }
 });
 
-test("Scadenza assoluta a 120 s, anche se uno dei due orologi si ferma o torna indietro", async () => {
+for (const minutes of [1, 2, 30, 1440]) test("Scadenza assoluta a " + minutes + " min con entrambi gli orologi", async () => {
+  const ms = minutes * 60000;
+  const loader = minutes === 2 ? load : new vm.Script(
+    source.replace("const lifetime = 120000;", "const lifetime = " + ms + ";")
+          .replace("__abtFinComponents_v1", "__abtFinComponents_v2_" + String(minutes).padStart(4, "0"))
+      + '\n(["finBuilderComponents()","finBuilderModels()"], success, failure)');
   for (const clock of ["elapsed", "wall"]) {
-    const s = session();
+    const s = session(loader);
     await s.run();
-    assert.deepEqual([...s.timers.values()], [120000]);
-    s.state[clock] += 119999;
+    assert.deepEqual([...s.timers.values()], [ms]);
+    s.state[clock] += ms - 1;
     assert.deepEqual((await s.run()).calls, [reuse]);
     s.state[clock]++;
     assert.deepEqual((await s.run()).calls, [cold]);

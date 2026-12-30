@@ -453,9 +453,16 @@ using(var packs=new Manager(testing:true)){
     }
     JsonElement GlobalTuning()=>Success(packs.Accept(status)).GetProperty("qemu").GetProperty("tuning");
     JsonElement GatewayTuning()=>Success(packs.Accept(status with{Snapshot=catalog})).GetProperty("stations")[2].GetProperty("tuning");
+    Request Duration(int? minutes)=>new("qemuTune",Mode:"pxg3FinCacheMinutes",Number:minutes,Revision:Text(GlobalTuning(),"revision"));
     Request Tune(string choice)=>Gateway("setStationTuning") with{Mode="default,default,"+choice};
     var enable=new Request("qemuTune",Mode:"pxg3FinCache",Number:1,Revision:Text(GlobalTuning(),"revision"));
     Check(!GlobalTuning().GetProperty("pxg3FinCache").GetBoolean()&&Text(GatewayTuning(),"finCache")=="default","Unexpected FIN defaults");
+    Check(GlobalTuning().GetProperty("pxg3FinCacheMinutes").GetInt32()==2 &&
+        JsonSerializer.Deserialize<ManagerState>("{}")!.Pxg3FinCacheMinutes==2 &&
+        JsonSerializer.Deserialize<Session>("{}")!.FinCacheMinutes==2,"Legacy FIN duration migration failed");
+    foreach(var bad in new int?[]{null,-1,0,1441})
+        Check(!packs.Accept(Duration(bad)).Ok,"Invalid FIN duration accepted");
+    Check(!packs.AcceptRemote(Duration(60)).Ok,"Remote FIN duration accepted");
     Check(!packs.Accept(enable).Ok&&!packs.Accept(Tune("on")).Ok,"Enabled FIN with legacy pack");
     FinCatalog.Module=true;
     var staleFin=Tune("on");
@@ -467,13 +474,20 @@ using(var packs=new Manager(testing:true)){
     Check(!packs.Accept(Cmd(pxcRows,0,"setStationTuning") with{Mode="default,default,on"}).Ok,"FIN on PXC");
     Success(packs.Accept(Gateway("start")));
     Check(GatewayTuning().GetProperty("runningFinCache").GetBoolean(),"Missing global FIN option on launch");
+    Check(GatewayTuning().GetProperty("runningFinCacheMinutes").GetInt32()==2,"Missing FIN duration on launch");
     Success(packs.Accept(Gateway("pause")));
+    var beforeDuration=Tune("off");
+    var change=Duration(1440);
+    Success(packs.Accept(change));
+    Check(!packs.Accept(change).Ok&&!packs.Accept(beforeDuration).Ok,"Stale duration allowed");
     Success(packs.AcceptRemote(Tune("off")));
     Check(GatewayTuning().GetProperty("runningFinCache").GetBoolean()&&Text(GatewayTuning(),"finCache")=="off",
         "Changed FIN in paused VM before a new launch");
     using(var reload=new Manager(testing:true)){
         var saved=Success(reload.Accept(status with{Snapshot=catalog})).GetProperty("stations")[2].GetProperty("tuning");
         Check(Text(saved,"finCache")=="off"&&saved.GetProperty("defaultFinCache").GetBoolean(),"Lost FIN settings");
+        Check(saved.GetProperty("finCacheMinutes").GetInt32()==1440 &&
+            saved.GetProperty("runningFinCacheMinutes").GetInt32()==2,"FIN duration not retained or changed while paused");
     }
     Check(!packs.Accept(removePxg).Ok&&!packs.Accept(importPack).Ok,"Paused PXG3 pack modified");
     Success(packs.Accept(importPxc));
@@ -485,8 +499,13 @@ using(var packs=new Manager(testing:true)){
     Success(packs.Accept(Gateway("stop")));
     Success(packs.Accept(Gateway("start")));
     Check(!GatewayTuning().GetProperty("runningFinCache").GetBoolean(),"Ignored FIN override");
+    Check(GatewayTuning().GetProperty("runningFinCacheMinutes").ValueKind==JsonValueKind.Null,"Disabled FIN still has a duration");
     Success(packs.Accept(Gateway("stop")));
     Success(packs.Accept(Tune("default")));
+    Success(packs.Accept(Duration(1)));
+    Success(packs.Accept(Gateway("start")));
+    Check(GatewayTuning().GetProperty("runningFinCacheMinutes").GetInt32()==1,"New FIN duration not applied");
+    Success(packs.Accept(Gateway("stop")));
     FinCatalog.Module=false;
     Success(packs.Accept(Gateway("start")));
     Check(!GatewayTuning().GetProperty("runningFinCache").GetBoolean(),"FIN still active after downgrade");

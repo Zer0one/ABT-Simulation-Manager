@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.30** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.36**.
+**Linux 0.1.31** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.37**.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 
@@ -208,7 +208,11 @@ Per il PXG3.W100-2 simulato, aggiorna prima il Manager e poi importa l’Unoffic
 
 In **QEMU → Ottimizzazioni → PXG3**, spunta **Cache componenti FIN**. In **Stazioni → Ottimizzazioni** puoi ereditare la scelta o cambiarla per la singola WS. Il valore iniziale è disattivato. Per applicare la modifica a una WS attiva usa **Ferma** e poi **Avvia**. Al cambio di modalità serve spazio libero per una copia temporanea del disco differenziale. L’Helper controlla il modulo e il disco prima della sostituzione. Se la versione del modulo è sconosciuta, interrompe l’avvio e conserva il disco.
 
-Apri Builder con **Edit** dalla finestra operatore in HTTPS. Il PXG3 serve la variante del Builder che mantiene in memoria il catalogo dei componenti per 120 secondi dalla prima richiesta. Finché resti nella stessa pagina, con lo stesso progetto, utente e lingua, il Builder può riutilizzare il catalogo. I modelli vengono riletti e l’identità viene verificata prima del riuso. Le aperture dirette seguono il percorso ordinario. La cache non accelera il primo accesso o la normale navigazione tra grafiche. Se un altro operatore cambia le librerie, ricarica la pagina operatore senza aspettare la scadenza.
+In **Durata FIN** inserisci un numero intero da 1 a 1.440 minuti e premi **Applica** o Invio. Il valore predefinito è **2 minuti (120 secondi)**. La durata è comune ai PXG3 con cache attiva, anche quando la abiliti per una sola WS. Per applicare una modifica a una WS già accesa, usa **Ferma** e poi **Avvia**. Il comando **Riavvia** mantiene il processo QEMU e la durata precedente. Il pack 1.1 già installato resta valido.
+
+Il tempo decorre dalla lettura completa del catalogo. Riaprire il Builder non prolunga la scadenza. Dopo un Load o una modifica alle librerie, salva il lavoro, chiudi il Builder, premi **F5 nella pagina operatore** da cui hai aperto **Edit**, poi riapri con **Edit**. La pagina operatore conserva la cache in memoria, quindi ricaricare il solo Builder può lasciarla attiva.
+
+Apri Builder con **Edit** dalla finestra operatore in HTTPS. Finché resti nella stessa pagina, con lo stesso progetto, utente e lingua, il Builder può riutilizzare il catalogo. I modelli vengono riletti e l’identità viene verificata prima del riuso. Le aperture dirette seguono il percorso ordinario. La cache non accelera il primo accesso o la normale navigazione tra grafiche.
 
 ## Compilazione del pacchetto Linux
 

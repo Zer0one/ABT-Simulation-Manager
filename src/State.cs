@@ -6,6 +6,7 @@ internal sealed class ManagerState
     public int AutoStartDelaySeconds{get;set;}=3;
     public bool DefaultNpcap{get;set;}
     public bool Pxg3FinCache{get;set;}
+    public int Pxg3FinCacheMinutes{get;set;}=FinCatalog.DefaultMinutes;
     public string? NetworkDevice{get;set;}
     public string? NetworkName{get;set;}
     public string? DiskRoot{get;set;}
@@ -38,6 +39,8 @@ internal sealed class Session
 {
     public string? Profile{get;set;}
     public bool FinCache{get;set;}
+    // Le sessioni già attive prima della durata configurabile usano il modulo da 120 secondi.
+    public int FinCacheMinutes{get;set;}=2;
     public string Token{get;set;}=Guid.NewGuid().ToString("N");
     public int? Tap{get;set;}
     public string? NetworkName{get;set;}

@@ -15,6 +15,7 @@
   const helperCode = get('helper-code');
   const helperResult = get('connection-result');
   const autoStartControls = createAutoStartControls(get, perform);
+  const finDurationControls = createFinDurationControls(get, perform);
   const access = get('access');
   const accessEnabled = get('access-enabled');
   const accessIp = get('access-ip');
@@ -1434,10 +1435,14 @@
     if (t.cache) add('Cache TCG', 'TCG', cache, t.defaultCache, t.runningCache);
     if (t.affinity) add('Affinità CPU', 'CPU', affinity, t.defaultAffinity, t.runningAffinity);
     if (t.finCache) add('Cache FIN', 'FIN', fin, t.defaultFinCache, t.runningFinCache, !!t.finCacheAvailable);
-    const describe = current => options.map(o => o.name + ' ' + (
-      !current && !o.available ? 'non disponibile' : (current ? o.running : o.active) ? 'attiva' : 'disattivata'
-    )).join(' · ');
-    const changed = options.some(o => typeof o.running === 'boolean' && o.running !== o.active);
+    const describe = current => options.map(o => {
+      if (!current && !o.available) return o.name + ' non disponibile';
+      if (!(current ? o.running : o.active)) return o.name + ' disattivata';
+      const minutes = current ? t.runningFinCacheMinutes : t.finCacheMinutes;
+      return o.name + ' attiva' + (o.short === 'FIN' && minutes ? ' (' + minutes + ' min)' : '');
+    }).join(' · ');
+    const changed = options.some(o => typeof o.running === 'boolean' && o.running !== o.active) ||
+      (t.runningFinCacheMinutes && t.finCacheMinutes && t.runningFinCacheMinutes !== t.finCacheMinutes);
     const active = options.filter(o => o.active);
     let label;
     if (options.every(o => o.choice === 'default')) label = 'Predefinite';
@@ -1778,6 +1783,7 @@
     get('pxg3-affinity-note').hidden = panel.hidden || typeof tuning.pxg3Affinity === 'boolean';
     get('pxg3-fin-cache').parentElement.hidden = typeof tuning?.pxg3FinCache !== 'boolean';
     get('pxg3-fin-note').hidden = panel.hidden || typeof tuning.pxg3FinCache !== 'boolean' || tuning.finCacheAvailable;
+    finDurationControls(endpoint?.connectionId, tuning, !canAct() || qemuBusy());
     panel.querySelectorAll('[data-tuning]').forEach(control => {
       const value = tuning?.[control.dataset.tuning];
       control.disabled = panel.hidden || !canAct() || qemuBusy() || typeof value !== 'boolean' ||

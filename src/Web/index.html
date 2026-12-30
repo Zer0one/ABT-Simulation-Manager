@@ -333,10 +333,24 @@
         <section class="bar" id="qemu-tuning" aria-labelledby="tuning-title" hidden>
           <div>
             <h2 id="tuning-title">Ottimizzazioni · PXG3</h2>
-            <p class="sub" id="fin-cache-note">La cache FIN riutilizza il catalogo dei componenti quando riapri il Graphics Builder nella stessa sessione. Le modifiche si applicano dal prossimo Avvia.</p>
+            <p class="sub" id="fin-cache-note">La durata decorre dalla prima lettura del catalogo e vale per tutti i PXG3 con cache FIN attiva.
+              Per rileggerlo subito, chiudi il Builder, premi F5 nella pagina operatore e riapri con Edit.
+              Per applicare le modifiche alle VM già attive usa <strong>Ferma</strong> e poi <strong>Avvia</strong>.</p>
             <p class="sub" id="fin-cache-pack" hidden>Per attivarla importa l’Unofficial Pack PXG3 con il modulo FIN.</p>
           </div>
-          <label><input id="pxg3-fin-cache" type="checkbox" aria-describedby="fin-cache-note fin-cache-pack" disabled> Cache componenti FIN</label>
+          <div class="fin-options">
+            <label><input id="pxg3-fin-cache" type="checkbox" aria-describedby="fin-cache-note fin-cache-pack" disabled> Cache componenti FIN</label>
+            <form id="fin-duration-form" autocomplete="off" hidden>
+              <label for="pxg3-fin-minutes">Durata FIN</label>
+              <div>
+                <input id="pxg3-fin-minutes" type="number" inputmode="numeric" min="1" max="1440" step="1"
+                       aria-describedby="fin-duration-unit fin-duration-range" required disabled>
+                <span id="fin-duration-unit" class="sub">min</span>
+                <button id="fin-duration-apply" type="submit" disabled>Applica</button>
+              </div>
+              <output id="fin-duration-range" class="sub" hidden>Inserisci un numero intero da 1 a 1440.</output>
+            </form>
+          </div>
         </section>
       </section>
     </main>

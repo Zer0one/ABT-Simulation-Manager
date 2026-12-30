@@ -228,6 +228,7 @@ void CheckQemuTuning(){
         new {pxcCache=true,pxcAffinity=true,pxg3Cache=true});
     helper=new Engine();
     Expect(true,true,true);
+    Check(TuningInfo().GetProperty("pxg3FinCacheMinutes").GetInt32()==2,"Legacy settings lost FIN default");
     Act(4,"start");
     Check(Lease(4) is {Cache256:true,CpuSlot:null,SecondCpuSlot:null},"Legacy settings pinned PXG3");
     Ok(helper.Execute(Tune("pxg3Affinity",1)));
@@ -275,6 +276,42 @@ void CheckQemuTuning(){
     helper.Dispose();
     helper=new Engine();
     Expect(true,false,false);
+}
+
+void CheckFinDuration(){
+    const string mode="pxg3FinCacheMinutes";
+    JsonElement Info()=>Row(4).GetProperty("tuning");
+    Check(TuningInfo().GetProperty(mode).GetInt32()==2 &&
+        Row(0).GetProperty("tuning").GetProperty("finCacheMinutes").ValueKind==JsonValueKind.Null,
+        "Unexpected family FIN duration defaults");
+    var change=Tune(mode,1);
+    foreach(var bad in new int?[]{null,-1,0,1441})
+        Check(!helper.Execute(change with{Number=bad}).Ok,"Invalid FIN duration accepted");
+    Check(helper.Execute(change,remote:true).Status==403,"Remote FIN duration accepted");
+    Act(4,"setStationTuning","default,default,on");
+    var start=Cmd(4,"start");
+    Ok(helper.Execute(change));
+    Check(!helper.Execute(change).Ok && !helper.Execute(start).Ok,"Stale FIN settings accepted");
+    Act(4,"start");
+    Check(Lease(4) is {FinCache:true,FinCacheMinutes:1},"Per-station FIN override ignored duration");
+    var old=JsonSerializer.SerializeToNode(Lease(4),Local.Json)!.AsObject();
+    old.Remove("finCacheMinutes");
+    Check(old.Deserialize<VmLease>(Local.Json)!.FinCacheMinutes==2,"Legacy active FIN duration migration failed");
+    Act(4,"pause");
+    Ok(helper.Execute(Tune(mode,1440)));
+    helper.Dispose();
+    helper=new Engine();
+    WaitStatus(s=>!s.GetProperty("autoStart").GetProperty("busy").GetBoolean());
+    Check(Info().GetProperty("finCacheMinutes").GetInt32()==1440 &&
+          Info().GetProperty("runningFinCacheMinutes").GetInt32()==1,"Changed paused lease or lost FIN duration");
+    Act(4,"stop");
+    Act(4,"start");
+    Check(Lease(4) is {FinCache:true,FinCacheMinutes:1440},"New FIN duration not applied");
+    Act(4,"stop");
+    Act(4,"setStationTuning","default,default,default");
+    Act(4,"start");
+    Check(Info().GetProperty("runningFinCacheMinutes").ValueKind==JsonValueKind.Null,"Disabled FIN exposed duration");
+    Act(4,"stop");
 }
 
 void CheckStationTuning(){
@@ -511,6 +548,8 @@ try {
     Console.WriteLine("OK - Project start, partial stops, retries, selection, delay and volatile state.");
     CheckQemuTuning();
     Console.WriteLine("OK - QEMU settings, PXC and PXG3 leases, persistence, CPU allocation and reuse.");
+    CheckFinDuration();
+    Console.WriteLine("OK - FIN duration, legacy leases, station override, pending changes and persistence.");
     CheckStationTuning();
     Console.WriteLine("OK - Per-station tuning, partial overrides, active sessions, auto start and inheritance.");
 } finally {

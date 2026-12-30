@@ -84,6 +84,7 @@ internal static class PxcPack {
     public static bool Valid()=>UnofficialPack.HasPxc;
 }
 internal static class FinCatalog {
+    public const int DefaultMinutes=2, MaxMinutes=1440;
     public static bool Module;
     public static bool Available=>Module&&UnofficialPack.Installed;
 }
@@ -167,7 +168,8 @@ internal static class VmProcess {
     }
 }
 internal sealed record MonitorRequest(string Op,string? Id=null,string? Generation=null,string? FirmwareId=null,int? Tap=null,
-    string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null,string? Profile=null,bool FinCache=false);
+    string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null,string? Profile=null,bool FinCache=false,
+    int FinCacheMinutes=FinCatalog.DefaultMinutes);
 internal sealed record MonitorResult(string State,int Pid,long Started,string? Error=null,bool ForceStop=false,
     string? LinkIssue=null,string? CurrentIp=null,string? PrimaryHint=null);
 internal static class MonitorWorker {
@@ -176,6 +178,7 @@ internal static class MonitorWorker {
         if(req.Op=="start"){
             Local.Require(req.Profile!=null&&req.Profile==vm.Profile,"Missing or inconsistent profile");
             Local.Require(req.FinCache==vm.FinCache&&(!req.FinCache||req.Profile=="pxg3"),"Unexpected FIN cache option");
+            Local.Require(req.FinCacheMinutes==vm.FinCacheMinutes,"Inconsistent FIN duration in worker request");
             Fixture.Profiles[instance]=req.Profile!;
         }
         if(req.Op=="status")Fixture.Polls.AddOrUpdate(instance,1,(_,n)=>n+1);

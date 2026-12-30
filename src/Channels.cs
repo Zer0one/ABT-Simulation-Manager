@@ -108,7 +108,8 @@ internal static class Channels
     }
 }
 
-internal record MonitorRequest(string Op,string? Id=null,string? Generation=null,string? FirmwareId=null,int? Tap=null,string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null,string? Profile=null,bool FinCache=false);
+internal record MonitorRequest(string Op,string? Id=null,string? Generation=null,string? FirmwareId=null,int? Tap=null,string? DeviceId=null,string? Model=null,bool Npcap=false,string? DiskRoot=null,string? Profile=null,bool FinCache=false,
+    int FinCacheMinutes=FinCatalog.DefaultMinutes);
 internal record MonitorResult(string State,int Pid,long Started,string? Error=null,bool ForceStop=false,string? LinkIssue=null,
     string? CurrentIp=null,string? PrimaryHint=null);
 internal sealed class MonitorWorker(bool isolated=false):IDisposable
@@ -144,7 +145,7 @@ internal sealed class MonitorWorker(bool isolated=false):IDisposable
                 var layer=Firmware.Layer(req.Id!,req.Generation!,req.DiskRoot);
                 Local.Require(File.Exists(layer),"Disco della AS non disponibile.");
                 if(!isolated&&UnofficialPack.IsCustom(model))
-                    FinCatalog.Prepare(UnofficialPack.Get(model),layer,req.FinCache);
+                    FinCatalog.Prepare(UnofficialPack.Get(model),layer,req.FinCache,req.FinCacheMinutes);
                 guest=new Guest(layer,Firmware.Mac(req.Id!),tapName,model,networkPort:network?.Port,stationProfile:req.Profile);
                 network?.Attach(guest.Pid);
             }

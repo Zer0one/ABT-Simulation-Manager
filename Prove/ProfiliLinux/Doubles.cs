@@ -48,6 +48,10 @@ internal static class PxcPack {
     public static string Root=>Path.Combine(Local.Root,"pack");
     public static bool Valid()=>Directory.Exists(Root);
 }
+internal static class FinCatalog {
+    public const int DefaultMinutes=2, MaxMinutes=1440;
+    public static bool Available=>true;
+}
 internal static class UnofficialPack {
     internal sealed record Pack(string Family,bool Busy,bool Valid);
     public static bool Installed=>true;

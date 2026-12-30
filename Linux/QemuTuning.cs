@@ -3,14 +3,14 @@ namespace AbtSim;
 internal sealed partial class Engine
 {
     sealed record Tuning(bool PxcCache=false, bool PxcAffinity=false, bool Pxg3Cache=false, bool Pxg3Affinity=false,
-        bool Pxg3FinCache=false);
+        bool Pxg3FinCache=false, int Pxg3FinCacheMinutes=FinCatalog.DefaultMinutes);
     static string TuningFile => Path.Combine(Local.Root,"qemu-tuning.json");
     Tuning tuning=new();
     string tuningRevision=NewRevision();
 
     void LoadTuning() => tuning=PrivateSettings.Load<Tuning>(TuningFile) ?? new();
     object TuningInfo() => new {tuning.PxcCache,tuning.PxcAffinity,tuning.Pxg3Cache,tuning.Pxg3Affinity,
-        tuning.Pxg3FinCache,finCacheAvailable=FinCatalog.Available,revision=tuningRevision};
+        tuning.Pxg3FinCache,tuning.Pxg3FinCacheMinutes,finCacheAvailable=FinCatalog.Available,revision=tuningRevision};
 
     void RequireFinCache() => Local.Require(packWrite!="PXG3" && FinCatalog.Available,
         "Per attivare la cache FIN importa l’Unofficial Pack PXG3 con il modulo FIN.");
@@ -19,7 +19,10 @@ internal sealed partial class Engine
     {
         Local.Require(!qemuBusy,"Operazione APT in corso.");
         Local.Require(req.Revision==tuningRevision,"Ottimizzazioni QEMU cambiate. Aggiorna la vista.");
-        Local.Require(req.Number is 0 or 1,"Selezione non valida.");
+        if(req.Mode=="pxg3FinCacheMinutes")
+            Local.Require(req.Number is >=1 and <=FinCatalog.MaxMinutes,
+                $"Inserire una durata FIN da 1 a {FinCatalog.MaxMinutes} minuti.");
+        else Local.Require(req.Number is 0 or 1,"Selezione non valida.");
         bool value=req.Number==1;
         if(req.Mode=="pxg3FinCache" && value)RequireFinCache();
         var next=req.Mode switch {
@@ -28,6 +31,7 @@ internal sealed partial class Engine
             "pxg3Cache" => tuning with {Pxg3Cache=value},
             "pxg3Affinity" => tuning with {Pxg3Affinity=value},
             "pxg3FinCache" => tuning with {Pxg3FinCache=value},
+            "pxg3FinCacheMinutes" => tuning with {Pxg3FinCacheMinutes=req.Number!.Value},
             _ => throw new OperatorError("Ottimizzazione QEMU non disponibile.")
         };
         if(next!=tuning){
@@ -59,6 +63,8 @@ internal sealed partial class Engine
             finCache=extra?Choice(slot?.FinCacheOverride):null,
             defaultFinCache=extra?defaults.FinCache:(bool?)null,
             runningFinCache=extra?slot?.Lease?.FinCache:null,
+            finCacheMinutes=extra?tuning.Pxg3FinCacheMinutes:(int?)null,
+            runningFinCacheMinutes=extra && slot?.Lease is {FinCache:true} live ? live.FinCacheMinutes : (int?)null,
             finCacheAvailable=extra?hasFinModule:(bool?)null
         };
     }

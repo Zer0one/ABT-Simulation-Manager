@@ -4,11 +4,13 @@
 // Browser in un profilo temporaneo, API e archivi sintetici, nessuna AS reale.
 // Con --project esegue solo i test dei comandi di progetto e dei profili per AS.
 // Con --tuning verifica solo le ottimizzazioni QEMU della GUI Linux.
+// Con --fin-duration verifica la durata della cache FIN nelle due GUI.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const tuningTests = process.argv.includes('--tuning');
+const finDurationTests = process.argv.includes('--fin-duration');
 
 async function check(browser, gui, helper = 'linux', legacy = false, lan = false, forceRemote = false) {
   const page = await browser.newPage({ acceptDownloads: true });
@@ -60,6 +62,13 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       {id:'bad',label:'APT',version:null,installed:false,available:false,reason:'Macchina non supportata'}
     ]
   };
+  if (finDurationTests) {
+    inventory.unofficialModels = ['PXG3.W100-2'];
+    Object.assign(inventory.qemu.tuning, {pxg3FinCache:false,finCacheAvailable:true,pxg3FinCacheMinutes:2});
+    Object.assign(inventory.stations[2], {model:'PXG3.W100-2',profile:'pxg3',profileMode:'pxg3',canChangeTuning:true,
+      tuning:{finCache:'on',defaultFinCache:false,finCacheAvailable:true,runningFinCache:true,
+        finCacheMinutes:2,runningFinCacheMinutes:2}});
+  }
   if (tuningTests && linux && !legacy) {
     inventory.unofficialModels = ['PXG3.W100-2'];
     const pxc = { cache:'default',affinity:'default',defaultCache:true,defaultAffinity:false,
@@ -150,9 +159,13 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     }
     if (cmd.op === 'qemuTune') {
       const t = inventory.qemu.tuning;
-      if (rejectQemu || t.revision !== cmd.revision || typeof t[cmd.mode] !== 'boolean')
+      const duration = finDurationTests && cmd.mode === 'pxg3FinCacheMinutes';
+      const valid = duration ? Number.isInteger(cmd.number) && cmd.number >= 1 && cmd.number <= 1440 :
+        typeof t[cmd.mode] === 'boolean';
+      if (rejectQemu || t.revision !== cmd.revision || !valid)
         return route.fulfill({status:409,json:{ok:false,error:'Revisione non valida'}});
-      t[cmd.mode] = cmd.number === 1;
+      t[cmd.mode] = duration ? cmd.number : cmd.number === 1;
+      if (duration) inventory.stations[2].tuning.finCacheMinutes = cmd.number;
       t.revision = 't-' + (++tuningRevision);
       return res(null);
     }
@@ -460,6 +473,54 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
     await ready();
+    if (finDurationTests) {
+      const tab = get(linux ? '#qemu-tab' : '[data-view=keys]');
+      await tab.click();
+      const field = get('#pxg3-fin-minutes'), apply = get('#fin-duration-apply');
+      await field.waitFor();
+      assert.equal(await field.inputValue(),'2');
+      assert.ok(await apply.isDisabled());
+      assert.ok(!await get('#pxg3-fin-cache').isChecked());
+      for (const width of [390,768,1280]) {
+        await page.setViewportSize({width,height:800});
+        assert.ok(await get('#qemu-tuning').evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+      }
+      for (const invalid of ['','0','1.5','1441']) {
+        await field.fill(invalid);
+        assert.ok(await apply.isDisabled());
+        assert.ok(await get('#fin-duration-range').isVisible());
+      }
+      assert.equal(sent.length,0);
+      for (const [i,value] of [1,1440,30].entries()) {
+        await field.fill(String(value));
+        if (!i) {
+          // Un aggiornamento dello stato mentre si digita deve conservare la bozza.
+          const t = inventory.qemu.tuning;
+          t.pxg3FinCache = true;
+          await get('#pxg3-fin-cache:checked').waitFor({timeout:8500});
+          assert.equal(await field.inputValue(),String(value));
+          await field.press('Enter');
+        } else await apply.click();
+        await page.waitForFunction(() => !document.querySelector('#pxg3-fin-minutes').disabled &&
+          document.querySelector('#fin-duration-apply').disabled);
+        assert.equal(sent.length,i+1);
+        const {op,mode,number,revision} = sent[i].cmd;
+        assert.deepEqual([op,mode,number,revision],['qemuTune','pxg3FinCacheMinutes',value,'t-'+(i+1)]);
+        assert.equal(await field.inputValue(),String(value));
+      }
+      await get('[data-view=stations]').click();
+      const row = get('[data-station=c]');
+      const pendingText = linux ? await row.locator('[data-station-tuning]').getAttribute('title') : await row.innerText();
+      assert.match(pendingText,/2 min/);
+      assert.match(pendingText,/30 min/);
+      await tab.click();
+      delete inventory.qemu.tuning.pxg3FinCacheMinutes;
+      await field.waitFor({state:'hidden',timeout:8500});
+      assert.ok(await get('#pxg3-fin-cache').isVisible());
+      assert.deepEqual(errors,[]);
+      console.log('OK FIN duration',gui);
+      return;
+    }
     if (tuningTests) {
       await checkStationTuning();
       if (local && !legacy) {
@@ -1101,6 +1162,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const browser = await chromium.launch({executablePath:process.env.ABT_TEST_BROWSER});
   try {
     await check(browser,'Linux');
+    if (finDurationTests) return await check(browser,'src','windows');
     await check(browser,'Linux','linux',false,false,true);
     if (tuningTests) {
       await check(browser,'Linux','linux',false,true);

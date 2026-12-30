@@ -2,11 +2,15 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.36** e **Linux 0.1.30**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.37** e **Linux 0.1.31**.
 
 Per accelerare le riaperture del Graphics Builder sui PXG3 simulati, importa il pack privato PXG3 1.1 e abilita **Cache componenti FIN**. Su Linux è in **QEMU → Ottimizzazioni**, su Windows in **Chiavi Siemens → Ottimizzazioni · PXG3**. Puoi cambiare la scelta per una singola WS in **Stazioni**. La cache è disattivata di default. Se il PXG3 è acceso, usa **Ferma** e poi **Avvia** quando puoi interromperlo.
 
-Da **Edit**, la prima apertura scarica l’intero catalogo. Per due minuti le riaperture dalla stessa finestra operatore possono riutilizzare i componenti in memoria. FIN controlla l’utente e rilegge i modelli ogni volta. Dopo modifiche esterne alle librerie, ricarica la finestra operatore per ottenere subito un catalogo nuovo. [Dettagli e limiti](../Linux/README.md#cache-componenti-fin).
+In **Durata FIN** inserisci un numero intero da 1 a 1.440 minuti e premi **Applica** o Invio. Il valore predefinito è **2 minuti (120 secondi)**. La durata è comune ai PXG3 con cache attiva, anche quando la abiliti per una sola WS. Per applicare una modifica a una WS già accesa, usa **Ferma** e poi **Avvia**. Il comando **Riavvia** mantiene il processo QEMU e la durata precedente. Il pack 1.1 già installato resta valido.
+
+Il tempo decorre dalla lettura completa del catalogo. Riaprire il Builder non prolunga la scadenza. Dopo un Load o una modifica alle librerie, salva il lavoro, chiudi il Builder, premi **F5 nella pagina operatore** da cui hai aperto **Edit**, poi riapri con **Edit**. La pagina operatore conserva la cache in memoria, quindi ricaricare il solo Builder può lasciarla attiva.
+
+Da **Edit**, la prima apertura scarica l’intero catalogo. Fino alla scadenza le riaperture dalla stessa finestra operatore possono riutilizzare i componenti in memoria. FIN controlla l’utente e rilegge i modelli ogni volta. [Dettagli e limiti](../Linux/README.md#cache-componenti-fin).
 
 Per mostrare nomi brevi o descrizioni nell’albero Equipments di Graphics Builder usa [FIN · Etichette Equipments](../Chrome/README.md). L’estensione Chrome ha un pacchetto separato e funziona anche sui PXG3 fisici.
 

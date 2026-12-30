@@ -412,7 +412,7 @@ internal sealed partial class Engine : IDisposable
     string Revision(string id, Station s, string state)
     {
         string version=Profile(s.Model,slots.GetValueOrDefault(id)) switch {
-            "pxg3"=>packRevision,"pxc"=>keyRevision+pxcRevision,_=>keyRevision
+            "pxg3"=>$"{packRevision}|{tuning.Pxg3FinCacheMinutes}","pxc"=>keyRevision+pxcRevision,_=>keyRevision
         };
         var defaults=FamilyTuning(UnofficialPack.IsCustom(s.Model));
         return Local.Hash($"{id}|{s.Model}|{s.Ip}|{s.Instance}|{s.UdpPort}|{state}|{changes.GetValueOrDefault(id)}|{version}|{network.DeviceId}|{(state=="stopped"?qemuRevision:null)}|{defaults.Cache}|{defaults.Affinity}|{defaults.FinCache}");
@@ -791,7 +791,7 @@ internal sealed partial class Engine : IDisposable
             var cpus=NextCpuSlots(extra,slot.AffinityOverride??defaults.Affinity);
             var lease=new VmLease(tap,NewRevision(),station,slot.Firmware==null,network.DeviceId,profile,
                 slot.CacheOverride??defaults.Cache,cpus.First,cpus.Second,
-                extra && (slot.FinCacheOverride??defaults.FinCache) && FinCatalog.Available);
+                extra && (slot.FinCacheOverride??defaults.FinCache) && FinCatalog.Available,tuning.Pxg3FinCacheMinutes);
             string identity=extra?Vm.Fingerprint(UnofficialPack.Get(model)):firmware;
             Save(id,slot with {Code=station.Code,Project=project?.Name??slot.Project,Model=model,Firmware=identity,Lease=lease});
             active.Add(id,new VmControl(id,lease));

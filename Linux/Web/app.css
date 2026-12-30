@@ -553,11 +553,17 @@ footer output[data-level=ok] { color:var(--positive); font-weight:500 }
   column-gap:16px; padding:6px var(--pad); border-bottom:1px solid var(--edge)
 }
 .tuning-line label { width:fit-content }
+.fin-options,#fin-duration-form,#fin-duration-form > div { display:flex; align-items:center; gap:6px; min-width:0 }
+.fin-options,#fin-duration-form { flex-wrap:wrap; gap:4px 8px; font-size:13px }
+.fin-options { column-gap:20px }
+#pxg3-fin-minutes { width:80px; min-width:0 }
+#pxg3-fin-minutes,#fin-duration-apply { min-height:30px; padding:4px 8px }
+#fin-duration-range { flex-basis:100%; color:var(--red) }
 #tuning-note { padding:10px var(--pad) 14px; border-bottom:1px solid var(--edge) }
 @container (max-width:650px) {
   .tuning-line { grid-template-columns:6ch minmax(0,1fr) }
   .tuning-line strong { align-self:start; margin-top:7px }
-  .tuning-line label { grid-column:2 }
+  .tuning-line label,.tuning-line .fin-options { grid-column:2 }
 }
 @container (max-width:730px) {
   .qemu-line { grid-template-columns:minmax(0,1fr) minmax(0,1fr) }
