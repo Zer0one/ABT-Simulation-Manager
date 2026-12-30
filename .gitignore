@@ -5,6 +5,16 @@
 !/.github/
 /.github/*
 !/.github/README.md
+!/Chrome/
+/Chrome/*
+!/Chrome/README.md
+!/Chrome/FinLabels/
+/Chrome/FinLabels/*
+!/Chrome/FinLabels/manifest.json
+!/Chrome/FinLabels/*.js
+!/Chrome/FinLabels/popup.css
+!/Chrome/FinLabels/popup.html
+!/Chrome/FinLabels/icon-*.png
 !/ABTSimulationManager.ico
 !/Compila.ps1
 !/Aggiorna da GitHub.cmd
@@ -41,6 +51,7 @@
 !/Prove/SerialeIsolato/README.md
 !/Prove/TapLinux/TestPool.sh
 !/Prove/ParitaGui/prova.js
+!/Prove/FinLabels/test.js
 !/Prove/ParitaLinux/TestManager.sh
 !/Prove/ParitaLinux/TestBacnet.sh
 !/Prove/ParitaLinux/TestQemu.sh

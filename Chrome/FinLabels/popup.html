@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <title>Etichette Equipments</title>
+  <link rel="stylesheet" href="popup.css">
+  <script defer src="popup.js"></script>
+</head>
+<body>
+  <header>
+    <img alt="" src="icon-32.png" width="28" height="28">
+    <strong>Equipments</strong>
+    <label class="power"><span id="state">Attiva</span><input id="enabled" type="checkbox" role="switch" aria-label="Etichette personalizzate" disabled></label>
+  </header>
+  <fieldset disabled>
+    <legend>Mostra nell’albero</legend>
+    <label><input type="radio" name="labelMode" value="description"><span>Descrizione<small>Humidity evaluation</small></span></label>
+    <label><input type="radio" name="labelMode" value="name"><span>Nome<small>HuEval</small></span></label>
+    <label><input type="radio" name="labelMode" value="both"><span>Nome e descrizione<small>HuEval · Humidity evaluation</small></span></label>
+  </fieldset>
+  <footer>La scelta vale per tutti i Graphics Builder aperti in questo profilo Chrome.</footer>
+</body>
+</html>

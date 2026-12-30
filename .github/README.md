@@ -4,6 +4,8 @@ Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’He
 
 Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.35** e **Linux 0.1.29**.
 
+Per mostrare nomi brevi o descrizioni nell’albero Equipments di Graphics Builder usa [FIN · Etichette Equipments](../Chrome/README.md). L’estensione Chrome ha un pacchetto separato e funziona anche sui PXG3 fisici.
+
 Su Linux, in **QEMU → Ottimizzazioni**, puoi attivare la cache TCG da 256 MiB e l’affinità CPU fissa separatamente per PXC e PXG3. In **Stazioni → Ottimizzazioni** puoi personalizzare una o entrambe le scelte per una singola AS. Le modifiche valgono dal prossimo avvio del processo QEMU. [Uso e dettagli](../Linux/README.md#qemu).
 
 ## Comandi di progetto e profili delle AS

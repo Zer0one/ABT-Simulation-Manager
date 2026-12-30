@@ -1,0 +1,52 @@
+{
+  "manifest_version": 3,
+  "name": "FIN · Etichette Equipments",
+  "version": "1.0.0",
+  "minimum_chrome_version": "111",
+  "description": "Mostra il nome breve, la descrizione o entrambi nell’albero Equipments di Graphics Builder.",
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_title": "Etichette Equipments",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icon-16.png",
+      "32": "icon-32.png"
+    }
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "32": "icon-32.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*/graphicsBuilder/desigo/*",
+        "https://*/graphicsBuilder/desigo",
+        "http://*/graphicsBuilder/desigo/*",
+        "http://*/graphicsBuilder/desigo"
+      ],
+      "js": [
+        "preference.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://*/graphicsBuilder/desigo/*",
+        "https://*/graphicsBuilder/desigo",
+        "http://*/graphicsBuilder/desigo/*",
+        "http://*/graphicsBuilder/desigo"
+      ],
+      "js": [
+        "labels.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_idle"
+    }
+  ]
+}
