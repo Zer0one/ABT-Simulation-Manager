@@ -162,6 +162,11 @@ internal sealed class GuiProjects
         // restano disabilitati finché mancano stato e revisione del destinatario.
         Answer result;
         try{result=await send(request);}
+        // La pipe assente dà TimeoutException in ConnectAsync. Solo a pipe
+        // connessa può scadere il tempo di lettura dell'inventario.
+        catch(OperationCanceledException) when(local){
+            result=new(false,null,"Tempo di attesa dell’inventario scaduto.",504);
+        }
         catch(Exception e) when(e is IOException or TimeoutException or OperatorError or OperationCanceledException){
             result=new(false,null,e is OperatorError?e.Message:"Helper non raggiungibile.",503);
         }
@@ -180,6 +185,7 @@ internal sealed class GuiProjects
         }else{
             state=JsonSerializer.SerializeToNode(new{
                 helperError=string.IsNullOrWhiteSpace(result.Error)?"Helper non raggiungibile.":result.Error,
+                helperBusy=GuiRequests.InventoryBusy(result),
                 projectId=mirrored?SimulationProject.Unavailable:request.ProjectId,hasSessions=sessions,
                 stations=stations.Where(s=>!UnofficialPack.IsCustom(s.Model)).Select(s=>new{s.Id,s.Code,s.Description,s.Model,s.Instance,s.Ip,
                     mac=SimulationProject.VmMac(snapshot!.StationKey(s)).ToUpperInvariant(),

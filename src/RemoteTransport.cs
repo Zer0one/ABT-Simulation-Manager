@@ -27,6 +27,7 @@ internal sealed record RemoteEndpoint(string Ip,int Port,string Code)
 internal sealed partial class RemoteTransport : IAsyncDisposable
 {
     const string Route="/v1/request";
+    internal const int InventorySeconds=15;
     const int RequestLimit=2*1024*1024, ReplyLimit=4*1024*1024;
     const SslProtocols Protocols=SslProtocols.Tls12|SslProtocols.Tls13;
     const string UnknownOutcome="Verificare lo stato della AS prima di riprovare.";
@@ -240,7 +241,7 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
         var body=JsonSerializer.SerializeToUtf8Bytes(request,Local.Json);
         if(body.Length>RequestLimit)throw new OperatorError("Richiesta troppo grande per l’Helper remoto.");
         int connections=0;
-        bool pinFailed=false;
+        bool pinFailed=false,verified=false;
         using var handler=new SocketsHttpHandler{
             UseCookies=false,UseProxy=false,AllowAutoRedirect=false,
             MaxResponseHeadersLength=16,ConnectTimeout=TimeSpan.FromSeconds(8),
@@ -261,13 +262,14 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
                     // completa scambiata fuori banda, mai dal primo collegamento.
                     pinFailed=cert is not X509Certificate2 c || DateTime.Now<c.NotBefore || DateTime.Now>c.NotAfter ||
                         !CryptographicOperations.FixedTimeEquals(pin,c.GetCertHash(HashAlgorithmName.SHA256));
-                    return !pinFailed;
+                    verified=!pinFailed;
+                    return verified;
                 }
             }
         };
         using var http=new HttpClient(handler){
             Timeout=TimeSpan.FromSeconds(relay!=null || request.Op is "import" or "export"
-                ?850:request.Op=="start"?StartupTimeouts.ClientSeconds:200),
+                ?850:request.Op switch { "status"=>InventorySeconds, "start"=>StartupTimeouts.ClientSeconds, _=>200 }),
             MaxResponseContentBufferSize=ReplyLimit};
         using var message=new HttpRequestMessage(HttpMethod.Post,$"https://{peer}{Route}"){
             Version=HttpVersion.Version11,VersionPolicy=HttpVersionPolicy.RequestVersionExact,
@@ -281,11 +283,16 @@ internal sealed partial class RemoteTransport : IAsyncDisposable
             using var response=await http.SendAsync(message,cancel).ConfigureAwait(false);
             if(response.StatusCode==HttpStatusCode.Forbidden)
                 throw new OperatorError("Accesso negato. Verificare codice e IP della GUI autorizzata.");
+            if(request.Op=="status" && response.StatusCode==HttpStatusCode.GatewayTimeout)
+                return new(false,null,"Tempo di attesa dell’inventario scaduto.",504);
             if(response.StatusCode!=HttpStatusCode.OK || response.Content.Headers.ContentType?.MediaType!="application/json")
                 throw new OperatorError("L’Helper remoto non ha confermato il comando. "+UnknownOutcome);
             var bytes=await response.Content.ReadAsByteArrayAsync(cancel).ConfigureAwait(false);
             return JsonSerializer.Deserialize<Answer>(bytes,Local.Json)??throw new JsonException();
         }catch(OperationCanceledException) when(!cancel.IsCancellationRequested){
+            // Un timeout di connessione non dimostra che l'Helper sia raggiungibile.
+            if(request.Op=="status" && verified)
+                return new(false,null,"Tempo di attesa dell’inventario scaduto.",504);
             throw new OperatorError("Tempo di attesa dell’Helper remoto scaduto. "+UnknownOutcome);
         }catch(HttpRequestException) when(pinFailed){
             throw new OperatorError("Certificato dell’Helper remoto diverso o scaduto. Verificare l’abbinamento.");

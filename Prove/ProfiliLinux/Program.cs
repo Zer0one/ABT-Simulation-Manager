@@ -419,7 +419,18 @@ try {
     using(var entered=new ManualResetEventSlim())
     using(var release=new ManualResetEventSlim()){
         BridgeControl.BeforeQuery=()=>{entered.Set();Check(release.Wait(5000),"Bridge timeout");};
-        var task=Task.Run(()=>helper.Execute(start));
+        using var requested=new ManualResetEventSlim();
+        Task<Answer> task;
+        lock(helper.TestGate){
+            task=Task.Factory.StartNew(()=>{requested.Set();return helper.Execute(start);},
+                TaskCreationOptions.LongRunning);
+            Check(requested.Wait(2000),"Missing start");
+            var blocked=Task.Factory.StartNew(()=>helper.Execute(new("status",project.Id,Snapshot:project),remote:true),
+                TaskCreationOptions.LongRunning).Result;
+            Check(blocked.Status==409 && JsonSerializer.SerializeToElement(blocked.Data).GetProperty("helperBusy").GetBoolean(),
+                "Unmarked status contention");
+            Check(!task.Wait(100),"Start rejected during brief inventory contention");
+        }
         try{
             Check(entered.Wait(5000),"Pending startup");
             Pack("removeUnofficial",false);

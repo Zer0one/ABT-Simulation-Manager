@@ -53,6 +53,7 @@ internal static class PrivateSettings
 internal sealed class RemoteClient
 {
     const int Protocol = 3, DefaultPort = 47890;
+    internal const int InventorySeconds = 15;
     const string UnknownOutcome = "Verifica lo stato della AS prima di riprovare.";
     static readonly string FilePath = Path.Combine(Local.Profile, "gui-helper.json");
     sealed record Endpoint(string Ip, int Port, string Code)
@@ -180,7 +181,7 @@ internal sealed class RemoteClient
 
     static async Task<Answer> Call(Endpoint target, Request request, CancellationToken cancel,StationHttp? transfer=null)
     {
-        bool pinFailed = false;
+        bool pinFailed = false, verified = false;
         try {
             var (peer, selected, pin, token) = Decode(target);
             var local = Source(peer.Address, selected);
@@ -208,13 +209,14 @@ internal sealed class RemoteClient
                     RemoteCertificateValidationCallback = (_, cert, _, _) => {
                         pinFailed = cert is not X509Certificate2 c || DateTime.Now < c.NotBefore || DateTime.Now > c.NotAfter ||
                             !CryptographicOperations.FixedTimeEquals(pin, c.GetCertHash(HashAlgorithmName.SHA256));
-                        return !pinFailed;
+                        verified = !pinFailed;
+                        return verified;
                     }
                 }
             };
             using var http = new HttpClient(handler) {
                 Timeout = TimeSpan.FromSeconds(transfer!=null || request.Op is "import" or "export"
-                    ? 850 : request.Op switch { "hello" => 10, "status" => 15, "start" => 465, _ => 200 }),
+                    ? 850 : request.Op switch { "hello" => 10, "status" => InventorySeconds, "start" => 465, _ => 200 }),
                 MaxResponseContentBufferSize = 4 * 1024 * 1024
             };
             using var message = new HttpRequestMessage(HttpMethod.Post, $"https://{peer}/v1/request") {
@@ -228,6 +230,8 @@ internal sealed class RemoteClient
             using var response = await http.SendAsync(message, cancel);
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
                 return new(false, null, "Accesso negato. Verifica codice e IP della GUI autorizzata.", 403);
+            if (request.Op=="status" && response.StatusCode==HttpStatusCode.GatewayTimeout)
+                return new(false,null,"Tempo di attesa dell’inventario scaduto.",504);
             if (response.StatusCode != HttpStatusCode.OK || response.Content.Headers.ContentType?.MediaType != "application/json")
                 return new(false, null, "L’Helper remoto non ha confermato il comando. " + UnknownOutcome, 502);
             var bytes = await response.Content.ReadAsByteArrayAsync(cancel);
@@ -235,6 +239,9 @@ internal sealed class RemoteClient
         } catch (OperatorError e) {
             return new(false, null, e.Message, 400);
         } catch (OperationCanceledException) {
+            if (request.Op=="status") return verified && !cancel.IsCancellationRequested
+                ? new(false,null,"Tempo di attesa dell’inventario scaduto.",504)
+                : new(false,null,"Helper remoto non raggiungibile.",503);
             return new(false, null, "Operazione interrotta o tempo di attesa scaduto. " + UnknownOutcome, 504);
         } catch (HttpRequestException) when (pinFailed) {
             return new(false, null, "Certificato dell’Helper diverso o scaduto. Verifica l’abbinamento.", 503);

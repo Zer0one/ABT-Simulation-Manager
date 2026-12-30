@@ -95,8 +95,10 @@ internal sealed partial class Manager:IDisposable
         Interlocked.Exchange(ref lastPing,Environment.TickCount64);
         bool entered=false;
         try{
-            Monitor.TryEnter(gate,500,ref entered);
-            if(!entered)return new(false,null,"Helper occupato. Riprovare dopo l’aggiornamento.",409);
+            // Una sola richiesta di Avvia può attendere l'inventario già in corso.
+            Monitor.TryEnter(gate,input.Op=="start"?3000:500,ref entered);
+            if(!entered)return new(false,input.Op=="status"?new {helperBusy=true}:null,
+                "Helper occupato. Riprovare dopo l’aggiornamento.",409);
             Local.Require(!disposed,"Helper in chiusura.");
             if(Busy && input.Op is "keySet" or "helperFolder" or "network" or "exportRuntime" or "deployRuntime")
                 return new(false,null,"Attendere la fine delle operazioni sulle AS e sulle TAP.",409);

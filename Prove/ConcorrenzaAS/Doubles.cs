@@ -6,6 +6,10 @@ using System.Text.Json;
 
 namespace AbtSim;
 
+internal sealed partial class Manager {
+    internal object TestGate=>gate;
+}
+
 // Nessun adattatore, profilo, componente Siemens o processo esterno.
 // Ogni attesa viene controllata dalla prova anziché da un ritardo arbitrario.
 internal static class Fixture {

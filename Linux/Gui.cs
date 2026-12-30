@@ -58,7 +58,8 @@ internal sealed class Gui : IDisposable
         Local.Require(bytes.Length<=Program.ApiLimit,"Progetto troppo grande per l’Helper.");
         using var body=new ByteArrayContent(bytes);
         body.Headers.ContentType=new("application/json");
-        using var response=await helper.PostAsync("http://localhost/api",body);
+        using var timeout=cmd.Op=="status"?new CancellationTokenSource(TimeSpan.FromSeconds(RemoteClient.InventorySeconds)):null;
+        using var response=await helper.PostAsync("http://localhost/api",body,timeout?.Token??default);
         return await response.Content.ReadFromJsonAsync<Answer>(Local.Json) ??
             throw new OperatorError("Risposta dell’Helper non valida.");
     }
@@ -157,6 +158,9 @@ internal sealed class Gui : IDisposable
             lease.Forward(!status);
             reply=await pending;
         }
+        catch(OperationCanceledException) when(status && local){
+            reply=new(false,null,"Tempo di attesa dell’inventario scaduto.",504);
+        }
         catch(Exception e) when(status && e is HttpRequestException or IOException or OperationCanceledException or JsonException){
             reply=new(false,null,"Helper non raggiungibile.",503);
         }
@@ -180,6 +184,7 @@ internal sealed class Gui : IDisposable
         }else{
             inventory=new {
                 projectId=mirrored?SimulationProject.Unavailable:id,helperError=reply.Error??"Helper non raggiungibile.",
+                helperBusy=GuiRequests.InventoryBusy(reply),
                 hasSessions=id==SimulationProject.Sessions,remoteProject=(object?)null,
                 stations=project?.Stations.Where(s=>!UnofficialPack.IsCustom(s.Model)).Select(s=>new {s.Id,s.Code,s.Model,s.Ip,s.Instance,s.Description,
                     mac=SimulationProject.VmMac(project.StationKey(s)).ToUpperInvariant(),state="unknown",

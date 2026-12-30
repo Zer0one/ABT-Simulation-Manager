@@ -109,7 +109,19 @@ During(first,"disk",()=>{
     Check(manager.AcceptRemote(first).Status==409,"Duplicate start");
     Check(manager.Accept(new("helperFolder")).Status==409&&manager.Running()==null,"Unsafe settings or shutdown");
     Check(!manager.Accept(second with{Op="pin",Number=1}).Ok,"Pending TAP could be pinned");
-    Success(manager.AcceptRemote(second));
+    // L'inventario segnala la contesa, il secondo Avvia resta in attesa.
+    using var requested=new ManualResetEventSlim();
+    Task<Answer> launch;
+    lock(manager.TestGate){
+        launch=Task.Factory.StartNew(()=>{requested.Set();return manager.AcceptRemote(second);},
+            TaskCreationOptions.LongRunning);
+        Check(requested.Wait(2000),"Missing second start");
+        var blocked=Task.Factory.StartNew(()=>manager.Accept(status),TaskCreationOptions.LongRunning).Result;
+        Check(blocked.Status==409 && JsonSerializer.SerializeToElement(blocked.Data).GetProperty("helperBusy").GetBoolean(),
+            "Unmarked status contention");
+        Check(!launch.Wait(100),"Second start rejected during brief inventory contention");
+    }
+    Success(launch.GetAwaiter().GetResult());
     rows=Rows();
     Check(Tap(rows[1])==2&&Text(rows[1],"state")=="running","Concurrent start failed");
 });

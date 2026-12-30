@@ -405,6 +405,51 @@ function positionVmTip(tip) {
   tip.style.left = Math.max(4, Math.min(left, right)) + 'px';
 }
 
+// Una sola lettura in corso. Se nel frattempo termina un altro comando,
+// serve un inventario successivo alla sua risposta, anche con più clic su Aggiorna.
+function createInventoryReader(read) {
+  let pending = null;
+  let again = false;
+  let remember = false;
+  async function drain() {
+    try {
+      do {
+        again = false;
+        const save = remember;
+        remember = false;
+        await read(save);
+      } while (again);
+    } finally {
+      pending = null;
+    }
+  }
+  return function refresh(save) {
+    again = true;
+    remember ||= save === true;
+    return pending ??= drain();
+  };
+}
+
+// I peer meno recenti inviano soltanto il messaggio nel campo helperError.
+function inventoryBusy(inventory) {
+  return inventory?.helperBusy === true || /^Helper (?:temporaneamente )?occupato\b/i.test(inventory?.helperError?.trim());
+}
+
+function inventoryDelayed(error) {
+  return error.status === 408 || error.status === 504 ||
+    (error.status === 409 && /^(?:GUI|Helper) (?:temporaneamente )?occupat[ao]\b/i.test(error.message));
+}
+
+function startNetworkSignature(network, device) {
+  // La revisione globale del bridge comprende anche lo stato delle TAP
+  // delle altre AS. Per Avvia conta la configurazione del bridge scelto.
+  const config = network?.bridgeConfig
+    ? [device?.issue, [...(device?.ports || [])].sort(),
+       (device?.addresses || []).map(a => [a.cidr, a.managed]).sort()]
+    : network?.revision;
+  return [network?.mode, network?.deviceId, device?.name || network?.deviceName, device?.up, network?.issue, config];
+}
+
 // Le due GUI condividono la coda. Lasciare libere connessioni HTTP/1.1 per
 // l'inventario e la navigazione anche durante trasferimenti lunghi.
 function createStationOperations({ connection, project, ready, stationById, confirmationSignature,
@@ -457,8 +502,10 @@ function createStationOperations({ connection, project, ready, stationById, conf
     } catch (error) {
       if (error.status === 401 || error.status === 403) failed(error);
       else if (job.key === key(job.id)) {
-        errors.set(job.key, { message: error.message, revision: job.command.revision, id: job.id });
-        announce(error.message, 'error');
+        const uncertain = job.op === 'start' && [0, 408, 504].includes(error.status);
+        const message = uncertain ? 'Avvio senza conferma. Controlla lo stato aggiornato della VM.' : error.message;
+        errors.set(job.key, { message, revision: job.command.revision, id: job.id });
+        announce(message, 'error');
       }
     } finally {
       job.command = null; // rilascia anche l'eventuale archivio selezionato

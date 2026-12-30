@@ -1,6 +1,8 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.31** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.37**.
+**Linux 0.1.32** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.38**.
+
+Quando premi **Avvia** su più AS in rapida successione, la GUI invia fino a quattro comandi alla volta. Le altre AS restano **In attesa**. Se appare **Helper occupato**, la GUI conserva l’ultimo stato noto e ripete solo la lettura dell’inventario. Prima di procedere ricontrolla ogni AS e il collegamento selezionato. Cambiare progetto o Helper annulla i comandi ancora in coda.
 
 In **Stazioni**, passa sul nome della AS per vedere i dati. Fai clic sulla ⓘ per tenere aperto il riquadro, selezionare il testo o copiare un singolo valore. **Copia tutto** include il codice AS e una riga per campo, con etichetta e valore separati da una tabulazione. Per chiudere usa **Esc**, la ×, la stessa ⓘ o un clic esterno.
 

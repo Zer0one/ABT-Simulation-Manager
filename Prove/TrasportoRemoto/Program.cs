@@ -40,6 +40,7 @@ internal sealed partial class RemoteTransport
         Task<Answer> Handle(Request request)
         {
             Interlocked.Increment(ref calls);
+            if(request.Value=="timeout")throw new OperationCanceledException();
             return Task.FromResult(request.Op=="status" ? new Answer(true,new {count=3}) :
                 new Answer(false,null,"Comando non ammesso.",403));
         }
@@ -94,12 +95,15 @@ internal sealed partial class RemoteTransport
                 await Rejected(()=>CallHere(code,new("status",new string('a',RequestLimit))),"Limite POST","troppo grande");
                 result=await CallHere(code,new("denied"));
                 Check(!result.Ok && result.Status==403 && result.Error=="Comando non ammesso.","Risposta applicativa");
+                result=await CallHere(code,new("status","timeout"));
+                Check(!result.Ok && result.Status==504,"Timeout dell'inventario sul canale autenticato");
+                await Rejected(()=>CallHere(code,new("start","timeout")),"Timeout di Avvia nascosto","non ha confermato");
             }
             await using(var other=await Start(loop,0,IPAddress.Parse("127.0.0.2"),rotated,Handle)){
                 var peer=new IPEndPoint(loop,new Uri(other.app.Urls.Single()).Port);
                 await Rejected(()=>Send(loop,peer,rotated,new("status"),CancellationToken.None),"IP chiamante non ammesso");
             }
-            Check(calls==2,"Ricevuto comando duplicato o non autenticato");
+            Check(calls==4,"Ricevuto comando duplicato o non autenticato");
             Console.WriteLine("OK HTTPS loopback, DPAPI, pin, rotazione, autorizzazione, IP, dimensione e JSON.");
         }finally{
             File.Delete(Path.Combine(Local.Root,"helper-https.dpapi"));

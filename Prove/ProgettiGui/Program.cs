@@ -189,6 +189,36 @@ internal static class ProvaProgettiGui
             await State(expected,remote:true);
             state=await State(expected,offline:true);
             Check(state.GetProperty("stations")[0].GetProperty("description").GetString()==Description,"Descrizione assente offline");
+            foreach(bool local in new[]{true,false}){
+                var status=new Request("status",expected);
+                async Task Fallback(Answer failure,bool busy){
+                    int count=0;
+                    var fallback=View(await catalog.Dispatch(status,_=>{
+                        count++;
+                        return Task.FromResult(OnWire(failure));
+                    },local));
+                    Check(count==1 && fallback.GetProperty("helperBusy").GetBoolean()==busy &&
+                        fallback.GetProperty("helperError").GetString()==failure.Error,"Classificazione stato: "+failure.Error);
+                }
+                await Fallback(new(false,new {helperBusy=true},"Occupato",409),true);
+                await Fallback(new(false,null,"Helper occupato. Riprovare.",409),true);
+                await Fallback(new(false,null,"Helper occupato. Riprovare dopo l’aggiornamento.",409),true);
+                await Fallback(new(false,null,"Tempo di attesa dell’inventario scaduto.",504),true);
+                await Fallback(new(false,null,"Versione del protocollo incompatibile.",409),false);
+                await Fallback(new(false,null,"Accesso negato.",403),false);
+                await Fallback(new(false,null,"Helper non raggiungibile.",503),false);
+                var missing=View(await catalog.Dispatch(status,_=>throw new TimeoutException(),local));
+                Check(!missing.GetProperty("helperBusy").GetBoolean(),"Connessione assente scambiata per contesa");
+                var expired=View(await catalog.Dispatch(status,_=>throw new OperationCanceledException(),local));
+                Check(expired.GetProperty("helperBusy").GetBoolean()==local,"Timeout pipe o annullamento remoto");
+                int starts=0;
+                var start=await catalog.Dispatch(new Request("start",expected,"Dev_BAR"),_=>{
+                    starts++;
+                    return Task.FromResult(new Answer(false,null,"Esito incerto.",504));
+                },local);
+                Check(starts==1 && !start.Ok && start.Status==504 && start.Data==null,"Avvia ripetuto o convertito in inventario");
+            }
+            Console.WriteLine("OK contesa, compatibilità, timeout, disconnessione e singolo invio di Avvia.");
             await State(expected);
             Console.WriteLine("OK trascinamento, selezione, riapertura, descrizione, Helper assente e riconnessione.");
 

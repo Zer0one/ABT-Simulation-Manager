@@ -546,7 +546,9 @@ internal sealed partial class Engine : IDisposable
             return new(false,null,"Gestire QEMU dalla GUI locale dell’Helper.",403);
         if ((remote || req.Protocol != 0) && req.Op is "keySet" or "keyClear")
             return new(false,null,"Chiave configurabile solo dalla GUI locale.",403);
-        if (!Monitor.TryEnter(gate, 500)) return new(false,null,"Helper occupato. Riprovare.",409);
+        // Una sola richiesta di Avvia può attendere l'inventario già in corso.
+        if (!Monitor.TryEnter(gate, req.Op=="start"?3000:500)) return new(false,req.Op=="status"?new {helperBusy=true}:null,
+            "Helper occupato. Riprovare.",409);
         try {
             Local.Require(!closed, "Helper in chiusura.");
             if(req.Op=="status" || (ProjectControl.Handles(req.Op) && req.Op!="resumeProject")){

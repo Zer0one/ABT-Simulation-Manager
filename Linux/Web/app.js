@@ -49,6 +49,7 @@
   let mode = 'checking';
   let catalogReady = false;
   let selected = null;
+  let rememberChoice = null;
   let helperView = null;
   let fileContext = null;
   let lastCheck = '';
@@ -127,6 +128,8 @@
     }
   }
 
+  const refresh = createInventoryReader(readInventory);
+
   const projectControls = createProjectControls({
     get, el, inventory: () => data, connection: () => endpoint?.connectionId, device: () => selectedDevice(),
     ready: () => canAct() && selectable(currentProject()),
@@ -197,6 +200,7 @@
         return { message: 'Download dell’Unofficial Pack avviato.' };
       }
       const reply = await response.json().catch(() => null);
+      if (guard.signal.aborted) throw new RequestError(408, 'Tempo di risposta scaduto.');
       if (!response.ok || !reply?.ok) {
         const error = !isKey && typeof reply?.error === 'string' ? reply.error :
           isKey ? 'Operazione sulla chiave non riuscita.' : 'Risposta del servizio locale non valida.';
@@ -205,7 +209,8 @@
       return reply.data;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      throw new RequestError(0, 'Collegamento interrotto o tempo di risposta scaduto.');
+      if (guard.signal.aborted) throw new RequestError(408, 'Tempo di risposta scaduto.');
+      throw new RequestError(0, 'Collegamento interrotto.');
     } finally {
       clearTimeout(expiry);
     }
@@ -235,12 +240,12 @@
 
   function connection(newMode, reason = '', validCatalog = false) {
     const previous = mode;
-    if (previous === 'up' && newMode !== 'up') jobs.cancelQueued();
+    if ((previous === 'up' || previous === 'waiting') && newMode !== 'up' && newMode !== 'waiting') jobs.cancelQueued();
     mode = newMode;
     // Solo una risposta status valida autorizza l'uso del catalogo della GUI.
     catalogReady = validCatalog;
-    helper.dataset.mode = mode;
-    const label = { up: 'Helper connesso', checking: 'Helper in verifica', down: 'Helper non raggiungibile' };
+    helper.dataset.mode = mode === 'waiting' ? 'checking' : mode;
+    const label = { up: 'Helper connesso', waiting: 'Helper occupato', checking: 'Helper in verifica', down: 'Helper non raggiungibile' };
     if (previous !== newMode) get('helper-status').textContent = label[mode];
     const isOnline = connected();
     const stale = get('stale');
@@ -261,20 +266,26 @@
       announce('Helper riconnesso. Inventario aggiornato.', 'ok');
     }
     get('detail').textContent = isOnline ? 'Inventario aggiornato alle ' + lastCheck + '.' :
+      mode === 'waiting' ? 'Lettura automatica in corso. I comandi in attesa saranno verificati prima dell’invio.' :
       !authorized ? 'Ricarica la pagina per accedere di nuovo.' :
         remote() ? 'Verifica l’Helper remoto o scegli Locale.' :
           'Verifica il servizio abt-helper sul server Linux.';
     synchronizeControls();
   }
 
+  function waitForInventory() {
+    connection('waiting', 'Inventario in attesa. Nuovo tentativo automatico.');
+  }
+
   function failed(error, poll = false) {
-    if (error.status === 401) {
+    if (poll && inventoryDelayed(error)) return waitForInventory();
+    if (error.status === 401 || error.status === 403) {
       authorized = false;
       connection('checking', 'Sessione non valida. Ricarica la pagina per accedere di nuovo.');
     } else if (error.status === 503 || error.status === 0) {
       connection('down', (error.status === 503 && poll ? error.message : 'Helper non raggiungibile.') + ' Nuovo tentativo di connessione automatico.');
     } else if (poll) {
-      connection('checking', error.status === 409 ? 'Helper occupato. Aggiornamento in attesa.' : error.message);
+      connection('checking', error.message);
     }
     if (!poll) announce(error.message, 'error');
   }
@@ -403,7 +414,7 @@
     clearTimeout(bacnetExpiry);
     bacnetExpired = true;
     lastCheck = '';
-    selected = helperView = null;
+    selected = helperView = rememberChoice = null;
     projectSignature = stationSignature = tapSignature = networkSignature = networkRevision = null;
     stationFilter.value = '';
 
@@ -761,7 +772,7 @@
     }
   });
 
-  async function refresh(remember = false) {
+  async function readInventory(remember) {
     if (busy || !authorized) return;
     clearTimeout(timer);
     const mark = jobs.version;
@@ -774,14 +785,17 @@
       // La GUI conserva l’ultimo progetto locale. Le viste dell’Helper sono
       // temporanee e non passano mai alla connessione successiva.
       const cmd = { op: 'status' };
+      if (remember && selected && target === endpoint.connectionId) rememberChoice = selected;
       if (helperView) cmd.projectId = helperView;
-      else if (remember === true && selected && target === endpoint.connectionId) {
+      else if (selected && rememberChoice === selected) {
         cmd.projectId = selected;
         cmd.remember = true;
       }
       const result = await send(cmd);
       if (current !== revision) return;
       const updated = result?.inventory;
+      if (inventoryBusy(updated)) return waitForInventory();
+      rememberChoice = null;
       if (!updated || !['stations', 'taps', 'models'].every(k => Array.isArray(updated[k])))
         throw new RequestError(500, 'Inventario non disponibile.');
       unofficialPack.filter(updated);
@@ -2050,8 +2064,7 @@
 
   // La conferma è vincolata allo stesso oggetto e allo stesso stato mostrati.
   function confirmationSignature(station, op) {
-    const network = op === 'start' && [qemuBusy(), data.network?.revision, data.network?.deviceId,
-      deviceName(), selectedDevice()?.up, data.network?.issue];
+    const network = op === 'start' && [qemuBusy(), startNetworkSignature(data.network, selectedDevice())];
     const profile = op === 'start' && /^PXC/i.test(station.model) && data.pxcProfile;
     return JSON.stringify([stationSnapshot(station), network, profile]);
   }
@@ -2195,6 +2208,7 @@
     const project = data.projects.find(entry => String(entry.id) === choice);
     if (!selectable(project) || !selectView('stations')) return;
     helperView = project.kind === 'remote' || project.id === 'sessions' ? project.id : null;
+    ++revision; // Scarta la lettura del progetto precedente, anche se la prossima è accodata.
     selected = project.id;
     projectSignature = null;
     connection('checking', 'Apertura del progetto in corso.');

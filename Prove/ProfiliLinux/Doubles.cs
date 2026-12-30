@@ -128,6 +128,7 @@ internal sealed class BacnetMonitor:IDisposable {
     public (string CurrentIp,string SerialNumber,string State,string Detail) Read(params object?[] values)=>("","","","");
 }
 internal sealed partial class Engine {
+    internal object TestGate=>gate;
     // Un disco esistente evita la creazione della EEPROM con qemu-io.
     internal void AddPxgDisk(SimulationProject project,Station station){
         string id=project.StationKey(station);

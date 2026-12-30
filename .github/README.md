@@ -2,7 +2,9 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.37** e **Linux 0.1.31**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.38** e **Linux 0.1.32**.
+
+Quando premi **Avvia** su più AS in rapida successione, la GUI invia fino a quattro comandi alla volta. Le altre AS restano **In attesa**. Se appare **Helper occupato**, la GUI conserva l’ultimo stato noto e ripete solo la lettura dell’inventario. Prima di procedere ricontrolla ogni AS e il collegamento selezionato. Cambiare progetto o Helper annulla i comandi ancora in coda.
 
 Per accelerare le riaperture del Graphics Builder sui PXG3 simulati, importa il pack privato PXG3 1.1 e abilita **Cache componenti FIN**. Su Linux è in **QEMU → Ottimizzazioni**, su Windows in **Chiavi Siemens → Ottimizzazioni · PXG3**. Puoi cambiare la scelta per una singola WS in **Stazioni**. La cache è disattivata di default. Se il PXG3 è acceso, usa **Ferma** e poi **Avvia** quando puoi interromperlo.
 

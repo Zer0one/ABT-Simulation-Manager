@@ -143,6 +143,8 @@
     }
   }
 
+  const refresh = createInventoryReader(readInventory);
+
   const projectControls = createProjectControls({
     get, el, inventory: () => data, connection: () => endpoint?.connectionId, device: () => selectedDevice(),
     ready: () => canAct() && selectable(currentProject()),
@@ -209,6 +211,7 @@
         body: JSON.stringify(command)
       });
       const reply = await response.json().catch(() => null);
+      if (guard.signal.aborted) throw new RequestError(408, 'Tempo di risposta scaduto.');
       if (!response.ok || !reply?.ok) {
         const error = !isKey && typeof reply?.error === 'string' ? reply.error :
           isKey ? 'Operazione sulla chiave non riuscita.' : 'Risposta del servizio locale non valida.';
@@ -217,7 +220,8 @@
       return reply.data;
     } catch (error) {
       if (error instanceof RequestError) throw error;
-      throw new RequestError(0, 'Collegamento interrotto o tempo di risposta scaduto.');
+      if (guard.signal.aborted) throw new RequestError(408, 'Tempo di risposta scaduto.');
+      throw new RequestError(0, 'Collegamento interrotto.');
     } finally {
       clearTimeout(expiry);
     }
@@ -259,12 +263,12 @@
 
   function connection(newMode, reason = '', validCatalog = false) {
     const previous = mode;
-    if (previous === 'up' && newMode !== 'up') jobs.cancelQueued();
+    if ((previous === 'up' || previous === 'waiting') && newMode !== 'up' && newMode !== 'waiting') jobs.cancelQueued();
     mode = newMode;
     // Solo una risposta status valida autorizza l'uso del catalogo della GUI.
     catalogReady = validCatalog;
-    helper.dataset.mode = mode;
-    const label = { up: 'Helper connesso', checking: 'Helper in verifica', down: 'Helper non raggiungibile' };
+    helper.dataset.mode = mode === 'waiting' ? 'checking' : mode;
+    const label = { up: 'Helper connesso', waiting: 'Helper occupato', checking: 'Helper in verifica', down: 'Helper non raggiungibile' };
     if (previous !== newMode) get('helper-status').textContent = label[mode];
     const isOnline = connected();
     const stale = get('stale');
@@ -285,13 +289,19 @@
       announce('Helper riconnesso. Inventario aggiornato.', 'ok');
     }
     get('detail').textContent = isOnline ? 'Inventario aggiornato alle ' + lastCheck + '.' :
+      mode === 'waiting' ? 'Lettura automatica in corso. I comandi in attesa saranno verificati prima dell’invio.' :
       !authorized ? (lanPage ? 'Ricarica la pagina per accedere di nuovo.' : 'Riapri la WebApp dal collegamento di Windows.') :
         remote() ? 'Verifica l’Helper sul PC remoto e la sua disponibilità in rete.' :
           'La pagina riprova il collegamento. Se hai chiuso l’Helper, riapri ABTSimGui.exe oppure avvia ABTSimHelper.exe.';
     synchronizeControls();
   }
 
+  function waitForInventory() {
+    connection('waiting', 'Inventario in attesa. Nuovo tentativo automatico.');
+  }
+
   function failed(error, poll = false) {
+    if (poll && inventoryDelayed(error)) return waitForInventory();
     if (error.status === 401 || error.status === 403) {
       authorized = false;
       connection('checking', lanPage ? 'Sessione non valida. Ricarica la pagina per accedere di nuovo.' :
@@ -299,7 +309,7 @@
     } else if (error.status === 503 || error.status === 0) {
       connection('down', (error.status === 503 && poll ? error.message : 'Helper non raggiungibile.') + ' Nuovo tentativo di connessione automatico.');
     } else if (poll) {
-      connection('checking', error.status === 409 ? 'Helper occupato. Aggiornamento in attesa.' : error.message);
+      connection('checking', error.message);
     }
     if (!poll) announce(error.message, 'error');
   }
@@ -762,7 +772,7 @@
     }
   });
 
-  async function refresh(remember = false) {
+  async function readInventory(remember) {
     if (busy || !authorized) return;
     clearTimeout(timer);
     const mark = jobs.version;
@@ -777,6 +787,7 @@
       if (selected && rememberChoice === selected) command.remember = true;
       const updated = await send(command);
       if (current !== revision) return;
+      if (inventoryBusy(updated)) return waitForInventory();
       if (!updated || !['projects', 'stations', 'taps', 'models'].every(k => Array.isArray(updated[k]))) {
         throw new RequestError(500, 'Inventario non disponibile.');
       }
@@ -2029,8 +2040,7 @@
 
   // La conferma è vincolata allo stesso oggetto e allo stesso stato mostrati.
   function confirmationSignature(station, op) {
-    const network = op === 'start' && [data.network?.revision, data.network?.deviceId,
-      deviceName(), selectedDevice()?.up, data.network?.issue];
+    const network = op === 'start' && startNetworkSignature(data.network, selectedDevice());
     const profile = op === 'start' && /^PXC/i.test(station.model) && data.pxcProfile;
     return JSON.stringify([stationSnapshot(station), network, profile]);
   }
@@ -2164,6 +2174,7 @@
     selector.value = selected || '';
     const project = data.projects.find(entry => String(entry.id) === choice);
     if (!selectable(project) || !selectView('stations')) return;
+    ++revision; // Scarta la lettura del progetto precedente, anche se la prossima è accodata.
     selected = project.id;
     projectSignature = null;
     connection('checking', 'Apertura del progetto in corso.');

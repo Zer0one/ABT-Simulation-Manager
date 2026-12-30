@@ -5,12 +5,125 @@
 // Con --project esegue solo i test dei comandi di progetto e dei profili per AS.
 // Con --tuning verifica solo le ottimizzazioni QEMU della GUI Linux.
 // Con --fin-duration verifica la durata della cache FIN nelle due GUI.
+// Con --burst verifica gli avvii ravvicinati con Helper locali e remoti.
 const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const tuningTests = process.argv.includes('--tuning');
 const finDurationTests = process.argv.includes('--fin-duration');
+const burstTests = process.argv.includes('--burst');
+
+async function checkBurst({page, get, op, ready, hold, sent, inventory, endpoint, station, mock}) {
+  const { network } = inventory;
+  const initialNetwork = structuredClone(network);
+  const ids = [...'abcdef'];
+  const requests = () => sent.map(r => r.cmd.stationId);
+  const state = id => get('[data-station=' + id + '] .vm-ref .state');
+  const wait = async (test, what) => {
+    const deadline = Date.now() + 4500;
+    while (!test()) {
+      if (Date.now() > deadline) assert.fail(what + ' · richieste ' + requests().join(', '));
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
+  inventory.projects.push({...inventory.projects[0],id:'other',name:'Altro progetto'});
+  const queue = async () => {
+    inventory.projectId = 'p';
+    inventory.pxcProfile = 'siemens';
+    inventory.stations = ids.map((id,i) => ({...station, id, code:'AS-0' + i, model:'PXC7.E400L',
+      mac:'02:BB:01:02:03:0' + i, ip:'192.0.2.' + (10 + i), instance:71000 + i,
+      revision:id + '-1', profile:'siemens', profileMode:'default'}));
+    inventory.taps = ids.map((id,i) => ({number:i+1,name:'ABTSimTAP0' + (i+1),revision:'tap-' + id,status:'free'}));
+    Object.assign(network,structuredClone(initialNetwork));
+    sent.length = 0;
+    await page.goto('https://gui.invalid/?burst=' + mock.reads + '#synthetic');
+    await ready();
+    const release = Object.fromEntries(ids.slice(0,4).map(id => [id,hold(id)]));
+    for (const id of ids) await op('start',id).click();
+    for (const id of ids.slice(4)) assert.equal(await state(id).innerText(),'In attesa…');
+    assert.deepEqual(requests(),ids.slice(0,4));
+    return release;
+  };
+  const verify = expected => {
+    assert.deepEqual(requests().sort(),[...expected]);
+    for (const {cmd} of sent) {
+      assert.equal(cmd.op,'start');
+      assert.equal(cmd.projectId,'p');
+      assert.equal(cmd.connectionId,'test-link');
+      assert.equal(cmd.revision,cmd.stationId + '-1');
+    }
+  };
+
+  // La lettura avviata dopo A si sovrappone alla fine di B, C e D. La prima
+  // risposta è di contesa, la seconda porta le TAP aggiornate. Nessun comando
+  // può uscire dalla coda durante l'attesa, né ripartire se la risposta si perde.
+  for (const contention of ['helper','legacy','gui','timeout']) {
+    const release = await queue();
+    const busy = hold('status');
+    const mark = mock.reads;
+    release.a();
+    await wait(() => mock.reads > mark,'Inventario dopo A');
+    release.b(); release.c(); release.d();
+    for (const id of 'bcd') await state(id).filter({hasText:'Verifica'}).waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    busy(contention);
+    const resume = hold('status');
+    await wait(() => mock.reads > mark + 1,'Nuovo tentativo dopo contesa ' + contention);
+    assert.equal(mock.peakReads,1,'Letture simultanee');
+    assert.equal(await get('#helper-status').textContent(),'Helper occupato');
+    assert.match(await get('#stale').textContent(),/Ultimo stato noto/);
+    assert.equal(await state('f').innerText(),'In attesa…');
+    verify('abcd');
+    mock.loseReply = 'e';
+    resume();
+    await ready();
+    verify('abcdef');
+    for (const id of ids) assert.equal(await state(id).innerText(),'In esecuzione');
+    mock.loseReply = null;
+  }
+
+  // La disconnessione vera deve annullare la coda, anche dopo la riconnessione.
+  const offline = await queue();
+  const disconnect = hold('status');
+  const mark = mock.reads;
+  offline.a();
+  await wait(() => mock.reads > mark,'Verifica prima della disconnessione');
+  disconnect('offline');
+  await get('#asm-helper[data-mode="down"]').waitFor();
+  offline.b(); offline.c(); offline.d();
+  await get('#asm-helper').click();
+  await get('#refresh').click();
+  await ready();
+  verify('abcd');
+
+  // Un nuovo inventario può invece invalidare singole righe o l'intero contesto.
+  for (const change of ['station','profile','network','project','helper']) {
+    const pending = await queue();
+    if (change === 'station') inventory.stations[4].revision = 'e-2';
+    if (change === 'profile') inventory.pxcProfile = 'pxc';
+    if (change === 'network') {
+      if (network.bridgeConfig) network.devices[0].addresses[0].cidr = '192.0.2.3/24';
+      else network.deviceId = 'other-device';
+    }
+    if (change === 'project') {
+      // Scartare anche l'inventario già richiesto per il progetto precedente.
+      const previous = hold('status');
+      const mark = mock.reads;
+      pending.a();
+      delete pending.a;
+      await wait(() => mock.reads > mark,'Inventario del progetto precedente');
+      await get('#asm-project').selectOption('other');
+      previous();
+      await ready();
+      assert.equal(await get('#asm-project').inputValue(),'other');
+    }
+    if (change === 'helper') endpoint.connectionId = 'new-link';
+    for (const done of Object.values(pending)) done();
+    await ready();
+    verify(change === 'station' ? 'abcdf' : 'abcd');
+  }
+}
 
 async function check(browser, gui, helper = 'linux', legacy = false, lan = false, forceRemote = false) {
   const page = await browser.newPage({ acceptDownloads: true });
@@ -89,6 +202,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   let rejectAutoStart = false;
   let rejectQemu = false, qemuRevision = 1, tuningRevision = 1, nextRuntime;
   const pending = new Map();
+  const mock = {reads:0,activeReads:0,peakReads:0};
   function hold(id) {
     let release;
     pending.set(id, new Promise(resolve => { release = resolve; }));
@@ -123,7 +237,25 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     if (cmd.op === 'connectionInfo') return res(endpoint);
     if (cmd.op === 'status') {
       if (cmd.projectId && inventory.projects.some(p => p.id === cmd.projectId)) inventory.projectId = cmd.projectId;
-      return res(gui === 'Linux' ? {inventory, projects:inventory.projects, version:'test'} : inventory);
+      const snapshot = data => res(gui === 'Linux' ? {inventory:data, projects:data.projects, version:'test'} : data);
+      if (burstTests) {
+        mock.reads++;
+        mock.peakReads = Math.max(mock.peakReads,++mock.activeReads);
+        const reply = await pending.get('status');
+        mock.activeReads--;
+        if (reply === 'gui') return route.fulfill({status:409,json:{ok:false,error:gui === 'Linux'
+          ? 'GUI occupata. Attendi il termine del comando.' : 'GUI occupata. Riprovare al termine del comando.'}});
+        if (reply === 'timeout') return route.fulfill({status:408,json:{ok:false,error:'Tempo scaduto.'}});
+        if (reply) {
+          const error = reply === 'offline' ? {helperError:'Helper non raggiungibile.'} :
+            reply === 'helper' ? {helperBusy:true,helperError:'Inventario temporaneamente indisponibile.'} :
+            {helperError:linux ? 'Helper occupato. Riprovare.' : 'Helper occupato. Riprovare dopo l’aggiornamento.'};
+          return snapshot({ ...error, projects:inventory.projects, projectId:inventory.projectId,
+            stations:inventory.stations.map(({id,code,model})=>({id,code,model,state:'unknown',mode:'unknown',bacnet:'off'})),
+            taps:[],models:[],network:null,storage:null,image:null });
+        }
+      }
+      return snapshot(inventory);
     }
     sent.push({path:url.pathname,cmd,headers});
     if (projectTests && cmd.op === 'setStationProfile')
@@ -185,6 +317,14 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
       const error = await pending.get(cmd.stationId);
       if (error) return route.fulfill({status:409,json:{ok:false,error}});
     }
+    if (burstTests && cmd.op === 'start') {
+      const i = inventory.stations.findIndex(s => s.id === cmd.stationId);
+      const vm = inventory.stations[i], tap = inventory.taps[i];
+      Object.assign(vm,{state:'running',canStart:false,tap:tap.number,revision:vm.id + '-run'});
+      Object.assign(tap,{status:'used',owner:vm.code,revision:'used-' + vm.id});
+      if (linux) network.revision += vm.id;
+      if (cmd.stationId === mock.loseReply) return route.abort('failed');
+    }
     if (cmd.op === 'setStationTuning') {
       const target = inventory.stations.find(s => s.id === cmd.stationId);
       if (!target?.canChangeTuning || cmd.revision !== target.revision || rejectQemu)
@@ -206,7 +346,7 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
   const op = (name, id='a') => get('[data-station="'+id+'"] [data-op="'+name+'"]');
   const confirm = get('#confirm');
   const transient = ['In avvio…','Arresto…','Sospensione…','Ripresa…','Riavvio…','Ripristino…',
-    'Associazione…','Profilo…','Importazione…','Esportazione…','In attesa…','Verifica…','In corso…'];
+    'Associazione…','Profilo…','Ottimizzazioni…','Importazione…','Esportazione…','In attesa…','Verifica…','In corso…'];
   const checkTip = async (trigger,tip,title) => {
     await trigger.hover();
     await tip.waitFor();
@@ -469,6 +609,12 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
     sent.length = 0;
   };
   try {
+    if (burstTests) {
+      await checkBurst({page,get,op,ready,hold,sent,inventory,endpoint,station,mock});
+      assert.deepEqual(errors,[]);
+      console.log('OK avvii ravvicinati',gui,helper,local ? 'locale' : 'remoto');
+      return;
+    }
     if (local && !legacy && !projectTests && !tuningTests) for (const state of ['paused','fault','unknown'])
       inventory.stations.push({...station,id:state,code:'AS-'+state,state});
     await page.goto('https://gui.invalid/#synthetic');
@@ -1161,6 +1307,10 @@ async function check(browser, gui, helper = 'linux', legacy = false, lan = false
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.ABT_TEST_BROWSER});
   try {
+    if (burstTests) {
+      for (const gui of ['Linux','src']) for (const helper of ['linux','windows']) await check(browser,gui,helper);
+      return;
+    }
     await check(browser,'Linux');
     if (finDurationTests) return await check(browser,'src','windows');
     await check(browser,'Linux','linux',false,false,true);
