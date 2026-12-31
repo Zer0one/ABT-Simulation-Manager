@@ -16,4 +16,14 @@ fieldset label:hover { background: #edf2f2; }
 fieldset label:has(:checked) { background: #e2f6f3; border-color: #9ad5cc; }
 input { accent-color: #00796e; margin: 2px; }
 small { display: block; margin-top: 2px; color: #475f62; font-weight: 400; font-size: 12px; }
-footer { border-top: 1px solid #d8e2e4; color: #526568; padding: 10px 18px 14px; font-size: 12px; }
+p { margin: 0; color: #526568; font-size: 12px; line-height: 1.4; }
+.scope { margin: 0 18px 14px; }
+section { border-top: 1px solid #d8e2e4; padding: 12px 18px 14px; }
+.cache-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+button { border: 1px solid #00796e; background: white; color: #006258; border-radius: 6px; padding: 7px 12px; font: 600 13px "Segoe UI", sans-serif; cursor: pointer; }
+button:hover { background: #e2f6f3; }
+button:focus-visible { outline: 2px solid #00796e; outline-offset: 2px; }
+button:disabled { opacity: .6; cursor: wait; }
+#cache-status { min-height: 2.8em; }
+#cache-status[data-result="cleared"] { color: #006258; }
+#cache-status[data-result="error"] { color: #9c351e; }

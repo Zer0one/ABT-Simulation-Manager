@@ -9,9 +9,9 @@ const source = name => readFileSync(path.join(__dirname, "../../Chrome/FinLabels
 const manifest = JSON.parse(source("manifest.json"));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-test("Manifest V3 limitato a Graphics Builder, con accesso al solo storage", () => {
+test("Manifest V3 con script automatici solo sul Builder e comando sulla scheda attiva", () => {
   assert.equal(manifest.manifest_version, 3);
-  assert.deepEqual(manifest.permissions, ["storage"]);
+  assert.deepEqual(manifest.permissions, ["storage", "activeTab", "scripting"]);
   assert.equal(manifest.host_permissions, undefined);
   assert.equal(manifest.background, undefined);
   assert.equal(manifest.action.default_popup, "popup.html");
@@ -29,6 +29,83 @@ test("Manifest V3 limitato a Graphics Builder, con accesso al solo storage", () 
   }
   assert.deepEqual(scripts.find(s => s.world === "MAIN").js, ["labels.js"]);
   assert.deepEqual(scripts.find(s => (s.world ?? "ISOLATED") === "ISOLATED").js, ["preference.js"]);
+});
+
+test("Solo le chiavi FIN valide della pagina operatore, senza modifiche al Builder", () => {
+  const timers = [], disposed = [];
+  const slot = "__abtFinComponents_v1";
+  const entry = id => ({ created: 0, wall: 3, timer: id, dispose: () => disposed.push(id) });
+  const doc = { [slot]: entry(1), __abtFinComponents_v2_0001: entry(2), __abtFinComponents_v2_1440: entry(3),
+    __abtFinComponents_v2_0000: entry(4), __abtFinComponents_v2_1441: entry(5), __abtFinComponents_v2_0300_old: entry(6),
+    __abtFinComponents_v2_0030: { unrelated: true }, draft: "pending" };
+  const origin = "https://pxg3.invalid";
+  const home = { document: doc, location: { origin, pathname: "/om/" }, clearTimeout(id) { timers.push(id); } };
+  const window = { location: { origin, pathname: "/graphicsBuilder/desigo" }, [slot]: true, opener: {top:home} };
+  const clear = () => vm.runInNewContext(source("cache.js") + "\nclearFinCache()", { window });
+  assert.equal(clear(), "cleared");
+  assert.equal(clear(), "empty");
+  assert.deepEqual(timers, [1,2,3]);
+  assert.deepEqual(disposed, timers);
+  assert.equal(window[slot], true);
+  assert.equal(doc.draft, "pending");
+  assert.equal(Object.keys(doc).length, 5);
+  doc[slot] = entry(7);
+  for (const opener of [null, {top:{...home, closed:true}}, { get top() { throw Error("cross-origin"); } },
+    {top:{...home, location:{origin:"https://other.invalid", pathname:"/om/"}}},
+    {top:{...home, location:{origin, pathname:"/other/"}}}]) {
+    window.opener = opener;
+    assert.equal(clear(), "operator");
+    assert.equal(doc[slot].timer, 7);
+  }
+  window.location.pathname = "/graphicsBuilder/desigoOther";
+  window.opener = {top:home};
+  assert.equal(clear(), "unsupported");
+  assert.equal(doc[slot].timer, 7);
+});
+
+test("Il pulsante funziona anche con etichette disattivate e senza richiedere l’elenco delle schede", async () => {
+  const html = source("popup.html");
+  assert.ok(html.indexOf('id="clear-fin"') > html.indexOf("</fieldset>"));
+  assert.match(html, /src="cache.js"[\s\S]+src="popup.js"/);
+  const controls = {};
+  const document = { querySelector(selector) {
+    return controls[selector] ||= { dataset:{}, addEventListener(name,fn) { this[name]=fn; },
+      querySelectorAll: () => [{value:"description"}] };
+  }};
+  let url = "https://pxg3.invalid/om/#edit", executions = 0;
+  const chrome = {
+    storage:{local:{get:async () => ({enabled:false})}},
+    tabs:{query: async opts => {
+      assert.deepEqual({...opts}, {active:true,currentWindow:true});
+      return [{id:8,url}];
+    }},
+    scripting:{executeScript:async ({target,world,func}) => {
+      executions++;
+      assert.equal(world, "MAIN");
+      assert.deepEqual({...target},{tabId:8});
+      if (executions === 3) throw Error("closed");
+      const window = { document:{}, location:new URL(url) };
+      return [{result:vm.runInNewContext("(" + func.toString() + ")()", {window})}];
+    }}
+  };
+  vm.runInNewContext(source("cache.js") + "\n" + source("popup.js"), {chrome,document});
+  await flush();
+  assert.ok(controls.fieldset.disabled);
+  const clear = controls["#clear-fin"], status = controls["#cache-status"];
+  await clear.click();
+  assert.equal(status.dataset.result, "empty");
+  url = "https://pxg3.invalid/graphicsBuilder/desigo/?id=123";
+  await clear.click();
+  assert.equal(status.dataset.result, "operator");
+  await clear.click();
+  assert.equal(status.dataset.result, "error");
+  assert.equal(clear.disabled, false);
+  for (url of ["https://other.invalid/", "https://other.invalid/graphicsBuilder/desigoOther", "chrome://extensions/"]) {
+    await clear.click();
+    assert.equal(status.dataset.result, "unsupported");
+  }
+  assert.equal(executions, 3);
+  assert.ok(controls.fieldset.disabled);
 });
 
 // The page can read the two preferences but has no write access in this stub.

@@ -10,7 +10,7 @@ Per accelerare le riaperture del Graphics Builder sui PXG3 simulati, importa il 
 
 In **Durata FIN** inserisci un numero intero da 1 a 1.440 minuti e premi **Applica** o Invio. Il valore predefinito è **2 minuti (120 secondi)**. La durata è comune ai PXG3 con cache attiva, anche quando la abiliti per una sola WS. Per applicare una modifica a una WS già accesa, usa **Ferma** e poi **Avvia**. Il comando **Riavvia** mantiene il processo QEMU e la durata precedente. Il pack 1.1 già installato resta valido.
 
-Il tempo decorre dalla lettura completa del catalogo. Riaprire il Builder non prolunga la scadenza. Dopo un Load o una modifica alle librerie, salva il lavoro, chiudi il Builder, premi **F5 nella pagina operatore** da cui hai aperto **Edit**, poi riapri con **Edit**. La pagina operatore conserva la cache in memoria, quindi ricaricare il solo Builder può lasciarla attiva.
+Il tempo decorre dalla lettura completa del catalogo. Riaprire il Builder non prolunga la scadenza. Dopo un Load o una modifica alle librerie, premi **Svuota cache FIN** nell’estensione [Chrome](../Chrome/README.md#cache-fin-dei-pxg3) dalla pagina operatore o dal Builder collegato. Alla prossima apertura con **Edit**, FIN rileggerà i componenti. Senza estensione puoi salvare il lavoro, chiudere il Builder e ricaricare la pagina operatore con **F5**.
 
 Da **Edit**, la prima apertura scarica l’intero catalogo. Fino alla scadenza le riaperture dalla stessa finestra operatore possono riutilizzare i componenti in memoria. FIN controlla l’utente e rilegge i modelli ogni volta. [Dettagli e limiti](../Linux/README.md#cache-componenti-fin).
 

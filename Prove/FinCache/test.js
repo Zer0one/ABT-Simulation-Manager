@@ -7,9 +7,17 @@ const { readFileSync } = require("node:fs");
 const path = require("node:path");
 
 const source = readFileSync(path.join(__dirname, "catalog.js"), "utf8");
-const load = new vm.Script(source + '\n(["finBuilderComponents()","finBuilderModels()"], success, failure)', {
-  filename: "catalog.js"
-});
+const clear = new vm.Script(readFileSync(path.join(__dirname, "../../Chrome/FinLabels/cache.js"), "utf8")
+  + "\nclearFinCache()", { filename: "cache.js" });
+function catalogFor(minutes) {
+  const script = minutes === 2 ? source : source
+    .replace("const lifetime = 120000;", "const lifetime = " + minutes * 60000 + ";")
+    .replace("__abtFinComponents_v1", "__abtFinComponents_v2_" + String(minutes).padStart(4, "0"));
+  return new vm.Script(script + '\n(["finBuilderComponents()","finBuilderModels()"], success, failure)', {
+    filename: "catalog.js"
+  });
+}
+const load = catalogFor(2);
 const full = "finBuilderComponents(),finBuilderModels()";
 const check = "finGetCurrentUser()";
 const cold = full + "," + check;
@@ -22,7 +30,7 @@ const turn = () => new Promise(resolve => setImmediate(resolve));
 // Node would have another Object.prototype and fail the catalog's JSON guard.
 function editor() {
   globalThis.window = globalThis;
-  globalThis.location = { origin: site };
+  globalThis.location = { origin: site, pathname: "/graphicsBuilder/desigo/" };
   globalThis.navigator = { language: state.language };
   globalThis.performance = { now: () => state.elapsed };
   Date.now = () => state.wall;
@@ -75,7 +83,7 @@ function session(loader = load) {
       success: value => { responses.push(value); }, failure: error => { errors.push(error); }, ...options
     });
     vm.runInContext("(" + editor.toString() + ")()", realm);
-    return async () => {
+    const run = async () => {
       const start = calls.length;
       await loader.runInContext(realm);
       // The initial digest may still be pending after the native grids were delivered.
@@ -86,8 +94,11 @@ function session(loader = load) {
       const response = responses.pop(), error = errors.pop();
       return { calls: calls.slice(start), response, error, rows: response?.result[0].toObj() };
     };
+    run.clear = () => clear.runInContext(realm);
+    return run;
   }
-  return { state, home, timers, events, open, run: options => open(options)() };
+  const clearHome = () => clear.runInNewContext({ window: home, location: home.location, document: home.document });
+  return { state, home, timers, events, open, clearHome, run: options => open(options)() };
 }
 
 function assertNative(response, state) {
@@ -120,10 +131,7 @@ test("Prima apertura originale, riuso con utente verificato, modelli sempre aggi
 
 for (const minutes of [1, 2, 30, 1440]) test("Scadenza assoluta a " + minutes + " min con entrambi gli orologi", async () => {
   const ms = minutes * 60000;
-  const loader = minutes === 2 ? load : new vm.Script(
-    source.replace("const lifetime = 120000;", "const lifetime = " + ms + ";")
-          .replace("__abtFinComponents_v1", "__abtFinComponents_v2_" + String(minutes).padStart(4, "0"))
-      + '\n(["finBuilderComponents()","finBuilderModels()"], success, failure)');
+  const loader = catalogFor(minutes);
   for (const clock of ["elapsed", "wall"]) {
     const s = session(loader);
     await s.run();
@@ -135,6 +143,44 @@ for (const minutes of [1, 2, 30, 1440]) test("Scadenza assoluta a " + minutes + 
     s.state[clock]--;
     assert.deepEqual((await s.run()).calls, [cold]);
   }
+});
+
+for (const [tab, minutes] of [["operatore", 2], ["Builder", 30]]) {
+  test("Svuotamento da " + tab + " e rilettura da Edit con durata " + minutes + " min", async () => {
+    const s = session(catalogFor(minutes));
+    const page = s.home.document;
+    assert.deepEqual((await s.run()).calls, [cold]);
+    s.state.version++;
+    const builder = s.open();
+    const cached = await builder();
+    assert.deepEqual(cached.calls, [reuse]);
+    assert.equal(cached.rows[0].component, 1);
+    assert.deepEqual([...s.timers.values()], [minutes * 60000]);
+    assert.equal(s.events.size, 4);
+
+    const click = tab === "Builder" ? builder.clear : s.clearHome;
+    assert.equal(click(), "cleared");
+    assert.equal(click(), "empty");
+    assert.equal(s.home.document, page);
+    assert.deepEqual(Object.keys(page), []);
+    assert.equal(s.timers.size + s.events.size, 0);
+
+    const fresh = await s.run();
+    assert.deepEqual(fresh.calls, [cold]);
+    assert.equal(fresh.rows[0].component, 2);
+    assert.deepEqual((await s.run()).calls, [reuse]);
+  });
+}
+
+test("Lo svuotamento durante la prima lettura impedisce alla firma tardiva di ripopolare la cache", async () => {
+  const s = session();
+  const pending = s.run();
+  assert.equal(s.home.document[slot].text, undefined);
+  assert.equal(s.clearHome(), "cleared");
+  assertNative((await pending).response, s.state);
+  assert.equal(s.home.document[slot], undefined);
+  assert.equal(s.timers.size + s.events.size, 0);
+  assert.deepEqual((await s.run()).calls, [cold]);
 });
 
 test("Timer, navigazione e offline eliminano dati, gestori e timer", async () => {

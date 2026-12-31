@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <title>Etichette Equipments</title>
   <link rel="stylesheet" href="popup.css">
+  <script defer src="cache.js"></script>
   <script defer src="popup.js"></script>
 </head>
 <body>
@@ -18,6 +19,13 @@
     <label><input type="radio" name="labelMode" value="name"><span>Nome<small>HuEval</small></span></label>
     <label><input type="radio" name="labelMode" value="both"><span>Nome [Descrizione]<small>HuEval [Humidity evaluation]</small></span></label>
   </fieldset>
-  <footer>La scelta vale per tutti i Graphics Builder aperti in questo profilo Chrome.</footer>
+  <p class="scope">La scelta vale per tutti i Builder di questo profilo Chrome.</p>
+  <section aria-label="Cache dei componenti">
+    <div class="cache-row">
+      <strong>PXG3</strong>
+      <button id="clear-fin" type="button" aria-describedby="cache-status">Svuota cache FIN</button>
+    </div>
+    <p id="cache-status" role="status">Usa il comando dalla pagina operatore o dal Builder aperto con Edit.</p>
+  </section>
 </body>
 </html>
