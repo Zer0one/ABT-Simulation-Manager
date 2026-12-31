@@ -9,6 +9,7 @@ internal sealed class HelperStorage
 {
     const string Locator="helper-root.dpapi";
     const string Database="manager.db";
+    const string History="FinReleaseHistory";
     static readonly string[] Settings=["helper-access.dpapi","helper-https.dpapi","remote-project.dpapi"];
     static readonly string[] Files=[Database,..Settings];
     static readonly StringComparer Names=StringComparer.OrdinalIgnoreCase;
@@ -58,6 +59,32 @@ internal sealed class HelperStorage
         Path.TrimEndingDirectorySeparator(parent)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
     static string Runtime(string folder)=>Path.Combine(folder,"Runtime","VirtualDevice");
 
+    // Le ricevute restano necessarie anche quando il pack è stato rimosso.
+    // Durante il cambio di cartella si copiano solo file regolari identificati
+    // dalla propria impronta. FinRelease convalida la firma al momento dell'uso.
+    static string[] Receipts(string folder)
+    {
+        string dir=Path.Combine(folder,History);
+        const string invalid="Archivio delle ricevute FIN non valido o modificato durante la copia.";
+        Local.Require(new DirectoryInfo(dir).LinkTarget==null,invalid);
+        if(!Path.Exists(dir))return [];
+        DiskStorage.CheckFolder(dir);
+        var names=new List<string>();
+        foreach(var info in new DirectoryInfo(dir).EnumerateFileSystemInfos()){
+            Local.Require(info is FileInfo file && (file.Attributes &
+                (FileAttributes.Directory|FileAttributes.ReparsePoint|FileAttributes.Device))==0 &&
+                file.Length is >0 and <=2048 && file.Name==Local.FileHash(file.FullName)+".json",invalid);
+            names.Add(info.Name);
+        }
+        return names.Order(StringComparer.Ordinal).ToArray();
+    }
+
+    static void MoveItem(string name,string from,string to)
+    {
+        if(name==History)Directory.Move(from,to);
+        else File.Move(from,to);
+    }
+
     // Il registro è fermo sotto il lock di Manager, ma SQLite mantiene un handle
     // aperto in scrittura. Non trattare una copia modificata come nostra al rientro.
     static string Stamp(string folder)
@@ -75,6 +102,8 @@ internal sealed class HelperStorage
             using var input=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite);
             hashes.Add(Convert.ToHexString(SHA256.HashData(input)));
         }
+        var receipts=Receipts(folder);
+        if(Directory.Exists(Path.Combine(folder,History)))hashes.Add("FIN:"+string.Join(",",receipts));
         return Local.Hash(string.Join("/",hashes));
     }
 
@@ -96,7 +125,7 @@ internal sealed class HelperStorage
         if(previous.TryGetValue(target,out var old)){
             Local.Require(Stamp(target)==old,conflict);
         }else{
-            foreach(var name in Files.Concat(new[]{"Disks","Runtime","Recovery","gui-helper.dpapi","gui-projects.json"}))
+            foreach(var name in Files.Concat(new[]{"Disks","Runtime",History,"Recovery","gui-helper.dpapi","gui-projects.json"}))
                 Local.Require(!Path.Exists(Path.Combine(target,name)),conflict);
         }
         foreach(var name in new[]{"Disks","Runtime"}){
@@ -157,18 +186,26 @@ internal sealed class HelperStorage
             }
             CopyPack("UnofficialPack",UnofficialPack.SameDeployment,UnofficialPack.CopyDeployment);
             CopyPack("PxcPack",PxcPack.SameDeployment,PxcPack.CopyDeployment);
+            var receipts=Receipts(Current);
+            if(Directory.Exists(Path.Combine(Current,History))){
+                Directory.CreateDirectory(Path.Combine(stage,History));
+                foreach(string name in receipts)
+                    File.Copy(Path.Combine(Current,History,name),Path.Combine(stage,History,name));
+            }
+            Local.Require(receipts.SequenceEqual(Receipts(stage)) && receipts.SequenceEqual(Receipts(Current)) &&
+                !Receipts(target).Except(receipts).Any(),"Ricevute FIN diverse o modificate. Cambio cartella annullato.");
 
             // I file di un precedente passaggio possono essere riutilizzati solo
             // se immutati. I file GUI e le cartelle dei dischi non vengono toccati.
             CheckTarget(target,state);
-            foreach(string name in Files){
+            foreach(string name in Files.Append(History)){
                 string actual=Path.Combine(target,name),ready=Path.Combine(stage,name);
-                if(File.Exists(actual)){
-                    File.Move(actual,Path.Combine(stage,name+".old"));
+                if(Path.Exists(actual)){
+                    MoveItem(name,actual,Path.Combine(stage,name+".old"));
                     old.Add(name);
                 }
-                if(File.Exists(ready)){
-                    File.Move(ready,actual);
+                if(Path.Exists(ready)){
+                    MoveItem(name,ready,actual);
                     installed.Add(name);
                 }
             }
@@ -205,8 +242,8 @@ internal sealed class HelperStorage
                 try{
                     foreach(var name in published)
                         Directory.Move(Path.Combine(targetRuntime,name),Path.Combine(stage,"Runtime",name));
-                    foreach(var name in installed)File.Move(Path.Combine(target,name),Path.Combine(stage,name));
-                    foreach(var name in old)File.Move(Path.Combine(stage,name+".old"),Path.Combine(target,name));
+                    foreach(var name in installed)MoveItem(name,Path.Combine(target,name),Path.Combine(stage,name));
+                    foreach(var name in old)MoveItem(name,Path.Combine(stage,name+".old"),Path.Combine(target,name));
                     if(createdRuntime && Directory.Exists(targetRuntime) &&
                         (File.GetAttributes(targetRuntime)&FileAttributes.ReparsePoint)==0 &&
                         !Directory.EnumerateFileSystemEntries(targetRuntime).Any())

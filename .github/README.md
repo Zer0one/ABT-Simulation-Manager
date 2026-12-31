@@ -2,11 +2,13 @@
 
 Gestione delle stazioni di automazione simulate. La GUI apre i progetti e l’Helper gestisce QEMU, i dischi differenziali e le interfacce di rete. Assign e Load si eseguono in ABT Site.
 
-Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.39** e **Linux 0.1.33**.
+Per usare tutte le funzioni aggiorna entrambi i sistemi a **Windows 0.4.40** e **Linux 0.1.34**.
 
 Se appare **Helper occupato**, puoi continuare a premere **Avvia**, **Ferma**, **Pausa**, **Riprendi** e **Riavvia** sulle altre AS disponibili. La GUI mostra **In attesa** e invia il comando solo dopo aver verificato lo stato aggiornato della stazione. Se lo stato è cambiato, scarta il comando. Cambiare progetto o Helper annulla quelli ancora in coda. Restano attive fino a quattro richieste contemporanee.
 
-Per accelerare le riaperture del Graphics Builder sui PXG3 simulati, importa il pack privato PXG3 1.1 e abilita **Cache componenti FIN**. Su Linux è in **QEMU → Ottimizzazioni**, su Windows in **Chiavi Siemens → Ottimizzazioni · PXG3**. Puoi cambiare la scelta per una singola WS in **Stazioni**. La cache è disattivata di default. Se il PXG3 è acceso, usa **Ferma** e poi **Avvia** quando puoi interromperlo.
+Il pack privato PXG3 1.2 include una coda per i file ricevuti da FIN. La coda è attiva anche con cache spenta. I pack 1.0 e 1.1 restano utilizzabili. Prima di sostituire il pack ferma le WS della famiglia interessata. Il Manager verifica il manifesto firmato dei pack dalla 1.2. Le revisioni compatibili del caricatore FIN e della cache si distribuiscono con il solo file `.abtruntime`, senza aggiornare di nuovo il Manager.
+
+Per accelerare le riaperture del Graphics Builder sui PXG3 simulati, importa il pack privato PXG3 1.1 o successivo e abilita **Cache componenti FIN**. Su Linux è in **QEMU → Ottimizzazioni**, su Windows in **Chiavi Siemens → Ottimizzazioni · PXG3**. Puoi cambiare la scelta per una singola WS in **Stazioni**. La cache è disattivata di default. Se il PXG3 è acceso, usa **Ferma** e poi **Avvia** quando puoi interromperlo.
 
 In **Durata FIN** inserisci un numero intero da 1 a 1.440 minuti e premi **Applica** o Invio. Il valore predefinito è **2 minuti (120 secondi)**. La durata è comune ai PXG3 con cache attiva, anche quando la abiliti per una sola WS. Per applicare una modifica a una WS già accesa, usa **Ferma** e poi **Avvia**. Il comando **Riavvia** mantiene il processo QEMU e la durata precedente. Il pack 1.1 già installato resta valido.
 

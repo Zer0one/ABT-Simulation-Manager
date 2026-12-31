@@ -7,17 +7,27 @@ using System.Text.Json;
 
 namespace AbtSim;
 
-// PXG3.W100-2 v2 only. The optional module is the same size as the original and
-// occupies its one existing, contiguous ext4 extent. No partition metadata changes.
+// PXG3.W100-2 v2 only. Both modules exactly fill their original files.
+// Their contiguous ext4 extents include some trailing bytes we must preserve.
 internal static class FinCatalog
 {
     internal const string FileName = "finbuilder.bin";
     internal const int ModuleLength = 2745930;
     internal const string ModuleDigest = "3A2C2127820A897CBD70AB63AF63AFD55295A816FA610BB51CEB45FAF6CBB149";
     const string Original = "D5A65E9E9B5E7320F90738DCDFDACC8C10EEAFFE3C46164B3EAFF25BF3D3E556";
-    const int Offset = 104267776, SpanLength = 671 * 4096;
-    const string Unavailable = "Cache componenti FIN non disponibile. Importa il pack PXG3 1.1.";
+    internal const string LoadFileName = "finload.bin";
+    internal const int LoadModuleLength = 1047963;
+    const string LoadOriginal = "B557263098BEC6314457D80C68A80EBB6D58E5B9E043D622D79D3D14FBD115AE";
+    const string Unavailable = "Cache componenti FIN non disponibile. Importa il pack PXG3 1.1 o successivo.";
     const string Unexpected = "Modulo Graphics Builder non riconosciuto. Il disco della stazione è invariato.";
+    const string UnexpectedLoad = "Modulo di caricamento FIN non riconosciuto. Il disco della stazione è invariato.";
+    const string Changed = "Il disco della stazione è stato modificato durante la preparazione dei moduli FIN.";
+
+    readonly record struct Extent(int Offset, int Size, int SpanLength, string Error) {
+        internal string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes.AsSpan(0, Size)));
+    }
+    static readonly Extent Builder = new(104267776, ModuleLength, 671 * 4096, Unexpected);
+    static readonly Extent Loader = new(59224064, LoadModuleLength, 256 * 4096, UnexpectedLoad);
 
     internal static bool Available {
         get {
@@ -47,9 +57,9 @@ internal static class FinCatalog
         if (!process.WaitForExit(60000)) {
             process.Kill();
             process.WaitForExit();
-            throw new OperatorError("Tempo scaduto nella verifica di Graphics Builder.");
+            throw new OperatorError("Tempo scaduto nella verifica dei moduli FIN.");
         }
-        Local.Require(process.ExitCode == 0, "Verifica Graphics Builder non riuscita. Controlla disco, spazio libero e " + binary + ".");
+        Local.Require(process.ExitCode == 0, "Verifica moduli FIN non riuscita. Controlla disco, spazio libero e " + binary + ".");
     }
 
     // Always override backing paths, including on an imported station.
@@ -58,20 +68,46 @@ internal static class FinCatalog
         backing = new { driver = "raw", file = new { driver = "file", filename = basis } }
     };
 
-    static string ReadModule(string dir, string image, string basis, string temp)
+    static string Slice(string image, string basis, Extent area) => "json:" + JsonSerializer.Serialize(new {
+        driver = "raw", offset = area.Offset, size = area.SpanLength, file = Disk(image, basis)
+    });
+
+    static byte[] ReadSlice(string dir, string image, string basis, string temp, Extent area)
     {
-        var slice = new { driver = "raw", offset = Offset, size = SpanLength, file = Disk(image, basis) };
-        Run(dir, "qemu-img", "convert", "-O", "raw", "json:" + JsonSerializer.Serialize(slice), temp);
+        Run(dir, "qemu-img", "convert", "-O", "raw", Slice(image, basis, area), temp);
         var bytes = File.ReadAllBytes(temp);
-        Local.Require(bytes.Length == SpanLength, Unexpected);
-        return Convert.ToHexString(SHA256.HashData(bytes.AsSpan(0, ModuleLength)));
+        Local.Require(bytes.Length == area.SpanLength, area.Error);
+        return bytes;
+    }
+
+    static void WriteSlice(string dir, string image, string basis, string temp, Extent area, byte[] bytes)
+    {
+        // qemu-io 7.2 -s may truncate binary files at 0x1a on Windows.
+        using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            output.Write(bytes);
+        Run(dir, "qemu-img", "convert", "-n", "-f", "raw", "-S", "0", temp, Slice(image, basis, area));
+        File.Delete(temp);
+    }
+
+    // Only the original base and the two approved pack files may supply replacement data.
+    static byte[] Replacement(string basis, Extent area, string? module, string expected, string error)
+    {
+        var path = module == null ? basis : Path.Combine(Path.GetDirectoryName(basis)!, module);
+        Local.Require(File.Exists(path) && !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint), error);
+        using var input = File.OpenRead(path);
+        if (module == null) input.Position = area.Offset;
+        else Local.Require(input.Length == area.Size, error);
+        var data = new byte[area.Size];
+        input.ReadExactly(data);
+        Local.Require(area.Digest(data) == expected, area.Error);
+        return data;
     }
 
     internal const int DefaultMinutes = 2, MaxMinutes = 1440;
     const string Script = "app/js/main.js", Index = "app/index.html";
     const string Prefix = "ABTSim-FIN-";
     // SHA-256 over the ordered pairs SHA256(entry name), SHA256(uncompressed data)
-    // of the approved 1.1 module. Deflate can produce different bytes on other hosts.
+    // of the legacy 1.1 module. New releases sign their own normalized digest.
     const string CatalogDigest = "49313C01C6FDABC976E3C813D327472EFF5D5A9F24CCA6B49907D2C19992C09A";
     static readonly UTF8Encoding Utf8 = new(false, true);
 
@@ -91,19 +127,67 @@ internal static class FinCatalog
             Change("__abtFinComponents_v1\"", $"__abtFinComponents_v2_{key}\"");
         } else {
             // A new duration must not load a previously cached browser script.
-            Change("js/main.js?abt-fin=68107d7a2a32\"", $"js/main.js?abt-fin=68107d7a2a32-{key}\"");
+            // The template's release key is covered by its signed catalog hash.
+            const string tag = "js/main.js?abt-fin=";
+            int pos = text.IndexOf(tag, StringComparison.Ordinal);
+            Local.Require(pos >= 0 && pos == text.LastIndexOf(tag, StringComparison.Ordinal) &&
+                pos + tag.Length + 12 < text.Length, Unexpected);
+            var releaseKey = text.Substring(pos + tag.Length, 12);
+            foreach (var ch in releaseKey) Local.Require(Uri.IsHexDigit(ch), Unexpected);
+            Change($"{tag}{releaseKey}\"", $"{tag}{releaseKey}-{key}\"");
         }
         return Utf8.GetBytes(text);
     }
 
+    // Builder payload verification is shared by the private package and a station
+    // using a custom lifetime. Only the two supported settings are normalized.
+    static string NormalizedDigest(ZipArchive zip, int? installedMinutes)
+    {
+        Local.Require(zip.Entries.Count == 248, Unexpected);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        long remaining = 11 * 1024 * 1024;
+        int scripts = 0, indexes = 0;
+        foreach (var entry in zip.Entries) {
+            Local.Require(entry.Length <= remaining && entry.Length >= 0, Unexpected);
+            remaining -= entry.Length;
+            using var input = entry.Open();
+            var data = new byte[entry.Length];
+            input.ReadExactly(data);
+            Local.Require(input.ReadByte() == -1, Unexpected);
+            if (entry.FullName is Script or Index) {
+                if (entry.FullName == Script) scripts++;
+                else indexes++;
+                if (installedMinutes is int minutes) data = Edit(data, entry.FullName, minutes, true);
+                else _ = Edit(data, entry.FullName, DefaultMinutes, false); // Require the 1.1 template schema.
+            }
+            hash.AppendData(SHA256.HashData(Utf8.GetBytes(entry.FullName)));
+            hash.AppendData(SHA256.HashData(data));
+        }
+        Local.Require(scripts == 1 && indexes == 1, Unexpected);
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    // The caller authenticates the release before supplying its hashes.
+    internal static void ValidateTemplate(byte[] template, FinRelease release)
+    {
+        Local.Require(template.Length == ModuleLength && Builder.Digest(template) == release.BuilderHash, Unexpected);
+        try {
+            using var zip = new ZipArchive(new MemoryStream(template, false), ZipArchiveMode.Read);
+            Local.Require(NormalizedDigest(zip, null) == release.CatalogHash, Unexpected);
+        } catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or ArgumentException or OverflowException) {
+            throw new OperatorError(Unexpected);
+        }
+    }
+
     // Only the verified, private pack is ever used as a template. Consume part
     // of its ZIP comment as padding to preserve the exact ext4 file length.
-    internal static byte[] Configure(byte[] template, int minutes)
+    internal static byte[] Configure(byte[] template, int minutes, FinRelease? release = null)
     {
-        Local.Require(minutes is >= 1 and <= MaxMinutes && template.Length == ModuleLength &&
-            Convert.ToHexString(SHA256.HashData(template)) == ModuleDigest, Unexpected);
-        // The 120-second default is exactly the stock 1.1 cache module.
-        if (minutes == 2) return template;
+        Local.Require(minutes is >= 1 and <= MaxMinutes, Unexpected);
+        if (release != null) ValidateTemplate(template, release);
+        else Local.Require(template.Length == ModuleLength && Builder.Digest(template) == ModuleDigest, Unexpected);
+        // The 120-second default is the unmodified cache template.
+        if (minutes == DefaultMinutes) return template;
         using var buffer = new MemoryStream(ModuleLength);
         buffer.Write(template);
         buffer.Position = 0;
@@ -130,7 +214,8 @@ internal static class FinCatalog
         marker += Convert.ToHexString(SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Position)));
         writer.Write(Utf8.GetBytes(marker.PadRight(padding)));
         var result = buffer.ToArray();
-        Local.Require(result.Length == ModuleLength && ConfiguredMinutes(result) == minutes, Unexpected);
+        Local.Require(result.Length == ModuleLength && ConfiguredMinutes(result, out var digest) == minutes &&
+            digest == (release?.CatalogHash ?? CatalogDigest), Unexpected);
         return result;
     }
 
@@ -138,34 +223,42 @@ internal static class FinCatalog
     // the pack has been replaced. Never trust a duration marker on its own.
     internal static int ConfiguredMinutes(byte[] module)
     {
+        int minutes = ConfiguredMinutes(module, out var digest);
+        Local.Require(digest == CatalogDigest, Unexpected);
+        return minutes;
+    }
+
+    // The caller must match the returned digest against the current release
+    // or an authenticated release from the same profile's history.
+    internal static int ConfiguredMinutes(byte[] module, out string catalogDigest)
+    {
         try {
             using var zip = new ZipArchive(new MemoryStream(module, 0, ModuleLength, false), ZipArchiveMode.Read);
             var comment = zip.Comment;
             int digits = Prefix.Length + 4;
             Local.Require(comment.Length >= digits + 64 && comment.StartsWith(Prefix, StringComparison.Ordinal) &&
-                comment.AsSpan(digits + 64).IndexOfAnyExcept(' ') < 0 && zip.Entries.Count == 248, Unexpected);
+                comment.AsSpan(digits + 64).IndexOfAnyExcept(' ') < 0, Unexpected);
             var fingerprint = Convert.ToHexString(SHA256.HashData(module.AsSpan(0, ModuleLength - comment.Length)));
             Local.Require(comment.AsSpan(digits, 64).SequenceEqual(fingerprint), Unexpected);
             int minutes = int.Parse(comment.AsSpan(Prefix.Length, 4), NumberStyles.None, CultureInfo.InvariantCulture);
             Local.Require(minutes is >= 1 and <= MaxMinutes, Unexpected);
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-            long remaining = 11 * 1024 * 1024;
-            foreach (var entry in zip.Entries) {
-                Local.Require(entry.Length <= remaining && entry.Length >= 0, Unexpected);
-                remaining -= entry.Length;
-                using var input = entry.Open();
-                var data = new byte[entry.Length];
-                input.ReadExactly(data);
-                Local.Require(input.ReadByte() == -1, Unexpected);
-                if (entry.FullName is Script or Index) data = Edit(data, entry.FullName, minutes, true);
-                hash.AppendData(SHA256.HashData(Utf8.GetBytes(entry.FullName)));
-                hash.AppendData(SHA256.HashData(data));
-            }
-            Local.Require(Convert.ToHexString(hash.GetHashAndReset()) == CatalogDigest, Unexpected);
+            catalogDigest = NormalizedDigest(zip, minutes);
             return minutes;
         } catch (Exception ex) when (ex is IOException or InvalidDataException or FormatException or ArgumentException or OverflowException) {
             throw new OperatorError(Unexpected);
         }
+    }
+
+    static bool BuilderNeedsUpdate(ExtraProfile profile, byte[] builder, bool enabled, int minutes)
+    {
+        var digest = Builder.Digest(builder);
+        if (digest == Original) return enabled;
+        if (digest == ModuleDigest || FinRelease.KnowsBuilder(profile, digest))
+            return !enabled || minutes != DefaultMinutes || digest != (profile.Signed?.BuilderHash ?? ModuleDigest);
+        int installed = ConfiguredMinutes(builder, out var catalog);
+        Local.Require(catalog == CatalogDigest || FinRelease.KnowsCatalog(profile, catalog), Unexpected);
+        return !enabled || minutes != installed || minutes == DefaultMinutes ||
+            catalog != (profile.Signed?.CatalogHash ?? CatalogDigest);
     }
 
     internal static void Prepare(ExtraProfile profile, string disk, bool enabled, int minutes = DefaultMinutes)
@@ -177,47 +270,50 @@ internal static class FinCatalog
         string readback = Path.Combine(dir, id + ".slice"), module = Path.Combine(dir, id + ".bin"),
             candidate = Path.Combine(dir, id + ".qcow2");
         Local.Require(!enabled || minutes is >= 1 and <= MaxMinutes, Unexpected);
+        var release = profile.Signed;
+        Local.Require(profile.HasFinLoadModule == (release != null), UnexpectedLoad);
+        if (release != null) FinRelease.Remember(profile);
         try {
-            var current = ReadModule(dir, disk, profile.BaseDisk, readback);
-            if (current == Original && !enabled) return;
-            if (current == ModuleDigest && enabled && minutes == 2) return;
-            if (current != Original && current != ModuleDigest) {
-                int installed = ConfiguredMinutes(File.ReadAllBytes(readback));
-                if (enabled && installed == minutes) return;
-            }
-            var contents = new byte[ModuleLength];
-            if (enabled) {
-                var path = Path.Combine(Path.GetDirectoryName(profile.BaseDisk)!, FileName);
-                Local.Require(File.Exists(path) && new FileInfo(path).Length == ModuleLength &&
-                    !File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint), Unavailable);
-                using var input = File.OpenRead(path);
-                input.ReadExactly(contents);
-                contents = Configure(contents, minutes);
-            } else {
-                using var input = File.OpenRead(profile.BaseDisk);
-                input.Position = Offset;
-                input.ReadExactly(contents);
-            }
-            var expected = Convert.ToHexString(SHA256.HashData(contents));
-            Local.Require(enabled || expected == Original, Unexpected);
-            using (var output = new FileStream(module, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                var initial = File.ReadAllBytes(readback);
-                contents.CopyTo(initial, 0);
-                output.Write(initial);
-            }
-            // A station may have already copied up this extent. Stage writes only
-            // when changing mode. A failed conversion/check never modifies the AS.
+            string basis = profile.BaseDisk;
             var stamp = File.GetLastWriteTimeUtc(disk);
+            var length = new FileInfo(disk).Length;
+            void CheckStation() => Local.Require(File.GetLastWriteTimeUtc(disk) == stamp &&
+                new FileInfo(disk).Length == length, Changed);
+
+            // Validate both files even when their settings appear unchanged. Downgrading
+            // to 1.0 or 1.1 restores the stock baExt from the approved, read-only base.
+            var builder = ReadSlice(dir, disk, basis, readback, Builder);
+            var loader = ReadSlice(dir, disk, basis, readback, Loader);
+            bool editBuilder = BuilderNeedsUpdate(profile, builder, enabled, minutes);
+            var loadDigest = Loader.Digest(loader);
+            Local.Require(loadDigest == LoadOriginal || FinRelease.KnowsLoader(profile, loadDigest), UnexpectedLoad);
+            bool editLoader = loadDigest != (release?.LoaderHash ?? LoadOriginal);
+            CheckStation();
+            if (!editBuilder && !editLoader) return;
+
+            if (editBuilder) {
+                var data = enabled
+                    ? Configure(Replacement(basis, Builder, FileName, release?.BuilderHash ?? ModuleDigest, Unavailable),
+                        minutes, release)
+                    : Replacement(basis, Builder, null, Original, Unexpected);
+                data.CopyTo(builder, 0);
+            }
+            if (editLoader) {
+                var data = release != null
+                    ? Replacement(basis, Loader, LoadFileName, release.LoaderHash, UnexpectedLoad)
+                    : Replacement(basis, Loader, null, LoadOriginal, UnexpectedLoad);
+                data.CopyTo(loader, 0);
+            }
+
+            // One stopped-disk transaction for cache changes and pack upgrades.
+            // Read back both extents, including padding, before replacing the disk.
             File.Copy(disk, candidate);
-            string spec = "json:" + JsonSerializer.Serialize(Disk(candidate, profile.BaseDisk));
-            // Use binary I/O also on Windows. The qemu-io 7.2 -s command
-            // reads its pattern as text and can truncate it at byte 0x1a.
-            var slice = new { driver = "raw", offset = Offset, size = SpanLength, file = Disk(candidate, profile.BaseDisk) };
-            Run(dir, "qemu-img", "convert", "-n", "-f", "raw", "-S", "0", module, "json:" + JsonSerializer.Serialize(slice));
-            Run(dir, "qemu-img", "check", "-q", spec);
-            Local.Require(ReadModule(dir, candidate, profile.BaseDisk, readback) == expected &&
-                File.GetLastWriteTimeUtc(disk) == stamp, Unexpected);
+            if (editBuilder) WriteSlice(dir, candidate, basis, module, Builder, builder);
+            if (editLoader) WriteSlice(dir, candidate, basis, module, Loader, loader);
+            Run(dir, "qemu-img", "check", "-q", "json:" + JsonSerializer.Serialize(Disk(candidate, basis)));
+            Local.Require(ReadSlice(dir, candidate, basis, readback, Builder).AsSpan().SequenceEqual(builder), Unexpected);
+            Local.Require(ReadSlice(dir, candidate, basis, readback, Loader).AsSpan().SequenceEqual(loader), UnexpectedLoad);
+            CheckStation();
             File.Move(candidate, disk, overwrite: true);
         } finally {
             File.Delete(readback);

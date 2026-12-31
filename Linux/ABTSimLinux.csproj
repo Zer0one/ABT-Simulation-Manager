@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <TargetFramework>net8.0</TargetFramework>
     <AssemblyName>abt-sim</AssemblyName>
-    <Version>0.1.33</Version>
+    <Version>0.1.34</Version>
     <DefineConstants>$(DefineConstants);ABT_LINUX</DefineConstants>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -15,7 +15,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../src/StationHttp.cs" />
     <Compile Include="../src/ExtraGuest.cs;../src/UnofficialPack.cs;../src/PxcPack.cs" />
-    <Compile Include="../src/FinCatalog.cs" />
+    <Compile Include="../src/FinCatalog.cs;../src/FinRelease.cs" />
     <Compile Include="../src/GuiRequests.cs" />
     <Compile Include="../src/ProjectControl.cs" />
     <EmbeddedResource Include="../src/Web/stationOps.js" LogicalName="stationOps.js" />

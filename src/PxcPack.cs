@@ -23,8 +23,11 @@ internal static partial class UnofficialPack
         List<PackInfo> result = [];
         if (Directory.Exists(PxcPack.Root))
             result.Add(new("PXC", "1.0", PxcPack.Models, pxcBusy, PxcPack.Valid()));
-        if (Installed)
-            result.Add(new("PXG3", FinCatalog.Available ? "1.1" : "1.0", [Model], pxgBusy, Models().Length != 0));
+        if (Installed) {
+            var profile = InstalledProfile();
+            var version = profile == null ? "—" : profile.Signed?.Release ?? PxgFormat(profile).Version;
+            result.Add(new("PXG3", version, [Model], pxgBusy, profile != null));
+        }
         return result.ToArray();
     }
 
@@ -38,14 +41,14 @@ internal static partial class UnofficialPack
             using var input = File.OpenRead(file);
             int count = CheckContainer(input);
             using var zip = new ZipArchive(input, ZipArchiveMode.Read);
-            if (count != 2) CheckPxgEntries(zip, PxgFiles(count));
+            if (count != 2) CheckPxgEntries(zip, PxgFormat(count).PackageFiles);
             var entry = zip.GetEntry(Index) ?? throw new OperatorError(Invalid);
             using var s = entry.Open();
             if (count == 2) {
                 PxcPack.ValidateIndex(s, entry.Length);
                 return "PXC";
             }
-            ReadIndex(s, entry.Length);
+            ReadIndex(s, entry.Length, PxgFormat(count));
             return "PXG3";
         } catch (Exception ex) when (ex is EndOfStreamException or InvalidDataException or JsonException) {
             throw new OperatorError(Invalid);

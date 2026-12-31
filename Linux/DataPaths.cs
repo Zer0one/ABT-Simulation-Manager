@@ -11,7 +11,8 @@ internal static class DataPaths
     internal static string Pointer=>Path.Combine(Local.Profile,"helper-root.json");
     internal static Location Read()=>PrivateSettings.Load<Location>(Pointer)??new(Local.Profile,new());
     internal static string Current=>Read().Path;
-    static readonly string[] Items=["stations.json","remote-project.json","helper-access.json","auto-start.json","qemu-tuning.json","Vault","Runtime"];
+    const string History="FinReleaseHistory";
+    static readonly string[] Items=["stations.json","remote-project.json","helper-access.json","auto-start.json","qemu-tuning.json","Vault","Runtime",History];
     const UnixFileMode Private=UnixFileMode.UserRead|UnixFileMode.UserWrite|UnixFileMode.UserExecute;
     const string Conflict="Cartella dati non privata o già utilizzata. Scegli una cartella dedicata all’Helper.";
 
@@ -75,6 +76,12 @@ internal static class DataPaths
         void Visit(string item){
             var file=Path.Combine(path,item);
             Local.Require(new FileInfo(file).LinkTarget==null,Conflict);
+            if(item==History && Path.Exists(file))Local.Require(Directory.Exists(file),Conflict);
+            if(Path.GetDirectoryName(item)==History){
+                var receipt=new FileInfo(file);
+                Local.Require(receipt.Exists && receipt.Length is >0 and <=2048 &&
+                    receipt.Name==Local.FileHash(file)+".json",Conflict);
+            }
             if(Directory.Exists(file)){
                 list.Add("D:"+item);
                 foreach(var name in Directory.EnumerateFileSystemEntries(file).Order(StringComparer.Ordinal))
@@ -130,6 +137,10 @@ internal static class DataPaths
             if(Directory.Exists(Path.Combine(stage,"Runtime","VirtualDevice")))
                 RuntimePackage.InspectLinux(Path.Combine(stage,"Runtime","VirtualDevice"));
             Local.Require(Stamp(loc.Path)==next[loc.Path]&&(!returning||Stamp(target)==prior),Conflict);
+            var previousHistory=Path.Combine(target,History);
+            if(Directory.Exists(previousHistory))
+                foreach(var receipt in Directory.EnumerateFiles(previousHistory))
+                    Local.Require(File.Exists(Path.Combine(stage,History,Path.GetFileName(receipt))),Conflict);
             if(!Directory.Exists(diskFolder)){
                 Directory.CreateDirectory(diskFolder);
                 undo.Push(()=>Directory.Delete(diskFolder));

@@ -1,6 +1,6 @@
 # ABT Simulation Manager · Linux x64
 
-**Linux 0.1.33** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.39**.
+**Linux 0.1.34** · Anteprima per macchine fisiche e virtuali. GUI web e Helper sono servizi systemd separati. Il pacchetto contiene il runtime .NET 8 e si può installare anche senza QEMU ARM. Proxmox è facoltativo. Per il collegamento con Windows e il trasferimento delle AS usa **Windows 0.4.40**.
 
 Se appare **Helper occupato**, puoi continuare a premere **Avvia**, **Ferma**, **Pausa**, **Riprendi** e **Riavvia** sulle altre AS disponibili. La GUI mostra **In attesa** e invia il comando solo dopo aver verificato lo stato aggiornato della stazione. Se lo stato è cambiato, scarta il comando. Cambiare progetto o Helper annulla quelli ancora in coda. Restano attive fino a quattro richieste contemporanee.
 
@@ -206,7 +206,7 @@ Riavviare la GUI o l’Helper lascia attive le simulazioni. L’account dedicato
 
 ## Cache componenti FIN
 
-Per il PXG3.W100-2 simulato, aggiorna prima il Manager e poi importa l’Unofficial Pack PXG3 1.1 privato. Per sostituire il pack devono essere fermi i PXG3 interessati. Il pack precedente resta compatibile con la cache disattivata. Il nuovo modulo è opzionale e non richiede un’estensione nel browser.
+Per il PXG3.W100-2 simulato, aggiorna prima il Manager e poi importa l’Unofficial Pack PXG3 1.2 privato. Per sostituire il pack devono essere fermi i PXG3 interessati. La coda FIN 1.2 si applica al prossimo avvio della WS anche con cache spenta. Restano supportati i pack 1.1 con la sola opzione cache e 1.0 senza moduli. Il Manager verifica il manifesto firmato dei pack dalla 1.2. Le revisioni compatibili del caricatore FIN e della cache si distribuiscono con il solo file `.abtruntime`, senza aggiornare di nuovo il Manager.
 
 In **QEMU → Ottimizzazioni → PXG3**, spunta **Cache componenti FIN**. In **Stazioni → Ottimizzazioni** puoi ereditare la scelta o cambiarla per la singola WS. Il valore iniziale è disattivato. Per applicare la modifica a una WS attiva usa **Ferma** e poi **Avvia**. Al cambio di modalità serve spazio libero per una copia temporanea del disco differenziale. L’Helper controlla il modulo e il disco prima della sostituzione. Se la versione del modulo è sconosciuta, interrompe l’avvio e conserva il disco.
 

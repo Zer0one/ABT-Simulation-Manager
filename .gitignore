@@ -55,6 +55,9 @@
 !/Prove/FinLabels/browser.js
 !/Prove/FinCache/catalog.js
 !/Prove/FinCache/test.js
+!/Prove/FinLoad/Smoke/
+!/Prove/FinLoad/Smoke/CheckLoad.cs
+!/Prove/FinLoad/Smoke/FinLoad.csproj
 !/Prove/ParitaLinux/TestManager.sh
 !/Prove/ParitaLinux/TestBacnet.sh
 !/Prove/ParitaLinux/TestQemu.sh

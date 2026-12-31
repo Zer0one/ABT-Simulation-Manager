@@ -4,7 +4,14 @@ namespace AbtSim;
 
 // No VM or Manager processes. Only a private module supplied by the tester is read.
 internal class OperatorError(string message) : Exception(message);
-internal sealed record ExtraProfile(string Model, string BaseDisk);
+internal sealed record ExtraProfile(string Model, string BaseDisk, bool HasFinLoadModule = false, FinRelease? Signed = null);
+// Legacy tests never install a signed pack. Unknown release hashes must fail closed.
+internal sealed record FinRelease(string BuilderHash, string LoaderHash, string CatalogHash) {
+    internal static void Remember(ExtraProfile _) => throw new NotSupportedException();
+    internal static bool KnowsLoader(ExtraProfile _, string digest) => false;
+    internal static bool KnowsBuilder(ExtraProfile _, string digest) => false;
+    internal static bool KnowsCatalog(ExtraProfile _, string digest) => false;
+}
 internal static class UnofficialPack {
     internal const string Model = "PXG3.W100-2";
     internal static string Root = "";

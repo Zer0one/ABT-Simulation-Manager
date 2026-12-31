@@ -12,6 +12,8 @@ internal sealed record ExtraProfile(string Model, string BaseDisk, string Kernel
 {
     internal string Clock => Path.Combine(Path.GetDirectoryName(BaseDisk)!, UnofficialPack.ClockName);
     internal bool HasFinModule { get; init; }
+    internal bool HasFinLoadModule { get; init; }
+    internal FinRelease? Signed { get; init; }
 }
 
 // Profilo definito nel Manager. Il file non può fornire argomenti, percorsi
@@ -30,31 +32,66 @@ internal static partial class UnofficialPack
     const int MiB = 1024 * 1024, KernelLength = 21680136, ClockLength = 2 * MiB;
     const long DiskLength = 2048L * MiB;
     const string Invalid = "Unofficial Pack non valido, incompleto o incompatibile con questa versione.";
-    static readonly string[] PackageFiles = [Index, Image, ClockName, Disk];
-    static readonly string[] PrivateFiles = [.. PackageFiles, Blank];
-    // Il pack 1.1 estende il formato del 1.0. Base, kernel e identità dei dischi
-    // restano invariati. Il modulo opzionale ha dimensione e impronta prefissate.
-    static readonly string[] FinPackageFiles = [Index, FinCatalog.FileName, Image, ClockName, Disk];
-    static readonly string[] FinPrivateFiles = [.. FinPackageFiles, Blank];
+    // I moduli si aggiungono al profilo senza cambiare base, kernel o identità dei dischi.
+    // Dalla 1.2 entrambi i moduli hanno dimensioni fisse e impronte nel manifest firmato.
+    sealed record PxgLayout(string Version, string[] PackageFiles, int ExtraBytes)
+    {
+        internal string[] PrivateFiles { get; } = [.. PackageFiles, Blank];
+    }
+    static readonly PxgLayout Pxg10 = new("1.0", [Index, Image, ClockName, Disk], 0);
+    static readonly PxgLayout Pxg11 = new("1.1", [Index, FinCatalog.FileName, Image, ClockName, Disk],
+        FinCatalog.ModuleLength);
+    static readonly PxgLayout Pxg12 = new("1.2", [Index, FinCatalog.FileName, FinCatalog.LoadFileName, Image, ClockName, Disk],
+        FinCatalog.ModuleLength + FinCatalog.LoadModuleLength);
+
+    static PxgLayout PxgFormat(int entries)
+    {
+        if (entries == Pxg10.PackageFiles.Length) return Pxg10;
+        if (entries == Pxg11.PackageFiles.Length) return Pxg11;
+        if (entries == Pxg12.PackageFiles.Length) return Pxg12;
+        throw new OperatorError(Invalid);
+    }
+
+    static PxgLayout PxgFormat(ExtraProfile p) => p.HasFinLoadModule ? Pxg12 : p.HasFinModule ? Pxg11 : Pxg10;
     static readonly object Gate = new();
     static readonly JsonSerializerOptions Json = new() {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase, MaxDepth = 2,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
     };
 
-    sealed record Manifest(string Kind, int Version, string Model, string Profile, string BaseHash, string KernelHash);
+    static readonly string[] LegacyKeys = ["kind", "version", "model", "profile", "baseHash", "kernelHash"];
+    static readonly string[] SignedKeys = [.. LegacyKeys, "release", "builderHash", "loaderHash", "catalogHash", "signature"];
+    sealed record Manifest(string Kind, int Version, string Model, string Profile, string BaseHash, string KernelHash,
+        string? Release = null, string? BuilderHash = null, string? LoaderHash = null,
+        string? CatalogHash = null, string? Signature = null)
+    {
+        internal FinRelease? Signed => Version == 2
+            ? new FinRelease(Release!, BuilderHash!, LoaderHash!, CatalogHash!, Signature!) : null;
+    }
+
+    static Manifest ExportIndex(ExtraProfile p)
+    {
+        var signed = p.Signed;
+        Check(p.HasFinLoadModule == (signed != null) && (!p.HasFinLoadModule || p.HasFinModule));
+        return new Manifest("unofficial", signed == null ? 1 : 2, Model, Profile, p.BaseHash, p.KernelHash,
+            signed?.Release, signed?.BuilderHash, signed?.LoaderHash, signed?.CatalogHash, signed?.Signature);
+    }
+
     sealed record Snapshot(ExtraProfile Value, long[] Times);
     static Snapshot? cache;
     internal static string Root => Path.Combine(Local.Root, "Runtime", "UnofficialPack");
     internal static bool IsCustom(string model) => StringComparer.OrdinalIgnoreCase.Equals(model, Model);
     internal static bool Installed => Directory.Exists(Root);
 
-    internal static string[] Models()
+    static ExtraProfile? InstalledProfile()
     {
-        if (!Installed) return [];
-        try { Get(Model); return [Model]; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperatorError) { return []; }
+        if (!Installed) return null;
+        try { return Get(Model); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OperatorError) { return null; }
     }
+
+    internal static string[] Models() => InstalledProfile() != null ? [Model] : [];
 
     static void Check(bool valid) => Local.Require(valid, Invalid);
 
@@ -83,8 +120,9 @@ internal static partial class UnofficialPack
         return full;
     }
 
-    static Manifest ReadIndex(Stream source, long length)
+    static Manifest ReadIndex(Stream source, long length, PxgLayout layout)
     {
+        static bool Digest(string? value) => value is { Length: 64 } && value.All(char.IsAsciiHexDigitUpper);
         Check(length is > 0 and <= 4096);
         var bytes = new byte[(int)length];
         source.ReadExactly(bytes);
@@ -92,25 +130,36 @@ internal static partial class UnofficialPack
         try {
             using var doc = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 2 });
             Check(doc.RootElement.ValueKind == JsonValueKind.Object);
-            var keys = doc.RootElement.EnumerateObject().Select(p => p.Name).ToArray();
-            Check(keys.Length == 6 && keys.Distinct(StringComparer.Ordinal).Count() == 6);
+            bool signed = layout == Pxg12;
+            var keys = new HashSet<string>(signed ? SignedKeys : LegacyKeys, StringComparer.Ordinal);
+            foreach (var item in doc.RootElement.EnumerateObject()) Check(keys.Remove(item.Name));
+            Check(keys.Count == 0);
             var m = doc.RootElement.Deserialize<Manifest>(Json) ?? throw new OperatorError(Invalid);
-            Check(m is { Kind: "unofficial", Version: 1, Model: Model, Profile: Profile } &&
-                m.BaseHash is { Length: 64 } && m.BaseHash.All(Uri.IsHexDigit) &&
-                StringComparer.OrdinalIgnoreCase.Equals(m.KernelHash, KernelDigest));
-            return m with { BaseHash = m.BaseHash.ToUpperInvariant(), KernelHash = KernelDigest };
-        } catch (JsonException) { throw new OperatorError(Invalid); }
+            Check(m is { Kind: "unofficial", Model: Model, Profile: Profile } && m.Version == (signed ? 2 : 1));
+            if (!signed) {
+                Check(m.BaseHash is { Length: 64 } && m.BaseHash.All(Uri.IsHexDigit) &&
+                    StringComparer.OrdinalIgnoreCase.Equals(m.KernelHash, KernelDigest));
+                return m with { BaseHash = m.BaseHash.ToUpperInvariant(), KernelHash = KernelDigest };
+            }
+            // La firma associa la versione e le impronte dei moduli alla base e al kernel specifici.
+            Check(m.KernelHash == KernelDigest && Digest(m.BaseHash) && Digest(m.BuilderHash) &&
+                Digest(m.LoaderHash) && Digest(m.CatalogHash) && !string.IsNullOrWhiteSpace(m.Release) &&
+                !string.IsNullOrWhiteSpace(m.Signature) && m.Signed!.Valid(m.BaseHash, m.KernelHash));
+            return m;
+        } catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException) {
+            throw new OperatorError(Invalid);
+        }
     }
 
     static long[] Stamp(string dir) => Stamp(dir, out _);
 
-    static long[] Stamp(string dir, out bool withFin)
+    static long[] Stamp(string dir, out PxgLayout layout)
     {
         Folder(dir);
         var names = Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName)
             .ToHashSet(StringComparer.Ordinal);
-        withFin = names.Contains(FinCatalog.FileName);
-        var files = withFin ? FinPrivateFiles : PrivateFiles;
+        layout = PxgFormat(names.Count - 1); // empty.raw viene creato localmente.
+        var files = layout.PrivateFiles;
         Check(names.SetEquals(files));
         return files.Select(name => {
             var file = new FileInfo(Path.Combine(dir, name));
@@ -119,6 +168,7 @@ internal static partial class UnofficialPack
                 Disk => file.Length == DiskLength, Image => file.Length == KernelLength,
                 ClockName => file.Length == ClockLength,
                 FinCatalog.FileName => file.Length == FinCatalog.ModuleLength,
+                FinCatalog.LoadFileName => file.Length == FinCatalog.LoadModuleLength,
                 Blank => file.Length == MiB, _ => file.Length is > 0 and <= 4096
             });
             return file.LastWriteTimeUtc.Ticks;
@@ -127,16 +177,22 @@ internal static partial class UnofficialPack
 
     static Snapshot Inspect(string dir, bool verify)
     {
-        var times = Stamp(dir, out bool withFin);
+        var times = Stamp(dir, out var layout);
         using var index = File.OpenRead(Path.Combine(dir, Index));
-        var m = ReadIndex(index, index.Length);
+        var m = ReadIndex(index, index.Length, layout);
         var p = new ExtraProfile(Model, Path.Combine(dir, Disk), Path.Combine(dir, Image),
-            Path.Combine(dir, Blank), m.BaseHash, m.KernelHash) { HasFinModule = withFin };
+            Path.Combine(dir, Blank), m.BaseHash, m.KernelHash) {
+            HasFinModule = layout != Pxg10, HasFinLoadModule = layout == Pxg12, Signed = m.Signed
+        };
         Check(File.ReadAllBytes(p.Eeprom).AsSpan().IndexOfAnyExcept((byte)0) < 0);
         if (verify) {
-            if (withFin) {
+            if (p.HasFinModule) {
                 using var module = File.OpenRead(Path.Combine(dir, FinCatalog.FileName));
-                Transfer(module, Stream.Null, FinCatalog.ModuleLength, FinCatalog.ModuleDigest);
+                TransferPayload(module, Stream.Null, FinCatalog.FileName, m);
+            }
+            if (p.HasFinLoadModule) {
+                using var module = File.OpenRead(Path.Combine(dir, FinCatalog.LoadFileName));
+                TransferPayload(module, Stream.Null, FinCatalog.LoadFileName, m);
             }
             using var disk = File.OpenRead(p.BaseDisk);
             using var kernel = File.OpenRead(p.Kernel);
@@ -184,13 +240,12 @@ internal static partial class UnofficialPack
         long offset = BinaryPrimitives.ReadUInt32LittleEndian(end[16..]);
         long size = BinaryPrimitives.ReadUInt32LittleEndian(end[12..]);
         int entries = BinaryPrimitives.ReadUInt16LittleEndian(end[10..]);
+        int extra = entries == 2 ? 0 : PxgFormat(entries).ExtraBytes;
         Check(BinaryPrimitives.ReadUInt32LittleEndian(end) == 0x06054b50 &&
             BinaryPrimitives.ReadUInt32LittleEndian(end[4..]) == 0 &&
             BinaryPrimitives.ReadUInt16LittleEndian(end[8..]) == entries &&
-            (entries == PackageFiles.Length || entries == FinPackageFiles.Length || entries == 2) &&
             (count == null || entries == count) &&
-            file.Length <= DiskLength + KernelLength + ClockLength + 2 * MiB +
-                (entries == FinPackageFiles.Length ? FinCatalog.ModuleLength : 0) &&
+            file.Length <= DiskLength + KernelLength + ClockLength + 2 * MiB + extra &&
             size <= 4096 && offset + size == file.Length - end.Length &&
             BinaryPrimitives.ReadUInt16LittleEndian(end[20..]) == 0);
         file.Position = 0;
@@ -200,15 +255,24 @@ internal static partial class UnofficialPack
     static (long Length, string Digest) Payload(string name, Manifest m) => name switch {
         Image => (KernelLength, m.KernelHash),
         ClockName => (ClockLength, ClockDigest),
-        FinCatalog.FileName => (FinCatalog.ModuleLength, FinCatalog.ModuleDigest),
+        FinCatalog.FileName => (FinCatalog.ModuleLength, m.BuilderHash ?? FinCatalog.ModuleDigest),
+        FinCatalog.LoadFileName => (FinCatalog.LoadModuleLength, m.LoaderHash ?? throw new OperatorError(Invalid)),
         Disk => (DiskLength, m.BaseHash),
         _ => throw new OperatorError(Invalid)
     };
 
-    static string[] PxgFiles(int count)
+    static void TransferPayload(Stream source, Stream output, string name, Manifest m)
     {
-        Check(count == PackageFiles.Length || count == FinPackageFiles.Length);
-        return count == FinPackageFiles.Length ? FinPackageFiles : PackageFiles;
+        var (length, digest) = Payload(name, m);
+        if (name == FinCatalog.FileName && m.Signed is { } release) {
+            var bytes = new byte[FinCatalog.ModuleLength];
+            using var buffer = new MemoryStream(bytes, writable: true);
+            Transfer(source, buffer, length, digest);
+            FinCatalog.ValidateTemplate(bytes, release);
+            output.Write(bytes);
+        } else {
+            Transfer(source, output, length, digest);
+        }
     }
 
     static void CheckPxgEntries(ZipArchive zip, string[] files)
@@ -221,6 +285,7 @@ internal static partial class UnofficialPack
                 (e.ExternalAttributes & (int)(FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0 &&
                 expected.Remove(e.FullName));
             if (e.FullName == FinCatalog.FileName) Check(e.Length == FinCatalog.ModuleLength);
+            if (e.FullName == FinCatalog.LoadFileName) Check(e.Length == FinCatalog.LoadModuleLength);
         }
     }
 
@@ -231,14 +296,13 @@ internal static partial class UnofficialPack
         CheckPxgEntries(zip, files);
         var index = zip.GetEntry(Index)!;
         Manifest m;
-        using (var stream = index.Open()) m = ReadIndex(stream, index.Length);
+        using (var stream = index.Open()) m = ReadIndex(stream, index.Length, PxgFormat(files.Length));
         foreach (var name in files.Skip(1)) {
             var e = zip.GetEntry(name)!;
-            var (length, digest) = Payload(name, m);
-            Check(e.Length == length);
+            Check(e.Length == Payload(name, m).Length);
             using var source = e.Open();
             using var output = File.Open(Path.Combine(dir, name), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            Transfer(source, output, length, digest);
+            TransferPayload(source, output, name, m);
             output.Flush(true);
         }
         using (var blank = File.Open(Path.Combine(dir, Blank), FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -323,30 +387,29 @@ internal static partial class UnofficialPack
     static void Discard(string dir)
     {
         Folder(dir);
-        foreach (var name in FinPrivateFiles) {
+        foreach (var name in Pxg12.PrivateFiles) {
             string path = Path.Combine(dir, name);
             if (File.Exists(path)) { Regular(path); File.Delete(path); }
         }
         Directory.Delete(dir);
     }
 
-    static void Install(string dest, Action<string> write, bool withFin, bool replace = false)
+    static void Install(string dest, Action<string> write, PxgLayout layout, bool replace = false)
     {
         Local.Require(replace || !Path.Exists(dest), "Unofficial Pack già presente.");
         var parent = Path.GetDirectoryName(dest)!;
         Directory.CreateDirectory(parent);
         Folder(parent);
-        Local.Require(new DriveInfo(parent).AvailableFreeSpace >= DiskLength + KernelLength + ClockLength + 2 * MiB +
-            (withFin ? FinCatalog.ModuleLength : 0),
+        Local.Require(new DriveInfo(parent).AvailableFreeSpace >= DiskLength + KernelLength + ClockLength + 2 * MiB + layout.ExtraBytes,
             "Spazio insufficiente per installare l’Unofficial Pack nella cartella dati dell’Helper.");
         var stage = Path.Combine(parent, ".unofficial-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stage);
         try {
             Folder(stage);
             write(stage);
-            Check(Inspect(stage, verify: false).Value.HasFinModule == withFin);
+            Check(PxgFormat(Inspect(stage, verify: false).Value) == layout);
             lock (Gate) {
-                Publish(stage, dest, replace, FinPrivateFiles);
+                Publish(stage, dest, replace, Pxg12.PrivateFiles);
                 cache = null;
             }
         } finally {
@@ -360,8 +423,8 @@ internal static partial class UnofficialPack
         Regular(archive);
         try {
             using var stream = File.Open(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
-            var files = PxgFiles(CheckContainer(stream));
-            Install(Root, stage => Extract(stream, stage, files), files.Length == FinPackageFiles.Length, replace: true);
+            var layout = PxgFormat(CheckContainer(stream));
+            Install(Root, stage => Extract(stream, stage, layout.PackageFiles), layout, replace: true);
         } catch (Exception e) when (e is InvalidDataException or EndOfStreamException) {
             throw new OperatorError(Invalid);
         }
@@ -372,7 +435,7 @@ internal static partial class UnofficialPack
         var destination = ArchivePath(path);
         Local.Require(!Path.Exists(destination), "Il file esiste già. Scegli un altro nome.");
         var p = Get(Model);
-        var m = new Manifest("unofficial", 1, Model, Profile, p.BaseHash, p.KernelHash);
+        var m = ExportIndex(p);
         string tmp = Path.Combine(Path.GetDirectoryName(destination)!, Guid.NewGuid().ToString("N") + ".tmp");
         bool created = false;
         try {
@@ -380,12 +443,11 @@ internal static partial class UnofficialPack
                 created = true;
                 using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true)) {
                     using (var index = zip.CreateEntry(Index).Open()) JsonSerializer.Serialize(index, m, Json);
-                    var files = p.HasFinModule ? FinPackageFiles : PackageFiles;
+                    var files = PxgFormat(p).PackageFiles;
                     foreach (var name in files.Skip(1)) {
-                        var (length, digest) = Payload(name, m);
                         using var data = File.OpenRead(Path.Combine(Path.GetDirectoryName(p.BaseDisk)!, name));
                         using var entry = zip.CreateEntry(name, CompressionLevel.Fastest).Open();
-                        Transfer(data, entry, length, digest);
+                        TransferPayload(data, entry, name, m);
                     }
                 }
                 output.Flush(true);
@@ -405,7 +467,7 @@ internal static partial class UnofficialPack
             Local.Require(Directory.Exists(dir), "Unofficial Pack assente.");
             Folder(dir);
             foreach (var file in Directory.EnumerateFileSystemEntries(dir)) {
-                Check(FinPrivateFiles.Contains(Path.GetFileName(file), StringComparer.Ordinal));
+                Check(Pxg12.PrivateFiles.Contains(Path.GetFileName(file), StringComparer.Ordinal));
                 Regular(file);
             }
             string removed = dir + ".removed-" + Guid.NewGuid().ToString("N");
@@ -418,18 +480,19 @@ internal static partial class UnofficialPack
     internal static void CopyDeployment(string source, string destination)
     {
         var original = Inspect(source, verify: false);
+        var layout = PxgFormat(original.Value);
         Install(destination, dir => {
-            var files = original.Value.HasFinModule ? FinPrivateFiles : PrivateFiles;
-            foreach (var name in files) File.Copy(Path.Combine(source, name), Path.Combine(dir, name));
+            foreach (var name in layout.PrivateFiles) File.Copy(Path.Combine(source, name), Path.Combine(dir, name));
             var copy = Inspect(dir, verify: true);
-            Check(copy.Value.BaseHash == original.Value.BaseHash && original.Times.SequenceEqual(Stamp(source)));
-        }, original.Value.HasFinModule);
+            Check(copy.Value.BaseHash == original.Value.BaseHash && copy.Value.Signed == original.Value.Signed &&
+                original.Times.SequenceEqual(Stamp(source)));
+        }, layout);
     }
 
     internal static bool SameDeployment(string source, string destination)
     {
         var left = Inspect(source, verify: true).Value;
         var right = Inspect(destination, verify: true).Value;
-        return left.BaseHash == right.BaseHash && left.HasFinModule == right.HasFinModule;
+        return left.BaseHash == right.BaseHash && PxgFormat(left) == PxgFormat(right) && left.Signed == right.Signed;
     }
 }
